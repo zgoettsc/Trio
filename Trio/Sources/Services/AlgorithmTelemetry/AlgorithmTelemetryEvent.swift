@@ -39,6 +39,8 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealWindowAutoPhantomCOBInjected // real-time phantom-COB injector added grams this loop
     case mealWindowAutoPhantomCOBToggled // user enabled or disabled the injector (paired with the ALL-CAPS confirmation)
     case rescueCarbsLogged // user logged rescue carbs via Treatments → Rescue; carbs are excluded from oref's meal.json
+    case watchAteLabel // "Ate" tapped on the Trio Log watch app: size + speed label only, no carbs entered, nothing dosed
+    case watchNotEatLabel // "Didn't eat" tapped on the Trio Log watch app: label only
 }
 
 struct AlgorithmTelemetryEvent: Codable {

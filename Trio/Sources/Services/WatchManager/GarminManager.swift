@@ -67,6 +67,20 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// Keeps references to watch apps (both watchface & data field) for each registered device.
     private var watchApps: [IQApp] = []
 
+    /// The Trio Log watch app (repository Garmin-Watch-Trio, folder TrioLog).
+    /// Logging and labels only: nothing received from it doses insulin.
+    static let companionAppUUID = UUID(uuidString: "B0029D6D-F178-4B8D-9A48-7CD23EBAE78D")
+
+    /// Trio Log app instances, one per registered device. Kept apart from `watchApps`
+    /// so the periodic watch-state broadcast is not pushed to an app that is usually closed.
+    private var companionApps: [IQApp] = []
+
+    /// Ids of watch log messages already handled (the watch resends if it hears nothing back).
+    private var handledWatchLogIDs: [String] = []
+
+    /// Resolver kept for services that are looked up only when a watch log arrives.
+    private let serviceResolver: Resolver
+
     /// A set of Combine cancellables for managing the lifecycle of various subscriptions.
     private var cancellables = Set<AnyCancellable>()
 
@@ -185,6 +199,7 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// - Parameter resolver: Swinject resolver for injecting dependencies like the Router.
     init(resolver: Resolver) {
         router = resolver.resolve(Router.self)!
+        serviceResolver = resolver
         super.init()
         injectServices(resolver)
 
@@ -724,6 +739,7 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     /// - Parameter devices: The devices to register.
     private func registerDevices(_ devices: [IQDevice]) {
         watchApps.removeAll()
+        companionApps.removeAll()
 
         // Reset broadcast hash so newly registered apps receive data
         // Without this, hash deduplication could skip sending to new apps if data unchanged
@@ -755,6 +771,15 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 debugGarmin("Garmin: Registered \(appDetailedName(for: datafieldUUID))")
                 watchApps.append(datafieldApp)
                 connectIQ?.register(forAppMessages: datafieldApp, delegate: self)
+            }
+
+            // Trio Log watch app: listen for its messages. Not added to `watchApps`.
+            if let companionUUID = BaseGarminManager.companionAppUUID,
+               let companionApp = IQApp(uuid: companionUUID, store: UUID(), device: device)
+            {
+                debugGarmin("Garmin: Registered Trio Log app (\(companionUUID.uuidString))")
+                companionApps.append(companionApp)
+                connectIQ?.register(forAppMessages: companionApp, delegate: self)
             }
         }
     }
@@ -1074,6 +1099,12 @@ extension BaseGarminManager: IQUIOverrideDelegate, IQDeviceEventDelegate, IQAppM
             debug(.watchManager, "Garmin: Received message from app with undefined UUID - ignoring")
             return
         }
+        // The Trio Log watch app has its own handler (logging and labels only).
+        if appUUID == BaseGarminManager.companionAppUUID {
+            handleCompanionMessage(message, from: app)
+            return
+        }
+
         let appName = appDisplayName(for: appUUID)
         debugGarmin("Garmin: Received message '\(message)' from \(appName)")
 
@@ -1138,5 +1169,190 @@ extension BaseGarminManager: SettingsObserver {
 
         // Store current Garmin settings for next comparison
         previousGarminSettings = currentGarminSettings
+    }
+}
+
+// MARK: - Trio Log watch app (logging and labels only)
+
+/// Messages from the Trio Log watch app. Nothing here delivers insulin or enters
+/// carbs that the loop counts:
+/// - "status": reply with the current watch state, to that app only
+/// - rescue: saved through the existing rescue-carbs path (excluded from oref)
+/// - ate / noteat: telemetry labels only
+/// - ping: reply at once (link check)
+extension BaseGarminManager {
+    private static let companionName = "Trio Log"
+    private static let allowedRescueGrams = [10, 15, 20, 30]
+    private static let allowedMealSizes = ["small", "medium", "large"]
+    private static let allowedMealSpeeds = ["fast", "normal", "slow"]
+
+    private func handleCompanionMessage(_ message: Any, from app: IQApp) {
+        let name = BaseGarminManager.companionName
+
+        if let text = message as? String {
+            if text == "status" {
+                sendCurrentState(to: app)
+            }
+            return
+        }
+
+        guard let dict = message as? [String: Any], let type = dict["type"] as? String else {
+            debug(.watchManager, "Garmin: Trio Log sent an unrecognised message")
+            return
+        }
+        let id = (dict["id"] as? String) ?? ""
+
+        if type == "ping" {
+            sendMessage(["pong": id], to: app, appName: name)
+            return
+        }
+
+        // The watch resends if it hears nothing back: answer again, log once.
+        if !id.isEmpty, handledWatchLogIDs.contains(id) {
+            sendMessage(["ack": id, "ok": true, "text": "Already logged"] as [String: Any], to: app, appName: name)
+            return
+        }
+
+        // Use the watch's time for the event if it is plausible, otherwise now.
+        var eventDate = Date()
+        if let ts = (dict["ts"] as? NSNumber)?.doubleValue, ts > 0,
+           abs(Date().timeIntervalSince1970 - ts) < 3600
+        {
+            eventDate = Date(timeIntervalSince1970: ts)
+        }
+
+        switch type {
+        case "rescue":
+            let grams = (dict["grams"] as? NSNumber)?.intValue ?? 0
+            guard BaseGarminManager.allowedRescueGrams.contains(grams) else {
+                sendMessage(["ack": id, "ok": false, "text": "Amount not accepted"] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            debug(.watchManager, "Garmin: Trio Log rescue \(grams) g")
+            Task { [weak self] in
+                guard let self = self else { return }
+                let stored = await self.storeWatchRescue(grams: grams, at: eventDate)
+                let text = stored ? "Logged \(grams) g rescue" : "Trio could not save it"
+                DispatchQueue.main.async {
+                    self.sendMessage(["ack": id, "ok": stored, "text": text] as [String: Any], to: app, appName: name)
+                }
+            }
+
+        case "ate":
+            let size = (dict["size"] as? String) ?? ""
+            let speed = (dict["speed"] as? String) ?? ""
+            guard BaseGarminManager.allowedMealSizes.contains(size),
+                  BaseGarminManager.allowedMealSpeeds.contains(speed)
+            else {
+                sendMessage(["ack": id, "ok": false, "text": "Label not accepted"] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            debug(.watchManager, "Garmin: Trio Log label ate \(size) \(speed)")
+            logWatchTelemetry(
+                kind: .watchAteLabel,
+                payload: ["size": .string(size), "speed": .string(speed), "source": .string("watch")],
+                at: eventDate
+            )
+            sendMessage(["ack": id, "ok": true, "text": "Logged: ate \(size), \(speed)"] as [String: Any], to: app, appName: name)
+
+        case "noteat":
+            rememberWatchLog(id)
+            debug(.watchManager, "Garmin: Trio Log label did not eat")
+            logWatchTelemetry(kind: .watchNotEatLabel, payload: ["source": .string("watch")], at: eventDate)
+            sendMessage(["ack": id, "ok": true, "text": "Logged: didn't eat"] as [String: Any], to: app, appName: name)
+
+        default:
+            sendMessage(["ack": id, "ok": false, "text": "Not understood"] as [String: Any], to: app, appName: name)
+        }
+    }
+
+    private func rememberWatchLog(_ id: String) {
+        guard !id.isEmpty else { return }
+        handledWatchLogIDs.append(id)
+        if handledWatchLogIDs.count > 50 {
+            handledWatchLogIDs.removeFirst(handledWatchLogIDs.count - 50)
+        }
+    }
+
+    /// Saves rescue carbs exactly as the phone's Rescue sheet does: flagged
+    /// `isRescueCarbs`, which keeps them out of oref's carb data, so they are
+    /// neither counted nor dosed for.
+    private func storeWatchRescue(grams: Int, at date: Date) async -> Bool {
+        guard let carbsStorage = serviceResolver.resolve(CarbsStorage.self) else {
+            debug(.watchManager, "Garmin: Trio Log rescue not saved - carbs storage unavailable")
+            return false
+        }
+        let entry = CarbsEntry(
+            id: UUID().uuidString,
+            createdAt: date,
+            actualDate: date,
+            carbs: Decimal(grams),
+            fat: nil,
+            protein: nil,
+            note: "Rescue (watch)",
+            enteredBy: CarbsEntry.rescueCarbs,
+            isFPU: false,
+            fpuID: nil,
+            isRescueCarbs: true,
+            rescuePresetName: nil,
+            tagIDs: nil
+        )
+        do {
+            try await carbsStorage.storeCarbs([entry], areFetchedFromRemote: false)
+        } catch {
+            debug(.watchManager, "Garmin: Trio Log rescue not saved - \(error.localizedDescription)")
+            return false
+        }
+        logWatchTelemetry(
+            kind: .rescueCarbsLogged,
+            payload: [
+                "carbs": .double(Double(grams)),
+                "presetName": .null,
+                "custom": .bool(true),
+                "source": .string("watch")
+            ],
+            at: date
+        )
+        return true
+    }
+
+    /// Writes one telemetry event for a watch log, with the latest glucose for context.
+    private func logWatchTelemetry(
+        kind: AlgorithmTelemetryEventKind,
+        payload: [String: AlgorithmTelemetryJSONValue],
+        at date: Date
+    ) {
+        var payload = payload
+        let ctx = CoreDataStack.shared.persistentContainer.viewContext
+        ctx.performAndWait {
+            let req = GlucoseStored.fetchRequest()
+            req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+            req.fetchLimit = 1
+            if let latest = (try? ctx.fetch(req))?.first {
+                payload["bgAtLog"] = .double(Double(latest.glucose))
+            }
+        }
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: kind,
+            timestamp: date,
+            windowId: nil,
+            payload: payload
+        ))
+    }
+
+    /// Sends the current watch state to one app (the Trio Log status screen).
+    private func sendCurrentState(to app: IQApp) {
+        Task { [weak self] in
+            guard let self = self else { return }
+            guard let states = try? await self.setupGarminWatchState(triggeredBy: "TrioLog"),
+                  let data = try? JSONEncoder().encode(states),
+                  let json = try? JSONSerialization.jsonObject(with: data, options: [])
+            else { return }
+            DispatchQueue.main.async {
+                self.sendMessage(json, to: app, appName: BaseGarminManager.companionName)
+            }
+        }
     }
 }
