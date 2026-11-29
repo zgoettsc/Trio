@@ -50,6 +50,9 @@ enum GarminWatchface: String, JSON, CaseIterable, Identifiable, Codable, Hashabl
 
     case trio
     case swissalpine
+    /// Zack's own watchface (repository Garmin-Watch-Trio, side-loaded).
+    /// Receives the same Trio-format message as the stock Trio watchface.
+    case zackCustom
 
     var displayName: String {
         switch self {
@@ -57,6 +60,8 @@ enum GarminWatchface: String, JSON, CaseIterable, Identifiable, Codable, Hashabl
             return String(localized: "Trio", comment: "")
         case .swissalpine:
             return String(localized: "Swissalpine", comment: "")
+        case .zackCustom:
+            return "Zack custom"
         }
     }
 
@@ -70,6 +75,9 @@ enum GarminWatchface: String, JSON, CaseIterable, Identifiable, Codable, Hashabl
         case .swissalpine:
             // return UUID(uuidString: "5A643C13-D5A7-40D4-B809-84789FDF4A1F") // ConnectIQ test build
             return UUID(uuidString: "4cea4efd-4aaf-4db4-8891-ef36dde14303") // ConnectIQ live build
+        case .zackCustom:
+            // id in Garmin-Watch-Trio/TrioWatchFace/manifest.xml
+            return UUID(uuidString: "88553264-FE3D-42FA-A9E6-72A0A9D2A5D3")
         }
     }
 }
