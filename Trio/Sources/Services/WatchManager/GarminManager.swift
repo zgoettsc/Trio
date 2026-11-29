@@ -1255,12 +1255,14 @@ extension BaseGarminManager {
                 payload: ["size": .string(size), "speed": .string(speed), "source": .string("watch")],
                 at: eventDate
             )
+            WatchLabelStore.shared.add(id: id, date: eventDate, text: "\(size.prefix(1).uppercased()) \(speed)")
             sendMessage(["ack": id, "ok": true, "text": "Logged: ate \(size), \(speed)"] as [String: Any], to: app, appName: name)
 
         case "noteat":
             rememberWatchLog(id)
             debug(.watchManager, "Garmin: Trio Log label did not eat")
             logWatchTelemetry(kind: .watchNotEatLabel, payload: ["source": .string("watch")], at: eventDate)
+            WatchLabelStore.shared.add(id: id, date: eventDate, text: "no food")
             sendMessage(["ack": id, "ok": true, "text": "Logged: didn't eat"] as [String: Any], to: app, appName: name)
 
         default:
@@ -1352,6 +1354,51 @@ extension BaseGarminManager {
             else { return }
             DispatchQueue.main.async {
                 self.sendMessage(json, to: app, appName: BaseGarminManager.companionName)
+            }
+        }
+    }
+}
+
+
+// MARK: - Watch labels shown on the main chart
+
+/// One label logged from the Trio Log watch app.
+struct WatchLabel: Codable, Identifiable, Equatable {
+    let id: String
+    let date: Date
+    /// Short text for the chart, e.g. "S fast", "L slow", "no food".
+    let text: String
+}
+
+/// Keeps the last 48 hours of watch labels for the main chart, saved in
+/// UserDefaults so they survive an app restart. Display only: telemetry
+/// remains the long-term record.
+final class WatchLabelStore: ObservableObject {
+    static let shared = WatchLabelStore()
+
+    @Published private(set) var labels: [WatchLabel] = []
+
+    private let defaultsKey = "WatchLabelStore.labels"
+    private let keepSeconds: TimeInterval = 48 * 3600
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let saved = try? JSONDecoder().decode([WatchLabel].self, from: data)
+        {
+            let cutoff = Date().addingTimeInterval(-keepSeconds)
+            labels = saved.filter { $0.date >= cutoff }
+        }
+    }
+
+    func add(id: String, date: Date, text: String) {
+        let label = WatchLabel(id: id.isEmpty ? UUID().uuidString : id, date: date, text: text)
+        DispatchQueue.main.async {
+            let cutoff = Date().addingTimeInterval(-self.keepSeconds)
+            var updated = self.labels.filter { $0.date >= cutoff && $0.id != label.id }
+            updated.append(label)
+            self.labels = updated
+            if let data = try? JSONEncoder().encode(updated) {
+                UserDefaults.standard.set(data, forKey: self.defaultsKey)
             }
         }
     }

@@ -34,13 +34,20 @@ struct CarbView: ChartContent {
                     x: .value("Time", carbDate, unit: .second),
                     y: .value("Value", yPosition)
                 )
+                // Rescue carbs (not counted or dosed) are drawn in teal and
+                // prefixed "R" so they can be told apart from meal carbs.
                 .symbol {
-                    Image(systemName: "arrowtriangle.down.fill").font(.system(size: size)).foregroundStyle(Color.orange)
+                    Image(systemName: "arrowtriangle.down.fill").font(.system(size: size))
+                        .foregroundStyle(carb.isRescueCarbs ? Color.teal : Color.orange)
                         .rotationEffect(.degrees(180))
                 }
                 .annotation(position: .bottom) {
-                    Text(Formatter.integerFormatter.string(from: carbAmount as NSNumber)!).font(.caption2)
-                        .foregroundStyle(Color.primary)
+                    Text(
+                        (carb.isRescueCarbs ? "R" : "") +
+                            (Formatter.integerFormatter.string(from: carbAmount as NSNumber) ?? "")
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(carb.isRescueCarbs ? Color.teal : Color.primary)
                 }
             }
         }
@@ -58,6 +65,38 @@ struct CarbView: ChartContent {
             )
             .symbolSize(size)
             .foregroundStyle(Color.brown)
+        }
+    }
+}
+
+/// Labels logged from the Trio Log watch app ("ate small, fast", "didn't eat").
+/// Display only: a label carries no carbs and is never dosed for.
+struct WatchLabelView: ChartContent {
+    let glucoseData: [GlucoseStored]
+    let units: GlucoseUnits
+    let labels: [WatchLabel]
+
+    var body: some ChartContent {
+        ForEach(labels) { label in
+            if let glucose = MainChartHelper.timeToNearestGlucose(
+                glucoseValues: glucoseData,
+                time: label.date.timeIntervalSince1970
+            )?.glucose {
+                // Below the reading, under where a carb marker would sit.
+                let yPosition = (units == .mgdL ? Decimal(glucose) : Decimal(glucose).asMmolL) -
+                    MainChartHelper.bolusOffset(units: units) * 2
+
+                PointMark(
+                    x: .value("Time", label.date, unit: .second),
+                    y: .value("Value", yPosition)
+                )
+                .symbol {
+                    Image(systemName: "applewatch").font(.system(size: 11)).foregroundStyle(Color.purple)
+                }
+                .annotation(position: .bottom) {
+                    Text(label.text).font(.caption2).foregroundStyle(Color.purple)
+                }
+            }
         }
     }
 }
