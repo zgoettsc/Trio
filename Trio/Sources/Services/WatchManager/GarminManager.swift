@@ -112,8 +112,13 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
 
     // MARK: - Deduplication
 
-    /// Hash of last sent data to prevent duplicate broadcasts
+    /// Hash of the last data a watch app actually acknowledged.
+    /// Set only when a send succeeds, so data that never arrived is sent again.
     private var lastSentDataHash: Int?
+
+    /// Hash of the most recent data handed to `broadcastWatchStateData`.
+    /// A delayed retry is dropped if newer data has been broadcast since.
+    private var latestBroadcastHash: Int?
 
     /// Hash of last prepared data to skip redundant preparation
     private var lastPreparedDataHash: Int?
@@ -860,6 +865,8 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
             return
         }
 
+        latestBroadcastHash = currentHash
+
         watchApps.forEach { app in
             guard let appUUID = app.uuid else {
                 debug(.watchManager, "Garmin: Skipping app with undefined UUID")
@@ -874,17 +881,22 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
             }
 
             connectIQ?.getAppStatus(app) { [weak self] status in
-                guard status?.isInstalled == true else {
+                // Only a definite "not installed" stops the send. No answer
+                // (nil) is treated as unknown: try anyway and let the send
+                // result decide.
+                if status?.isInstalled == false {
                     debug(.watchManager, "Garmin: App not installed: \(appName)")
                     return
                 }
                 self?.debugGarmin("Garmin: Sending to \(appName)")
-                self?.sendMessage(jsonObject as Any, to: app, appName: appName)
+                self?.sendMessage(jsonObject as Any, to: app, appName: appName, dataHash: currentHash)
             }
         }
 
-        // Update last sent hash after initiating send
-        lastSentDataHash = currentHash
+        // The hash is recorded as sent in sendMessage, only once a watch app
+        // has acknowledged it. Recording it here marked data as sent even
+        // when the device was not ready or every attempt failed, and the
+        // next identical payload was then skipped as "unchanged".
     }
 
     // MARK: - GarminManager Conformance
@@ -920,14 +932,20 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
 
     // MARK: - Helper: Sending Messages
 
-    /// Sends a message to a given IQApp with optional progress and completion callbacks.
-    /// Retries once after a short delay if the first attempt fails (SDK may need time after re-registration).
+    /// Delays before each retry of a failed send, in seconds.
+    private static let sendRetryDelays: [Double] = [2, 10, 30]
+
+    /// Sends a message to a given IQApp.
+    /// A failed send is retried after 2, 10 and 30 seconds, unless newer data
+    /// has been broadcast in the meantime. The data is recorded as sent only
+    /// when the watch acknowledges it.
     /// - Parameters:
     ///   - msg: The data to send to the watch app.
     ///   - app: The `IQApp` instance representing the watchface or data field.
     ///   - appName: The display name of the app for logging.
-    ///   - isRetry: Whether this is a retry attempt (to prevent infinite retries).
-    private func sendMessage(_ msg: Any, to app: IQApp, appName: String, isRetry: Bool = false) {
+    ///   - dataHash: Hash of the broadcast this message belongs to, if any.
+    ///   - attempt: 0 for the first try, then the retry number.
+    private func sendMessage(_ msg: Any, to app: IQApp, appName: String, dataHash: Int? = nil, attempt: Int = 0) {
         connectIQ?.sendMessage(
             msg,
             to: app,
@@ -936,16 +954,28 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 switch result {
                 case .success:
                     debug(.watchManager, "Garmin: Successfully sent to \(appName)")
-                default:
-                    if isRetry {
-                        debug(.watchManager, "Garmin: FAILED to send to \(appName) (retry also failed)")
-                    } else {
-                        debug(.watchManager, "Garmin: FAILED to send to \(appName) - will retry in 2s")
-                        // Retry after delay - SDK may need time after re-registration
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                            self?.debugGarmin("Garmin: Retrying send to \(appName)")
-                            self?.sendMessage(msg, to: app, appName: appName, isRetry: true)
+                    if let dataHash = dataHash {
+                        DispatchQueue.main.async {
+                            self?.lastSentDataHash = dataHash
                         }
+                    }
+                default:
+                    let delays = BaseGarminManager.sendRetryDelays
+                    guard attempt < delays.count else {
+                        debug(.watchManager, "Garmin: FAILED to send to \(appName) (all retries failed)")
+                        return
+                    }
+                    let delay = delays[attempt]
+                    debug(.watchManager, "Garmin: FAILED to send to \(appName) - retry \(attempt + 1) in \(Int(delay))s")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                        guard let self = self else { return }
+                        // Newer data has been broadcast since: let that one through instead.
+                        if let dataHash = dataHash, dataHash != self.latestBroadcastHash {
+                            self.debugGarmin("Garmin: Dropping retry to \(appName) - newer data pending")
+                            return
+                        }
+                        self.debugGarmin("Garmin: Retrying send to \(appName)")
+                        self.sendMessage(msg, to: app, appName: appName, dataHash: dataHash, attempt: attempt + 1)
                     }
                 }
             }
@@ -996,6 +1026,20 @@ extension BaseGarminManager: IQUIOverrideDelegate, IQDeviceEventDelegate, IQAppM
             readyDevices.remove(device.uuid)
         case .connected:
             debug(.watchManager, "Garmin: Device status -> connected (waiting for characteristics)")
+            // Safety net: if the characteristics callback never arrives after a
+            // reconnect, the device would stay "not ready" and every send would
+            // be skipped until the app restarts. After 15 s, if it is still
+            // connected, treat it as ready; a premature send only fails and retries.
+            let deviceUUID: UUID = device.uuid
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self = self else { return }
+                guard !self.readyDevices.contains(deviceUUID) else { return }
+                guard self.connectIQ?.getDeviceStatus(device) == .connected else { return }
+                debug(.watchManager, "Garmin: No characteristics callback after 15s - treating device as ready")
+                self.readyDevices.insert(deviceUUID)
+                self.lastSentDataHash = nil
+                self.triggerWatchStateUpdate(triggeredBy: "DeviceReadyFallback")
+            }
         @unknown default:
             debug(.watchManager, "Garmin: Device status -> unknown(\(status.rawValue))")
         }
@@ -1007,6 +1051,10 @@ extension BaseGarminManager: IQUIOverrideDelegate, IQDeviceEventDelegate, IQAppM
     func deviceCharacteristicsDiscovered(_ device: IQDevice) {
         debug(.watchManager, "Garmin: Device characteristics discovered - ready for communication")
         readyDevices.insert(device.uuid)
+
+        // Whatever was "sent" before the reconnect may not have arrived:
+        // forget it so the current data goes out again.
+        lastSentDataHash = nil
 
         // Trigger a data send now that device is ready
         // This ensures newly connected devices get data promptly
