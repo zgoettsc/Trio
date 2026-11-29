@@ -53,3 +53,16 @@
 {"kind":"smbDelivered","payload":{"bg":117,"floorActivated":false,"insulinReq":0.44000000000000006,"iob":3.8850000000000002,"minutesSinceWindowOpen":null,"units":0.2},"timestamp":"2026-11-29T20:42:48.019Z"}
 {"kind":"smbDelivered","payload":{"bg":127,"floorActivated":false,"insulinReq":0.36,"iob":3.814,"minutesSinceWindowOpen":null,"units":0.15},"timestamp":"2026-11-29T20:47:49.240Z"}
 {"kind":"watchAteLabel","payload":{"bgAtLog":129,"size":"small","source":"watch","speed":"fast"},"timestamp":"2026-11-29T21:06:01.000Z"}
+{"kind":"smbDelivered","payload":{"bg":146,"floorActivated":false,"insulinReq":0.71,"iob":2.7239999999999998,"minutesSinceWindowOpen":null,"units":0.35},"timestamp":"2026-11-29T21:12:45.680Z"}
+{"kind":"smbDelivered","payload":{"bg":161,"floorActivated":false,"insulinReq":2.8,"iob":2.8310000000000004,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-11-29T21:17:47.864Z"}
+{"kind":"smbDelivered","payload":{"bg":185,"floorActivated":false,"insulinReq":4.3,"iob":3.0919999999999996,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-11-29T21:22:47.943Z"}
+{"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-11-29T21:25:30.000Z"}
+{"kind":"rescueCarbsLogged","payload":{"bgAtLog":185,"carbs":15,"custom":true,"presetName":null,"source":"watch"},"timestamp":"2026-11-29T21:25:30.000Z"}
+{"kind":"smbDelivered","payload":{"bg":185,"floorActivated":false,"insulinReq":4.25,"iob":3.433,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-11-29T21:27:23.207Z"}
+{"kind":"smbDelivered","payload":{"bg":188,"floorActivated":false,"insulinReq":0.5900000000000001,"iob":3.405,"minutesSinceWindowOpen":null,"units":0.25},"timestamp":"2026-11-29T21:27:49.902Z"}
+{"kind":"smbDelivered","payload":{"bg":209,"floorActivated":false,"insulinReq":1.48,"iob":3.142,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-11-29T21:42:49.147Z"}
+{"kind":"smbDelivered","payload":{"bg":224,"floorActivated":false,"insulinReq":2.8,"iob":3.7060000000000004,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-11-29T21:47:48.085Z"}
+{"kind":"smbDelivered","payload":{"bg":226,"floorActivated":false,"insulinReq":0.99,"iob":4.218999999999999,"minutesSinceWindowOpen":null,"units":0.45},"timestamp":"2026-11-29T21:52:48.519Z"}
+{"kind":"smbDelivered","payload":{"bg":233,"floorActivated":false,"insulinReq":0.89,"iob":4.379,"minutesSinceWindowOpen":null,"units":0.4},"timestamp":"2026-11-29T21:57:48.030Z"}
+{"kind":"smbDelivered","payload":{"bg":237,"floorActivated":false,"insulinReq":0.9,"iob":4.586,"minutesSinceWindowOpen":null,"units":0.45},"timestamp":"2026-11-29T22:02:48.714Z"}
+{"kind":"smbDelivered","payload":{"bg":232,"floorActivated":false,"insulinReq":0.1,"iob":5.04,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-11-29T22:07:49.910Z"}
