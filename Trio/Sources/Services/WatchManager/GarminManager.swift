@@ -3,6 +3,7 @@ import ConnectIQ
 import CoreData
 import Foundation
 import Swinject
+import UserNotifications
 
 // MARK: - GarminManager Protocol
 
@@ -1407,6 +1408,24 @@ extension BaseGarminManager {
             "id": UUID().uuidString
         ]
         WatchAlertTestStatus.shared.set("Level \(lvl): sending at \(WatchAlertTestStatus.clock())")
+
+        // Also post an ordinary iPhone notification. The watch mirrors phone
+        // notifications and vibrates for them even when Trio Log is closed,
+        // which the Connect IQ message alone could not do in testing.
+        let content = UNMutableNotificationContent()
+        content.title = "Trio level \(lvl)"
+        content.body = texts[lvl] ?? "Test"
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "Trio.watchAlertTest.\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                WatchAlertTestStatus.shared.set("Phone notification failed: \(error.localizedDescription)")
+            }
+        }
         for app in apps {
             connectIQ?.sendMessage(
                 msg,

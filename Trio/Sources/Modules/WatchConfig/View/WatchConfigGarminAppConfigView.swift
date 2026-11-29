@@ -204,7 +204,7 @@ struct WatchConfigGarminAppConfigView: View {
                 content: {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(
-                            "Sends a test alert to the Trio Log app on the watch. Try each level with the app open, and again with the app closed."
+                            "Sends a test alert to the Trio Log app on the watch and posts an iPhone notification, which the watch mirrors. Try each level with the app open, and again with the app closed."
                         )
                         .font(.footnote)
                         .foregroundColor(.secondary)
