@@ -453,6 +453,25 @@ final class AlgorithmTelemetryFirestoreUploader {
 
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: Keys.enabled) }
 
+    /// Filled in ahead of time so only the password has to be typed on the phone. These three
+    /// identify the project and the account; they are not secret. Access depends on the
+    /// password (kept in the Keychain) and the database rules. Each can be changed on the
+    /// telemetry page.
+    enum Defaults {
+        static let projectId = "zackdiadata"
+        static let apiKey = "AIzaSyBdLl0ps-LZp5Rj72uGbA3l7APCmcRhl7g"
+        static let email = "trio@zackdiadata.com"
+    }
+
+    static var projectId: String { stored(Keys.projectId, fallback: Defaults.projectId) }
+    static var apiKey: String { stored(Keys.apiKey, fallback: Defaults.apiKey) }
+    static var email: String { stored(Keys.email, fallback: Defaults.email) }
+
+    private static func stored(_ key: String, fallback: String) -> String {
+        let value = clean(UserDefaults.standard.string(forKey: key))
+        return value.isEmpty ? fallback : value
+    }
+
     /// Most records sent in one run. A first run with weeks of files on the phone is spread
     /// over several short runs instead of one long one.
     private static let recordsPerRun = 400
@@ -514,7 +533,7 @@ final class AlgorithmTelemetryFirestoreUploader {
         stateQueue.sync { self.current = nil }
         keychain.setValue("", forKey: Keys.refreshToken)
         do {
-            let projectId = Self.clean(UserDefaults.standard.string(forKey: Keys.projectId))
+            let projectId = Self.projectId
             guard !projectId.isEmpty else {
                 throw AlgorithmTelemetryFirestoreError.notConfigured("no project id")
             }
@@ -547,7 +566,7 @@ final class AlgorithmTelemetryFirestoreUploader {
 
     private func run(files: [(localURL: URL, repoPath: String)], keychain: Keychain) async throws -> Bool {
         let defaults = UserDefaults.standard
-        let projectId = Self.clean(defaults.string(forKey: Keys.projectId))
+        let projectId = Self.projectId
         guard !projectId.isEmpty else {
             throw AlgorithmTelemetryFirestoreError.notConfigured("no project id")
         }
@@ -718,9 +737,8 @@ final class AlgorithmTelemetryFirestoreUploader {
                 return cached
             }
         }
-        let defaults = UserDefaults.standard
-        let apiKey = Self.clean(defaults.string(forKey: Keys.apiKey))
-        let email = Self.clean(defaults.string(forKey: Keys.email))
+        let apiKey = Self.apiKey
+        let email = Self.email
         guard !apiKey.isEmpty else {
             throw AlgorithmTelemetryFirestoreError.notConfigured("no API key")
         }

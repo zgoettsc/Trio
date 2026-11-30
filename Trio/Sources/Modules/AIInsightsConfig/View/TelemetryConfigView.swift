@@ -318,9 +318,9 @@ private final class ViewModel: ObservableObject {
         let keys = AlgorithmTelemetryFirestoreUploader.Keys.self
         if includingFields {
             fsEnabled = defaults.bool(forKey: keys.enabled)
-            fsProjectId = defaults.string(forKey: keys.projectId) ?? ""
-            fsApiKey = defaults.string(forKey: keys.apiKey) ?? ""
-            fsEmail = defaults.string(forKey: keys.email) ?? ""
+            fsProjectId = AlgorithmTelemetryFirestoreUploader.projectId
+            fsApiKey = AlgorithmTelemetryFirestoreUploader.apiKey
+            fsEmail = AlgorithmTelemetryFirestoreUploader.email
         }
         let storedPassword: String? = keychain?.getValue(String.self, forKey: keys.password)
         fsPasswordStored = storedPassword?.isEmpty == false
