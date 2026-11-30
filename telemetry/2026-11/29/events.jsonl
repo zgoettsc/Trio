@@ -102,3 +102,4 @@
 {"kind":"watchNotEatLabel","payload":{"bgAtLog":159,"source":"watch"},"timestamp":"2026-11-30T04:56:13.000Z"}
 {"kind":"smbDelivered","payload":{"bg":164,"floorActivated":false,"insulinReq":0.5,"iob":2.461,"minutesSinceWindowOpen":null,"units":0.25},"timestamp":"2026-11-30T05:07:49.088Z"}
 {"kind":"smbDelivered","payload":{"bg":170,"floorActivated":false,"insulinReq":1.7,"iob":2.732,"minutesSinceWindowOpen":null,"units":0.6},"timestamp":"2026-11-30T05:12:48.626Z"}
+{"kind":"smbDelivered","payload":{"bg":150,"floorActivated":false,"insulinReq":0.27999999999999997,"iob":2.252,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-11-30T05:47:50.510Z"}
