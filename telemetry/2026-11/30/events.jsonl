@@ -84,3 +84,8 @@
 {"kind":"smbDelivered","payload":{"bg":105,"floorActivated":false,"insulinReq":0.32,"iob":1.831,"minutesSinceWindowOpen":null,"units":0.15},"timestamp":"2026-11-30T23:21:59.551Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.021943366533334,"rate":0},"timestamp":"2026-11-30T23:16:58.678Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-11-30T23:21:59.996Z"}
+{"kind":"watchAteLabel","payload":{"bgAtLog":105,"minutesAgo":0,"size":"large","source":"watch","speed":"normal"},"timestamp":"2026-11-30T23:25:46.439Z"}
+{"kind":"carbEntry","payload":{"carbs":40,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-11-30T23:25:54.872Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":4.1},"timestamp":"2026-11-30T23:26:02.130Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.943769317866667,"rate":0},"timestamp":"2026-11-30T23:21:59.996Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-11-30T23:26:56.623Z"}
