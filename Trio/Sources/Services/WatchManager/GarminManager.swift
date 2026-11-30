@@ -692,6 +692,8 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                     watchState.tbr = tbrValue
                     watchState.isf = isfValue
                     watchState.eventualBG = eventualBGValue
+                    // Custom faces show "POD" when the pod's hard stop falls in tonight's night hours.
+                    watchState.podChange = self.podChangeDue() ? true : nil
                     watchState.sensRatio = sensRatioValue
                     watchState.displayPrimaryAttributeChoice = displayPrimaryChoice
                     watchState.displaySecondaryAttributeChoice = displaySecondaryChoice
