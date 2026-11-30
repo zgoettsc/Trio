@@ -41,6 +41,8 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case rescueCarbsLogged // user logged rescue carbs via Treatments → Rescue; carbs are excluded from oref's meal.json
     case watchAteLabel // "Ate" tapped on the Trio Log watch app: size + speed label only, no carbs entered, nothing dosed
     case watchNotEatLabel // "Didn't eat" tapped on the Trio Log watch app: label only
+    case glucoseAlertSent // a high or low glucose alert was posted; payload has type, reason and glucose
+    case glucoseAlertSnoozed // alerts were snoozed (type "high" or "general"); payload has minutes and until
 }
 
 struct AlgorithmTelemetryEvent: Codable {

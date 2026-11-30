@@ -13,8 +13,16 @@ extension Snooze {
         @State private var selectedInterval = 0
         @State private var snoozeDescription = "nothing to see here"
 
+        /// During a high the snooze applies to high alerts only, in whole hours.
+        private var isHighSnooze: Bool {
+            state.alarm == .high
+        }
+
         private var pickerTimes: [TimeInterval] {
-            [
+            if isHighSnooze {
+                return HighAlertConfig.hourChoices.map { TimeInterval(hours: Double($0)) }
+            }
+            return [
                 TimeInterval(minutes: 20), // 20 minutes
                 TimeInterval(hours: 1), // 1 hour
                 TimeInterval(hours: 3), // 3 hours
@@ -52,7 +60,14 @@ extension Snooze {
                 celltext = String(localized: "No Glucose Alarm active", comment: "No Glucose Alarm active")
             }
 
-            if state.snoozeUntilDate > Date() {
+            if isHighSnooze {
+                if state.highQuietUntil > Date() {
+                    snoozeDescription = "high alerts quiet until " + dateFormatter.string(from: state.highQuietUntil)
+                        + ". A further step up still alerts. Low alerts are not affected."
+                } else {
+                    snoozeDescription = "high alerts not snoozed. Snoozing here quiets high alerts only."
+                }
+            } else if state.snoozeUntilDate > Date() {
                 snoozeDescription = String(
                     format: String(localized: "snoozing until %@", comment: "snoozing until %@"),
                     dateFormatter.string(from: state.snoozeUntilDate)
@@ -67,13 +82,19 @@ extension Snooze {
         private var snoozeButton: some View {
             VStack(alignment: .leading) {
                 Button {
-                    let interval = pickerTimes[selectedInterval]
+                    let times = pickerTimes
+                    let interval = times[min(selectedInterval, times.count - 1)]
                     let snoozeFor = formatInterval(interval)
                     let untilDate = Date() + interval
+                    let highOnly = isHighSnooze
 
                     Task { @MainActor [weak state] in
                         guard let state = state else { return }
-                        await state.applySnooze(interval)
+                        if highOnly {
+                            await state.applyHighSnooze(interval)
+                        } else {
+                            await state.applySnooze(interval)
+                        }
                         debug(.default, "will snooze for \(snoozeFor) until \(dateFormatter.string(from: untilDate))")
                         snoozeDescription = getSnoozeDescription()
                         state.hideModal()
@@ -88,8 +109,8 @@ extension Snooze {
         private var snoozePicker: some View {
             VStack {
                 Picker(selection: $selectedInterval, label: Text("Strength")) {
-                    ForEach(0 ..< pickerTimes.count) {
-                        Text(formatInterval(self.pickerTimes[$0]))
+                    ForEach(Array(pickerTimes.enumerated()), id: \.offset) { index, time in
+                        Text(formatInterval(time)).tag(index)
                     }
                 }
                 .pickerStyle(.wheel)
@@ -116,6 +137,10 @@ extension Snooze {
             }
             .onAppear {
                 configureView()
+                if isHighSnooze {
+                    // Start the wheel on the repeat time from settings, not on the shortest choice.
+                    selectedInterval = max(0, min(HighAlertConfig.current.repeatHours, HighAlertConfig.hourChoices.count) - 1)
+                }
                 snoozeDescription = getSnoozeDescription()
             }
             .onDisappear {

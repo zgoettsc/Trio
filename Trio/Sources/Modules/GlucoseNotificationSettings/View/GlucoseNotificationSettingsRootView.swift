@@ -16,6 +16,11 @@ extension GlucoseNotificationSettings {
         @State private var booleanPlaceholder: Bool = false
         @State private var displayPickerLowGlucose: Bool = false
         @State private var displayPickerHighGlucose: Bool = false
+        // Repeated high alerts (read by HighAlertConfig in UserNotificationsManager).
+        @AppStorage(HighAlertConfig.stepEnabledKey) private var highStepEnabled: Bool = true
+        @AppStorage(HighAlertConfig.stepSizeKey) private var highStepSize: Int = 50
+        @AppStorage(HighAlertConfig.timeEnabledKey) private var highTimeEnabled: Bool = true
+        @AppStorage(HighAlertConfig.repeatHoursKey) private var highRepeatHours: Int = 2
 
         private var glucoseFormatter: NumberFormatter {
             let formatter = NumberFormatter()
@@ -228,6 +233,7 @@ extension GlucoseNotificationSettings {
 
                 if state.glucoseNotificationsOption != GlucoseNotificationsOption.disabled {
                     self.lowAndHighGlucoseAlertSection
+                    self.highAlertRepeatSection
                     SettingInputSection(
                         decimalValue: $decimalPlaceholder,
                         booleanValue: $state.addSourceInfoToGlucoseNotifications,
@@ -265,6 +271,43 @@ extension GlucoseNotificationSettings {
             .navigationBarTitle("Trio Notifications")
             .navigationBarTitleDisplayMode(.automatic)
             .settingsHighlightScroll()
+        }
+
+        /// When a high you already know about alerts again.
+        var highAlertRepeatSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("High Alert Repeats").font(.headline)
+
+                    Toggle("Alert again on a further rise", isOn: $highStepEnabled)
+                    if highStepEnabled {
+                        Picker("Step (mg/dL)", selection: $highStepSize) {
+                            ForEach(HighAlertConfig.stepChoices, id: \.self) { step in
+                                Text("\(step)").tag(step)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    Toggle("Alert again after a set time", isOn: $highTimeEnabled)
+                    if highTimeEnabled {
+                        Picker("Repeat after", selection: $highRepeatHours) {
+                            ForEach(HighAlertConfig.hourChoices, id: \.self) { hours in
+                                Text(hours == 1 ? "1 hour" : "\(hours) hours").tag(hours)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    Text(
+                        "You get one alert when a high starts. After that, a rise of the chosen step above the last alert always alerts, even while snoozed. The time repeat alerts if you are still high and not coming down; snoozing a high alert moves that time. Low alerts are never silenced by a high snooze."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
         }
 
         var lowAndHighGlucoseAlertSection: some View {

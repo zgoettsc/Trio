@@ -9,9 +9,12 @@ extension Snooze {
         @ObservationIgnored @Injected() var broadcaster: Broadcaster!
 
         var alarm: GlucoseAlarm?
+        /// Until when high alerts are quiet (in the past when they are not).
+        var highQuietUntil: Date = .distantPast
 
         override func subscribe() {
             alarm = glucoseStorage.alarm
+            highQuietUntil = notificationsManager.highAlertQuietUntil
             broadcaster.register(SnoozeObserver.self, observer: self)
         }
 
@@ -32,6 +35,13 @@ extension Snooze {
             snoozeUntilDate = duration > 0 ? Date().addingTimeInterval(duration) : .distantPast
             alarm = glucoseStorage.alarm
             await notificationsManager.applySnooze(for: duration)
+        }
+
+        /// Quiets high alerts only, for exactly `duration`. Low alerts keep working.
+        @MainActor func applyHighSnooze(_ duration: TimeInterval) async {
+            await notificationsManager.applyHighSnooze(for: duration)
+            highQuietUntil = notificationsManager.highAlertQuietUntil
+            alarm = glucoseStorage.alarm
         }
     }
 }

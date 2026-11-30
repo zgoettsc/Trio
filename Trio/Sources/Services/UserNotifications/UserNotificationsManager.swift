@@ -12,6 +12,11 @@ protocol UserNotificationsManager {
     func getNotificationSettings(completionHandler: @escaping (UNNotificationSettings) -> Void)
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void)
     @MainActor func applySnooze(for duration: TimeInterval) async
+    /// Quiets high alerts only, for exactly `duration`. Low alerts are not affected.
+    /// A duration of 0 ends the quiet period.
+    @MainActor func applyHighSnooze(for duration: TimeInterval) async
+    /// Until when high alerts are quiet (in the past when they are not).
+    var highAlertQuietUntil: Date { get }
 }
 
 enum GlucoseSourceKey: String {
@@ -71,6 +76,11 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     // The glucose notification observers below (Core Data saves and the storage publisher) can fire for the same
     // reading, so we persist the last alert token to avoid enqueueing identical high/low notifications multiple times.
     @Persisted(key: "UserNotificationsManager.lastGlucoseAlertToken") private var lastGlucoseAlertToken: String = ""
+    // One high is one episode: see HighAlertPolicy at the end of this file.
+    @Persisted(key: "UserNotificationsManager.highAlertState") private var highAlertState = HighAlertState()
+    private var serviceResolver: Resolver?
+
+    var highAlertQuietUntil: Date { highAlertState.quietUntil }
 
     private let notificationCenter = UNUserNotificationCenter.current()
     private var lifetime = Lifetime()
@@ -89,6 +99,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     init(resolver: Resolver) {
         super.init()
         notificationCenter.delegate = self
+        serviceResolver = resolver
         injectServices(resolver)
 
         coreDataPublisher =
@@ -312,7 +323,30 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             var notificationAlarm = false
             var messageType = MessageType.info
 
-            switch glucoseStorage.alarm {
+            // High alerts: one alert when a high starts, then again only on a
+            // further step up or after the repeat time (each can be switched
+            // off). Evaluated on every reading so the end of a high is seen too.
+            let currentAlarm = glucoseStorage.alarm
+            let highConfig = HighAlertConfig.current
+            let isFalling = glucoseObjects.count >= 4 && glucoseObjects[0].glucose <= glucoseObjects[3].glucose - 10
+            var highState = highAlertState
+            let highReason = HighAlertPolicy.evaluate(
+                state: &highState,
+                config: highConfig,
+                value: Int(lastReading),
+                isHigh: currentAlarm == .high,
+                falling: isFalling,
+                now: Date()
+            )
+            if highState != highAlertState {
+                highAlertState = highState
+            }
+            if currentAlarm == .high, highReason == nil {
+                // Known high, nothing new to say: stay quiet.
+                return
+            }
+
+            switch currentAlarm {
             case .none:
                 titles.append(String(localized: "Glucose", comment: "Glucose"))
             case .low:
@@ -332,7 +366,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 direction: lastDirection
             ) + infoBody()
 
-            if snoozeUntilDate > Date() {
+            // The general snooze covers low alerts and ordinary glucose
+            // notifications. High alerts have their own quiet period above.
+            if snoozeUntilDate > Date(), highReason == nil {
                 titles.append(String(localized: "(Snoozed)", comment: "(Snoozed)"))
                 notificationAlarm = false
             } else {
@@ -349,6 +385,10 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 let content = UNMutableNotificationContent()
                 content.title = titles.joined(separator: " ")
                 content.body = body
+                if let highReason {
+                    content.body = body + "\n" + highReason.text(config: highConfig)
+                    content.userInfo[HighAlertPolicy.kindKey] = HighAlertPolicy.kindHigh
+                }
 
                 if notificationAlarm {
                     content.sound = .default
@@ -366,6 +406,14 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 )
                 if notificationAlarm {
                     lastGlucoseAlertToken = token
+                    logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+                        "type": .string(highReason != nil ? "high" : "low"),
+                        "reason": .string(highReason?.rawValue ?? "low"),
+                        "bg": .double(Double(lastReading)),
+                        "quietUntil": highReason != nil
+                            ? AlgorithmTelemetryJSONValue.double(highState.quietUntil.timeIntervalSince1970)
+                            : AlgorithmTelemetryJSONValue.null
+                    ])
                 }
             }
         } catch {
@@ -476,11 +524,38 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         lastGlucoseAlertToken = ""
         // removeGlucoseNotifications() is safe to call here since we're @MainActor
         removeGlucoseNotifications()
+        logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
+            "type": .string("general"),
+            "minutes": .double(duration / 60),
+            "until": .double(untilDate.timeIntervalSince1970)
+        ])
 
         // Notify observers that snooze was applied
         broadcaster.notify(SnoozeObserver.self, on: .main) { (observer: SnoozeObserver) in
             observer.snoozeDidChange(untilDate)
         }
+    }
+
+    @MainActor func applyHighSnooze(for duration: TimeInterval) async {
+        var state = highAlertState
+        state.quietUntil = duration > 0 ? Date().addingTimeInterval(duration) : .distantPast
+        highAlertState = state
+        removeGlucoseNotifications()
+        logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
+            "type": .string("high"),
+            "minutes": .double(duration / 60),
+            "until": .double(state.quietUntil.timeIntervalSince1970)
+        ])
+    }
+
+    /// Writes one alert or snooze event to telemetry, so a repeated alert can be explained afterwards.
+    private func logAlertTelemetry(kind: AlgorithmTelemetryEventKind, payload: [String: AlgorithmTelemetryJSONValue]) {
+        serviceResolver?.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: kind,
+            timestamp: Date(),
+            windowId: nil,
+            payload: payload
+        ))
     }
 
     private func addRequest(
@@ -688,9 +763,16 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
 
         // Handle quick snooze actions (from notification action buttons)
         if let quickAction = NotificationResponseAction(rawValue: response.actionIdentifier) {
+            // A snooze chosen on a high alert quiets highs only.
+            let isHighAlert = (response.notification.request.content.userInfo[HighAlertPolicy.kindKey] as? String)
+                == HighAlertPolicy.kindHigh
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.applySnooze(for: quickAction.duration)
+                if isHighAlert {
+                    await self.applyHighSnooze(for: quickAction.duration)
+                } else {
+                    await self.applySnooze(for: quickAction.duration)
+                }
             }
             return
         }
@@ -718,5 +800,135 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             default: break
             }
         }
+    }
+}
+
+// MARK: - High alert episodes
+
+/// Settings for repeated high alerts. Stored in UserDefaults under these keys,
+/// which the notification settings screen edits directly.
+struct HighAlertConfig {
+    static let stepEnabledKey = "HighAlert.stepEnabled"
+    static let stepSizeKey = "HighAlert.stepSize"
+    static let timeEnabledKey = "HighAlert.timeEnabled"
+    static let repeatHoursKey = "HighAlert.repeatHours"
+
+    static let stepChoices = [25, 50, 75, 100]
+    static let hourChoices = Array(1 ... 8)
+
+    /// Alert again when glucose is this far above the last alerted value. Breaks through a snooze.
+    var stepEnabled = true
+    var step = 50
+    /// Alert again when still high after this long and not coming down.
+    var timeEnabled = true
+    var repeatHours = 2
+
+    static var current: HighAlertConfig {
+        let defaults = UserDefaults.standard
+        var config = HighAlertConfig()
+        if let value = defaults.object(forKey: stepEnabledKey) as? Bool { config.stepEnabled = value }
+        if let value = defaults.object(forKey: stepSizeKey) as? Int, stepChoices.contains(value) { config.step = value }
+        if let value = defaults.object(forKey: timeEnabledKey) as? Bool { config.timeEnabled = value }
+        if let value = defaults.object(forKey: repeatHoursKey) as? Int, hourChoices.contains(value) { config.repeatHours = value }
+        return config
+    }
+}
+
+/// What the alert logic remembers about the current high.
+struct HighAlertState: Codable, Equatable {
+    /// A high is in progress.
+    var active = false
+    /// Glucose at the last high alert (or at the start of a high that began while quiet).
+    var lastAlertValue = 0
+    var lastAlertDate = Date.distantPast
+    /// No time-based repeat before this. Set after each alert and by a snooze.
+    var quietUntil = Date.distantPast
+    /// When glucose first dropped back under the high limit, if it has.
+    var belowSince: Date?
+}
+
+enum HighAlertReason: String {
+    case crossed
+    case step
+    case time
+
+    func text(config: HighAlertConfig) -> String {
+        switch self {
+        case .crossed:
+            return "Above your high limit."
+        case .step:
+            return "Up \(config.step) mg/dL or more since the last alert."
+        case .time:
+            return "Still high after the repeat time."
+        }
+    }
+}
+
+enum HighAlertPolicy {
+    static let kindKey = "alertKind"
+    static let kindHigh = "high"
+    /// A high has ended once glucose has stayed under the limit this long,
+    /// so hovering at the limit does not start a new high each time.
+    static let endAfter: TimeInterval = 15 * 60
+
+    /// Decides whether this reading warrants a high alert, and updates `state`.
+    /// Returns nil when there is nothing new to say.
+    static func evaluate(
+        state: inout HighAlertState,
+        config: HighAlertConfig,
+        value: Int,
+        isHigh: Bool,
+        falling: Bool,
+        now: Date
+    ) -> HighAlertReason? {
+        guard isHigh else {
+            if state.active {
+                if let belowSince = state.belowSince {
+                    if now.timeIntervalSince(belowSince) >= endAfter {
+                        state.active = false
+                        state.belowSince = nil
+                    }
+                } else {
+                    state.belowSince = now
+                }
+            }
+            return nil
+        }
+
+        state.belowSince = nil
+        let quiet = state.quietUntil > now
+        let repeatInterval = TimeInterval(config.repeatHours * 3600)
+
+        func recordAlert() {
+            state.lastAlertValue = value
+            state.lastAlertDate = now
+            if config.timeEnabled {
+                // Never shortens a longer snooze that is already running.
+                state.quietUntil = max(state.quietUntil, now.addingTimeInterval(repeatInterval))
+            }
+        }
+
+        if !state.active {
+            state.active = true
+            if quiet {
+                // Snoozed: the new high starts silently and steps count from here.
+                state.lastAlertValue = value
+                return nil
+            }
+            recordAlert()
+            return .crossed
+        }
+
+        if config.stepEnabled, value >= state.lastAlertValue + config.step {
+            recordAlert()
+            return .step
+        }
+
+        if config.timeEnabled, !quiet, !falling {
+            recordAlert()
+            return .time
+        }
+
+        return nil
     }
 }
