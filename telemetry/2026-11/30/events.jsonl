@@ -3,3 +3,4 @@
 {"kind":"smbDelivered","payload":{"bg":98,"floorActivated":false,"insulinReq":0.45,"iob":-0.10900000000000001,"minutesSinceWindowOpen":null,"units":0.2},"timestamp":"2026-11-30T07:52:54.247Z"}
 {"kind":"smbDelivered","payload":{"bg":103,"floorActivated":false,"insulinReq":0.78,"iob":0.135,"minutesSinceWindowOpen":null,"units":0.35},"timestamp":"2026-11-30T07:57:48.090Z"}
 {"kind":"smbDelivered","payload":{"bg":105,"floorActivated":false,"insulinReq":0.16,"iob":0.63,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-11-30T08:02:50.289Z"}
+{"kind":"smbDelivered","payload":{"bg":104,"floorActivated":false,"insulinReq":0.4,"iob":0.41,"minutesSinceWindowOpen":null,"units":0.2},"timestamp":"2026-11-30T09:02:50.119Z"}
