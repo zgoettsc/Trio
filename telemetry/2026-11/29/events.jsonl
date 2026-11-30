@@ -79,3 +79,5 @@
 {"kind":"smbDelivered","payload":{"bg":190,"floorActivated":false,"insulinReq":0.18,"iob":6.633,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-11-30T00:02:48.858Z"}
 {"kind":"smbDelivered","payload":{"bg":195,"floorActivated":false,"insulinReq":0.13999999999999999,"iob":6.439,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-11-30T00:07:55.214Z"}
 {"kind":"smbDelivered","payload":{"bg":202,"floorActivated":false,"insulinReq":0.4,"iob":6.231,"minutesSinceWindowOpen":null,"units":0.2},"timestamp":"2026-11-30T00:12:52.757Z"}
+{"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-11-30T00:16:02.590Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":2.05},"timestamp":"2026-11-30T00:16:08.826Z"}
