@@ -1442,6 +1442,9 @@ extension BaseGarminManager {
         )
         // Logging a rescue acknowledges a low alert in progress.
         Foundation.NotificationCenter.default.post(name: .trioRescueCarbsLogged, object: nil)
+        if source == "watch" {
+            AlertStatusStore.shared.noteActivity("Watch: rescue \(grams) g")
+        }
         return true
     }
 
@@ -1532,6 +1535,11 @@ extension BaseGarminManager {
             at: date
         )
         WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)")
+        if source == "watch" {
+            AlertStatusStore.shared.noteActivity(
+                minutesAgo > 0 ? "Watch: ate \(size), \(speed), \(minutesAgo) min ago" : "Watch: ate \(size), \(speed)"
+            )
+        }
         return minutesAgo > 0
             ? "Logged: ate \(size), \(speed), \(minutesAgo) min ago"
             : "Logged: ate \(size), \(speed)"
@@ -1541,6 +1549,9 @@ extension BaseGarminManager {
         debug(.watchManager, "Garmin: label did not eat (\(source))")
         logWatchTelemetry(kind: .watchNotEatLabel, payload: ["source": .string(source)], at: Date())
         WatchLabelStore.shared.add(id: id, date: Date(), text: "no food")
+        if source == "watch" {
+            AlertStatusStore.shared.noteActivity("Watch: didn't eat")
+        }
     }
 
     func sendAlert(kind: String, level: Int, text: String, id: String) -> Bool {
@@ -1756,6 +1767,7 @@ extension BaseGarminManager {
         if result.0 {
             Foundation.NotificationCenter.default.post(name: .didUpdateOverrideConfiguration, object: nil)
             logWatchOverride(action: "start", name: presetName)
+            AlertStatusStore.shared.noteActivity("Watch: started override \(presetName)")
         }
         debug(.watchManager, "Garmin: Trio Log override start \"\(presetName)\": \(result.1)")
         return result
@@ -1786,6 +1798,7 @@ extension BaseGarminManager {
         if result.0 {
             Foundation.NotificationCenter.default.post(name: .didUpdateOverrideConfiguration, object: nil)
             logWatchOverride(action: "cancel", name: "")
+            AlertStatusStore.shared.noteActivity("Watch: cancelled override")
         }
         debug(.watchManager, "Garmin: Trio Log override stop: \(result.1)")
         return result

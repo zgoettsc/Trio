@@ -95,6 +95,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     // One low is one episode too: see LowAlertPolicy at the end of this file.
     @Persisted(key: "UserNotificationsManager.lowAlertState") private var lowAlertState = LowAlertState()
     @Persisted(key: "UserNotificationsManager.riseCheckLastAsk") private var riseCheckLastAsk: Date = .distantPast
+    /// When rescue carbs were last logged, from any source.
+    @Persisted(key: "UserNotificationsManager.lastRescueDate") private var lastRescueDate: Date = .distantPast
     private var serviceResolver: Resolver?
     /// Id of the alert last offered to the watch; its phone notification is pending for a few seconds.
     private var pendingWatchAlertID: String?
@@ -378,6 +380,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             if highState != highAlertState {
                 highAlertState = highState
             }
+            publishAlertStatus()
 
             // Low alerts in three levels. They replace Trio's alert-on-every-reading
             // low alarm; "below the low limit" is one of the level 2 triggers, so no
@@ -387,7 +390,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             if lowConfig.levelsEnabled {
                 let lowLine = NSDecimalNumber(decimal: settingsManager.settings.lowGlucose).intValue
                 var lowState = lowAlertState
-                let decision = LowAlertPolicy.evaluate(
+                let evaluated = LowAlertPolicy.evaluate(
                     state: &lowState,
                     config: lowConfig,
                     readings: readings,
@@ -396,9 +399,24 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                     token: token,
                     now: now
                 )
+                // Carbs already on board: a rescue or an "ate" label in the last hold-off
+                // period means a low that starts (or steps up) now is already being treated.
+                // It is announced once, as acknowledged, and then only a further fall or no
+                // recovery by the end of the hold-off alerts, as after any acknowledgement.
+                var decision = evaluated
+                if let first = decision, lowState.active, !lowState.acknowledged,
+                   first.reason != .stillFalling, first.reason != .notRecovering,
+                   let carbsAt = recentCarbsDate(withinMinutes: lowConfig.holdMinutes, now: now)
+                {
+                    lowState.acknowledged = true
+                    lowState.ackValue = lowState.lastValue
+                    lowState.quietUntil = carbsAt.addingTimeInterval(TimeInterval(lowConfig.holdMinutes * 60))
+                    decision = LowAlertDecision(level: first.level, reason: .carbsOnBoard, carbsAt: carbsAt)
+                }
                 if lowState != lowAlertState {
                     lowAlertState = lowState
                 }
+                publishAlertStatus()
                 if let decision {
                     let line = glucoseText(
                         glucoseValue: Int(lastReading),
@@ -646,6 +664,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         state.snoozeUntil = until
         state.snoozeStep = duration > 0 ? step : nil
         highAlertState = state
+        publishAlertStatus()
         removeGlucoseNotifications()
         logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
             "type": .string("high"),
@@ -663,6 +682,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         let minutes = min(max(holdMinutes ?? LowAlertConfig.current.holdMinutes, 1), LowAlertConfig.maxSnoozeMinutes)
         LowAlertPolicy.acknowledge(state: &state, holdMinutes: minutes, now: Date())
         lowAlertState = state
+        publishAlertStatus()
         removeGlucoseNotifications()
         logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
             "type": .string("low"),
@@ -721,12 +741,55 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         ])
     }
 
+    /// The most recent rescue or "ate" label inside the last `withinMinutes`, if any.
+    private func recentCarbsDate(withinMinutes minutes: Int, now: Date) -> Date? {
+        let cutoff = now.addingTimeInterval(TimeInterval(-minutes * 60))
+        var latest: Date?
+        if lastRescueDate >= cutoff, lastRescueDate <= now {
+            latest = lastRescueDate
+        }
+        for label in WatchLabelStore.shared.labels where label.text != "no food" && label.date >= cutoff && label.date <= now {
+            if latest == nil || label.date > latest! {
+                latest = label.date
+            }
+        }
+        return latest
+    }
+
+    /// One line for Trio's main screen: what the low or high alert is doing right now.
+    private func publishAlertStatus() {
+        let now = Date()
+        let low = lowAlertState
+        let high = highAlertState
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        var line = ""
+        var kind = ""
+        if LowAlertConfig.current.levelsEnabled, low.active {
+            kind = "low"
+            if low.acknowledged {
+                line = low.quietUntil > now
+                    ? "Low: acknowledged, quiet until \(formatter.string(from: low.quietUntil))"
+                    : "Low: acknowledged"
+            } else {
+                line = low.level <= 1 ? "Low level 1: heads up" : "Low level \(low.level): waiting for you"
+            }
+        } else if high.active, high.belowSince == nil {
+            kind = "high"
+            line = high.quietUntil > now
+                ? "High: quiet until \(formatter.string(from: high.quietUntil))"
+                : "High"
+        }
+        AlertStatusStore.shared.setAlert(line: line, kind: kind)
+    }
+
     /// Rescue carbs logged anywhere, or Trio opened, both count as "I know about this low".
     private func registerAlertObservers() {
         let center = Foundation.NotificationCenter.default
         alertObservers.append(
             center.addObserver(forName: .trioRescueCarbsLogged, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.lastRescueDate = Date()
                     await self?.acknowledgeLow(holdMinutes: nil, source: "rescue")
                 }
             }
@@ -995,6 +1058,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 
     /// Writes one alert or snooze event to telemetry, so a repeated alert can be explained afterwards.
     private func logAlertTelemetry(kind: AlgorithmTelemetryEventKind, payload: [String: AlgorithmTelemetryJSONValue]) {
+        AlertHistoryStore.shared.add(AlertHistoryEntry.describe(kind: kind, payload: payload))
         serviceResolver?.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
             kind: kind,
             timestamp: Date(),
@@ -1657,11 +1721,15 @@ enum LowAlertReason: String {
     case repeatUnacknowledged
     case stillFalling
     case notRecovering
+    /// A low that starts when rescue carbs or a meal label were logged just before.
+    case carbsOnBoard
 }
 
 struct LowAlertDecision {
     let level: Int
     let reason: LowAlertReason
+    /// For `.carbsOnBoard`: when those carbs were logged.
+    var carbsAt: Date?
 
     var title: String {
         switch reason {
@@ -1679,6 +1747,8 @@ struct LowAlertDecision {
             return "Level \(level): still falling"
         case .notRecovering:
             return "Level \(level): still low, not rising"
+        case .carbsOnBoard:
+            return "Level \(level): low, carbs already logged"
         }
     }
 
@@ -1698,6 +1768,11 @@ struct LowAlertDecision {
             return "Down \(config.step) or more since you acknowledged."
         case .notRecovering:
             return "Still low after the hold-off and not rising."
+        case .carbsOnBoard:
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            let when = carbsAt.map { " at " + formatter.string(from: $0) } ?? ""
+            return "Carbs logged\(when). You will hear again only if you keep falling or are not recovering."
         }
     }
 }
@@ -1928,6 +2003,170 @@ extension NotificationCategoryFactory {
             intentIdentifiers: [],
             options: []
         )
+    }
+}
+
+// MARK: - Alert status line and alert history (display only)
+
+/// What Trio's main screen shows about alerts and watch activity: one short line at a time,
+/// and nothing when there is nothing to say.
+final class AlertStatusStore: ObservableObject {
+    static let shared = AlertStatusStore()
+
+    /// State of the low or high alert, "" when none is active.
+    @Published private(set) var alertLine = ""
+    /// "low" or "high", for the colour.
+    @Published private(set) var alertKind = ""
+    /// The last thing done from the watch ("Watch: rescue 15 g"), shown for a few minutes.
+    @Published private(set) var activityLine = ""
+    @Published private(set) var activityDate = Date.distantPast
+
+    /// How long a watch activity line stays on the main screen.
+    static let activityShownFor: TimeInterval = 10 * 60
+
+    private init() {}
+
+    func setAlert(line: String, kind: String) {
+        DispatchQueue.main.async {
+            if self.alertLine != line { self.alertLine = line }
+            if self.alertKind != kind { self.alertKind = kind }
+        }
+    }
+
+    func noteActivity(_ text: String) {
+        DispatchQueue.main.async {
+            self.activityLine = text
+            self.activityDate = Date()
+        }
+    }
+}
+
+/// One line of the alert history.
+struct AlertHistoryEntry: Codable, Identifiable, Equatable {
+    var id = UUID()
+    let date: Date
+    let title: String
+    let detail: String
+
+    /// Turns an alert or snooze telemetry event into words.
+    static func describe(kind: AlgorithmTelemetryEventKind, payload: [String: AlgorithmTelemetryJSONValue]) -> AlertHistoryEntry {
+        func text(_ key: String) -> String {
+            if case let .string(value)? = payload[key] { return value }
+            return ""
+        }
+        func number(_ key: String) -> Double? {
+            switch payload[key] {
+            case let .double(value)?: return value
+            case let .int(value)?: return Double(value)
+            default: return nil
+            }
+        }
+        let type = text("type")
+        let reason = text("reason")
+        let glucose = number("bg").map { "Glucose \(Int($0))" } ?? ""
+        var title = type
+        var detail = glucose
+
+        if kind == .glucoseAlertSent {
+            switch type {
+            case "low":
+                let level = number("level").map { "level \(Int($0))" } ?? ""
+                let why: [String: String] = [
+                    "headsUp": "heads up, may go low",
+                    "likelyLow": "low likely",
+                    "belowLine": "below your low limit",
+                    "fastFall": "dropping fast",
+                    "repeatUnacknowledged": "repeat, not acknowledged",
+                    "stillFalling": "still falling after you acknowledged",
+                    "notRecovering": "still low, not rising",
+                    "carbsOnBoard": "carbs already logged",
+                    "low": "original low alarm"
+                ]
+                title = "Low \(level): \(why[reason] ?? reason)"
+            case "high":
+                let why: [String: String] = [
+                    "crossed": "above your high limit",
+                    "step": "risen a further step",
+                    "time": "still high after the repeat time",
+                    "nightPersistent": "high for hours overnight"
+                ]
+                title = "High: \(why[reason] ?? reason)"
+            case "rise":
+                title = "Did you eat?"
+            case "watchSeen":
+                title = "Shown on the watch"
+                detail = "The phone notification was cancelled."
+            case "podChange":
+                title = "Pod change reminder"
+                detail = ""
+            default:
+                break
+            }
+        } else if kind == .glucoseAlertSnoozed {
+            let minutes = number("minutes").map { Int($0) } ?? 0
+            let source = text("source")
+            switch type {
+            case "low":
+                let how: [String: String] = [
+                    "rescue": "rescue carbs logged",
+                    "gotIt": "Got it on the phone",
+                    "watch": "on the watch",
+                    "watchSnooze": "quiet set on the watch",
+                    "openedTrio": "Trio opened",
+                    "snoozeScreen": "snooze screen"
+                ]
+                title = "Low acknowledged: \(how[source] ?? source)"
+                detail = [glucose, "quiet \(minutes) min"].filter { !$0.isEmpty }.joined(separator: ", ")
+            case "high":
+                title = minutes > 0 ? "Highs quiet for \(minutes / 60) h" : "High snooze cancelled"
+                detail = ""
+            case "general":
+                title = "Snoozed for \(minutes) min"
+                detail = ""
+            case "riseSkipped":
+                title = "\"Did you eat?\" skipped on the watch"
+                detail = ""
+            case "settingsFromWatch":
+                title = "Alert settings changed from the watch"
+                detail = ""
+            default:
+                break
+            }
+        }
+        return AlertHistoryEntry(date: Date(), title: title, detail: detail)
+    }
+}
+
+/// The last alerts and how they were answered, for the Alert History screen.
+/// Display only; telemetry remains the long-term record.
+final class AlertHistoryStore: ObservableObject {
+    static let shared = AlertHistoryStore()
+
+    @Published private(set) var entries: [AlertHistoryEntry] = []
+
+    private let defaultsKey = "AlertHistoryStore.entries"
+    private let keep = 200
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let saved = try? JSONDecoder().decode([AlertHistoryEntry].self, from: data)
+        {
+            entries = saved
+        }
+    }
+
+    func add(_ entry: AlertHistoryEntry) {
+        DispatchQueue.main.async {
+            var updated = self.entries
+            updated.insert(entry, at: 0)
+            if updated.count > self.keep {
+                updated.removeLast(updated.count - self.keep)
+            }
+            self.entries = updated
+            if let data = try? JSONEncoder().encode(updated) {
+                UserDefaults.standard.set(data, forKey: self.defaultsKey)
+            }
+        }
     }
 }
 

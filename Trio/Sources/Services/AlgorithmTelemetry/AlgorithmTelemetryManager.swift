@@ -122,6 +122,8 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
     private let pushDebounceEager: TimeInterval = 30
     private let pushDebounceLazy: TimeInterval = 900
     private var lastPushTriggerDate: Date = .distantPast
+    /// A follow-up push is already booked for the end of the current debounce window.
+    private var trailingPushScheduled = false
     private var pushTask: Task<Void, Never>?
     private let pushQueue = DispatchQueue(label: "AlgorithmTelemetryManager.push.serial")
 
@@ -257,12 +259,29 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         // The last-running task sweeps up whatever's queued.
         let now = Date()
         let minInterval: TimeInterval = (priority == .lazy) ? pushDebounceLazy : pushDebounceEager
+        var retryAfter: TimeInterval?
         let shouldRun: Bool = pushQueue.sync {
-            if now.timeIntervalSince(self.lastPushTriggerDate) < minInterval {
+            let since = now.timeIntervalSince(self.lastPushTriggerDate)
+            if since < minInterval {
+                // An event that lands inside the 30-second window used to be left on the
+                // phone until some later event happened to push. Now one follow-up push is
+                // booked for when the window ends, so nothing waits for the next trigger.
+                if priority == .eager, !self.trailingPushScheduled {
+                    self.trailingPushScheduled = true
+                    retryAfter = max(1, self.pushDebounceEager - since) + 1
+                }
                 return false
             }
             self.lastPushTriggerDate = now
             return true
+        }
+        if let retryAfter {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
+                guard let self else { return }
+                self.pushQueue.sync { self.trailingPushScheduled = false }
+                await self.pushNow(priority: .eager)
+            }
         }
         guard shouldRun else { return }
 
@@ -1042,6 +1061,24 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         current["schedule.carbRatio"] = describe(carbRatio)
         current["schedule.target"] = (targets ?? []).map { "\($0.startMinutes):\($0.low)-\($0.high)" }
             .joined(separator: ",")
+
+        // Alert limits and the alert switches, so it is known which rules were in force.
+        current["alert.lowLimit"] = "\(settingsManager.settings.lowGlucose)"
+        current["alert.highLimit"] = "\(settingsManager.settings.highGlucose)"
+        let alertKeys = [
+            "HighAlert.stepEnabled", "HighAlert.stepSize", "HighAlert.timeEnabled", "HighAlert.repeatHours",
+            "LowAlert.levelsEnabled", "LowAlert.step", "LowAlert.holdMinutes",
+            "AlertNight.enabled", "AlertNight.startHour", "AlertNight.endHour",
+            "RiseCheck.enabled", "RiseCheck.sensitivity",
+            "AlertDelivery.watchFirst", "AlertSounds.enabled", "PodChange.remindersEnabled"
+        ]
+        for key in alertKeys {
+            if let value = UserDefaults.standard.object(forKey: key) {
+                current["alert.\(key)"] = "\(value)"
+            } else {
+                current["alert.\(key)"] = "default"
+            }
+        }
 
         let key = "AlgorithmTelemetry.settingsJournal"
         let previous = UserDefaults.standard.dictionary(forKey: key) as? [String: String]

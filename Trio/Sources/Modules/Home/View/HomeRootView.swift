@@ -1254,6 +1254,7 @@ extension Home {
                             // it doesn't push the adjustment off-screen on smaller devices
                             // (the bottom area isn't scrollable).
                             VStack(spacing: 4) {
+                                AlertStatusPill()
                                 liveCarbsBanner()
                                 mealWindowBanner()
                             }
@@ -1641,3 +1642,40 @@ struct WhyHighLowBannerView: View {
         .shadow(color: (isHigh ? Color.orange : Color.red).opacity(0.3), radius: 8, x: 0, y: 4)
     }
 }
+
+/// One short line above the adjustment banner: the state of a low or high alert, or, for a
+/// few minutes, the last thing done from the watch. Nothing is drawn when there is nothing to
+/// say, so the main screen is no busier than before.
+struct AlertStatusPill: View {
+    @ObservedObject private var store = AlertStatusStore.shared
+
+    var body: some View {
+        // Re-checked once a minute so a watch activity line leaves by itself.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let showActivity = !store.activityLine.isEmpty
+                && context.date.timeIntervalSince(store.activityDate) < AlertStatusStore.activityShownFor
+            let text = !store.alertLine.isEmpty ? store.alertLine : (showActivity ? store.activityLine : "")
+            if !text.isEmpty {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 8, height: 8)
+                    Text(text)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.black.opacity(0.75)))
+            }
+        }
+    }
+
+    private var dotColor: Color {
+        if store.alertLine.isEmpty { return .blue }
+        return store.alertKind == "low" ? .orange : .purple
+    }
+}
+
