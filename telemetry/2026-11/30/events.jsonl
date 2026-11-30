@@ -90,3 +90,6 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.943769317866667,"rate":0},"timestamp":"2026-11-30T23:21:59.996Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-11-30T23:26:56.623Z"}
 {"kind":"smbDelivered","payload":{"bg":110,"floorActivated":false,"insulinReq":0.74,"iob":5.8260000000000005,"minutesSinceWindowOpen":null,"units":0.35},"timestamp":"2026-11-30T23:31:57.418Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.020332817233333,"rate":0},"timestamp":"2026-11-30T23:26:56.623Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-11-30T23:31:57.844Z"}
+{"kind":"smbDelivered","payload":{"bg":111,"floorActivated":false,"insulinReq":0.22000000000000003,"iob":6.019,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-11-30T23:37:09.921Z"}
