@@ -983,6 +983,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         )
         logger.writeSettingsSnapshot(snapshot)
         detectAndEmitTuningTransitions()
+        journalSettingsChanges(preferences: p, basal: basal, isf: isf, carbRatio: cr, targets: targets)
 
         // v3 — write a daily Garmin snapshot row to garmin.jsonl.
         // Gated by telemetryIncludeGarmin (privacy switch). Fire-and-
@@ -1015,6 +1016,58 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
     // Track each tuning field's last-known value to emit transition events on change.
     private var lastTuningSnapshot: [String: String] = [:]
     private let tuningAuditQueue = DispatchQueue(label: "AlgorithmTelemetry.tuningAudit")
+
+    /// Settings journal: writes a `settingsChanged` event whenever a dosing-relevant setting is
+    /// different from the last time this ran, with the old and new value of each. Covers every
+    /// algorithm preference (max IOB, autosens limits, SMB switches, ...) and the basal, ISF,
+    /// carb ratio and target schedules. The first run only records the starting point.
+    private func journalSettingsChanges(
+        preferences: Any,
+        basal: [ScheduledRate]?,
+        isf: [ScheduledRate]?,
+        carbRatio: [ScheduledRate]?,
+        targets: [ScheduledTargetRange]?
+    ) {
+        var current: [String: String] = [:]
+        for child in Mirror(reflecting: preferences).children {
+            if let label = child.label {
+                current["pref.\(label)"] = "\(child.value)"
+            }
+        }
+        func describe(_ rates: [ScheduledRate]?) -> String {
+            (rates ?? []).map { "\($0.startMinutes):\($0.value)" }.joined(separator: ",")
+        }
+        current["schedule.basal"] = describe(basal)
+        current["schedule.isf"] = describe(isf)
+        current["schedule.carbRatio"] = describe(carbRatio)
+        current["schedule.target"] = (targets ?? []).map { "\($0.startMinutes):\($0.low)-\($0.high)" }
+            .joined(separator: ",")
+
+        let key = "AlgorithmTelemetry.settingsJournal"
+        let previous = UserDefaults.standard.dictionary(forKey: key) as? [String: String]
+        guard previous != current else { return }
+        UserDefaults.standard.set(current, forKey: key)
+        guard let previous else { return }
+
+        var changes: [String] = []
+        for name in Set(current.keys).union(previous.keys).sorted() {
+            let old = previous[name] ?? "(none)"
+            let new = current[name] ?? "(none)"
+            if old != new {
+                changes.append("\(name): \(old) -> \(new)")
+            }
+        }
+        guard !changes.isEmpty else { return }
+        logEvent(AlgorithmTelemetryEvent(
+            kind: .settingsChanged,
+            timestamp: Date(),
+            windowId: nil,
+            payload: [
+                "count": .double(Double(changes.count)),
+                "changes": .string(changes.joined(separator: "; "))
+            ]
+        ))
+    }
 
     private func detectAndEmitTuningTransitions() {
         let s = settingsManager.settings

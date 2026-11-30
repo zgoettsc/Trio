@@ -323,6 +323,8 @@ extension Treatments {
                             .listRowInsets(EdgeInsets())
                         }
 
+                        ateSection
+
                         Section {
                             carbsTextField()
 
@@ -925,7 +927,59 @@ extension Treatments {
             case (false, false, true):
                 return Text("Log FPU")
             default:
-                return Text("Continue Without Treatment")
+                return Text(state.ateSize != nil ? "Log Ate Label" : "Continue Without Treatment")
+            }
+        }
+
+        /// "Ate": one size and one speed, each a tap to select and a tap again to clear.
+        /// A label for the record; carbs and dose are still entered below as before.
+        private var ateSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "fork.knife")
+                            .foregroundStyle(.orange)
+                        Text("Ate")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(ateSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
+                    ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                }
+                .padding(.vertical, 4)
+            }
+            .listRowBackground(Color.chart)
+        }
+
+        private var ateSummary: String {
+            if let size = state.ateSize {
+                return "label: \(size), \(state.ateSpeed ?? "normal")"
+            }
+            return state.ateSpeed != nil ? "pick a size too" : "label only, no dose"
+        }
+
+        private func ateChipRow(_ options: [String], selection: Binding<String?>) -> some View {
+            HStack(spacing: 8) {
+                ForEach(options, id: \.self) { option in
+                    let isSelected = selection.wrappedValue == option
+                    Button {
+                        selection.wrappedValue = isSelected ? nil : option
+                    } label: {
+                        Text(option.capitalized)
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
+                            )
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    }
+                    .buttonStyle(.borderless)
+                }
             }
         }
 

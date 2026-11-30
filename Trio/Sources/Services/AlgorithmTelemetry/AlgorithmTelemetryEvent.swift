@@ -43,6 +43,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case watchNotEatLabel // "Didn't eat" tapped on the Trio Log watch app: label only
     case glucoseAlertSent // a high or low glucose alert was posted; payload has type, reason and glucose
     case glucoseAlertSnoozed // alerts were snoozed (type "high" or "general"); payload has minutes and until
+    case settingsChanged // a dosing-relevant setting changed; payload lists each as "name: old -> new"
     case watchOverrideRequest // an override was started or cancelled from the Trio Log watch app; payload has action and name
 }
 

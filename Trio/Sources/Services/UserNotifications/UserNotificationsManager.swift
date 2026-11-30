@@ -42,6 +42,8 @@ enum NotificationAction: String {
 
     case snooze
     case pumpConfig
+    /// Opens the treatment screen, where a meal can be labelled by size and speed.
+    case ate
     case none
 }
 
@@ -92,9 +94,12 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     @Persisted(key: "UserNotificationsManager.highAlertState") private var highAlertState = HighAlertState()
     // One low is one episode too: see LowAlertPolicy at the end of this file.
     @Persisted(key: "UserNotificationsManager.lowAlertState") private var lowAlertState = LowAlertState()
+    @Persisted(key: "UserNotificationsManager.riseCheckLastAsk") private var riseCheckLastAsk: Date = .distantPast
     private var serviceResolver: Resolver?
     /// Id of the alert last offered to the watch; its phone notification is pending for a few seconds.
     private var pendingWatchAlertID: String?
+    /// Identifier of that pending phone notification (differs for the pod reminder).
+    private var pendingWatchAlertIdentifier = Identifier.glucoseNotification.rawValue
     private var alertObservers: [NSObjectProtocol] = []
 
     var highAlertQuietUntil: Date { highAlertState.quietUntil }
@@ -152,6 +157,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             categories.update(with: glucoseCategory)
             categories.update(with: NotificationCategoryFactory.createHighAlertCategory())
             categories.update(with: NotificationCategoryFactory.createLowAlertCategory())
+            categories.update(with: NotificationCategoryFactory.createRiseCheckCategory())
             // UNUserNotificationCenter methods should be called on main thread
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -377,9 +383,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             // low alarm; "below the low limit" is one of the level 2 triggers, so no
             // reading under the limit goes unalerted.
             let lowConfig = LowAlertConfig.current
+            let readings = await recentLowReadings(latest: Int(lastReading))
             if lowConfig.levelsEnabled {
                 let lowLine = NSDecimalNumber(decimal: settingsManager.settings.lowGlucose).intValue
-                let readings = await recentLowReadings(latest: Int(lastReading))
                 var lowState = lowAlertState
                 let decision = LowAlertPolicy.evaluate(
                     state: &lowState,
@@ -406,6 +412,18 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                     // A low the levels already know about, with nothing new to say.
                     return
                 }
+            }
+
+            // "Did you eat?" on a fast rise that nothing explains. A label request only:
+            // it never doses. Skipped when a high alert is going out for this reading.
+            if highReason == nil, let prompt = await riseCheckDue(readings: readings, night: night, now: now) {
+                let line = glucoseText(
+                    glucoseValue: Int(lastReading),
+                    delta: Int(lastReading - secondLastReading),
+                    direction: lastDirection
+                )
+                postRiseCheck(prompt, glucoseLine: line, value: Int(lastReading))
+                return
             }
 
             if currentAlarm == .high, highReason == nil {
@@ -469,6 +487,15 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                         kind: HighAlertPolicy.kindHigh,
                         level: reason == .step ? 2 : 1,
                         watchText: "High \(Int(lastReading)): " + reason.shortText(config: highConfig)
+                    )
+                } else if notificationAlarm {
+                    // The original low alarm (three levels switched off): also offered to the
+                    // watch app first, like every other alert.
+                    deliverGlucoseAlert(
+                        content: content,
+                        kind: LowAlertPolicy.kindLow,
+                        level: 2,
+                        watchText: "Low \(Int(lastReading))"
                     )
                 } else {
                     addRequest(
@@ -668,10 +695,22 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         content.title = "Change pod before bed"
         content.body = "This pod stops delivering at \(formatter.string(from: plan.hardStop)), during your night hours."
         content.sound = .default
+        // Offered to the watch app first, like the glucose alerts; the phone notification
+        // follows a few seconds later if the watch does not show it.
+        var trigger: UNNotificationTrigger?
+        if AlertDeliveryConfig.watchFirst, let garmin = serviceResolver?.resolve(GarminManager.self) {
+            let alertID = UUID().uuidString
+            if garmin.sendAlert(kind: "pod", level: 1, text: "Change pod before bed", id: alertID) {
+                pendingWatchAlertID = alertID
+                pendingWatchAlertIdentifier = Identifier.pumpNotification.rawValue + content.title
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
+            }
+        }
         addRequest(
             identifier: .pumpNotification,
             content: content,
             deleteOld: true,
+            trigger: trigger,
             messageType: .warning,
             messageSubtype: .pump
         )
@@ -706,9 +745,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         let context = backgroundContext
         let samples: [LowSample] = await context.perform {
             let request = GlucoseStored.fetchRequest()
-            request.predicate = NSPredicate(format: "date >= %@", Date().addingTimeInterval(-45 * 60) as NSDate)
+            request.predicate = NSPredicate(format: "date >= %@", Date().addingTimeInterval(-95 * 60) as NSDate)
             request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
-            request.fetchLimit = 14
+            request.fetchLimit = 30
             let rows = (try? context.fetch(request)) ?? []
             return rows.compactMap { row -> LowSample? in
                 guard let date = row.date else { return nil }
@@ -753,12 +792,19 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     /// reports that it showed the alert, the pending phone notification is cancelled. If the watch
     /// says nothing (app closed, out of range), the phone notification goes out on its own, even
     /// if iOS has suspended Trio in the meantime.
-    private func deliverGlucoseAlert(content: UNMutableNotificationContent, kind: String, level: Int, watchText: String) {
+    private func deliverGlucoseAlert(
+        content: UNMutableNotificationContent,
+        kind: String,
+        level: Int,
+        watchText: String,
+        tapAction: NotificationAction = .snooze
+    ) {
         var trigger: UNNotificationTrigger?
         if AlertDeliveryConfig.watchFirst, let garmin = serviceResolver?.resolve(GarminManager.self) {
             let alertID = UUID().uuidString
             if garmin.sendAlert(kind: kind, level: level, text: watchText, id: alertID) {
                 pendingWatchAlertID = alertID
+                pendingWatchAlertIdentifier = Identifier.glucoseNotification.rawValue
                 trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
             }
         }
@@ -769,8 +815,74 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             trigger: trigger,
             messageType: .warning,
             messageSubtype: .glucose,
-            action: NotificationAction.snooze
+            action: tapAction
         )
+    }
+
+    /// Decides whether to ask "did you eat?" for this reading. Asks at most once per 90
+    /// minutes, never at night or during a low, and not when something already explains the
+    /// rise: carbs or a watch label ("ate" or "didn't eat") in the last 2 hours, or rescue
+    /// carbs in the last hour.
+    private func riseCheckDue(readings: LowReadings, night: Bool, now: Date) async -> RisePrompt? {
+        let config = RiseCheckConfig.current
+        guard config.enabled, !night, !lowAlertState.active else { return nil }
+        guard RiseCheckPolicy.isRising(readings, config: config) else { return nil }
+        guard now.timeIntervalSince(riseCheckLastAsk) >= RiseCheckPolicy.minimumGap else { return nil }
+
+        let cutoff = now.addingTimeInterval(-RiseCheckPolicy.explainedWindow)
+        if WatchLabelStore.shared.labels.contains(where: { $0.date >= cutoff }) { return nil }
+
+        let context = backgroundContext
+        let entries: [RiseCarbEntry] = await context.perform {
+            let request = CarbEntryStored.fetchRequest()
+            request.predicate = NSPredicate(format: "date >= %@ AND isFPU == NO", cutoff as NSDate)
+            let rows = (try? context.fetch(request)) ?? []
+            return rows.compactMap { row -> RiseCarbEntry? in
+                guard let date = row.date, row.carbs > 0 else { return nil }
+                return RiseCarbEntry(date: date, isRescue: row.isRescueCarbs)
+            }
+        }
+        if entries.contains(where: { !$0.isRescue }) { return nil }
+        if entries.contains(where: { $0.isRescue && now.timeIntervalSince($0.date) < 3600 }) { return nil }
+
+        return RisePrompt(lowMinutesAgo: readings.lastLowMinutesAgo, rescueLogged: !entries.isEmpty)
+    }
+
+    private func postRiseCheck(_ prompt: RisePrompt, glucoseLine: String, value: Int) {
+        riseCheckLastAsk = Date()
+        let content = UNMutableNotificationContent()
+        content.title = "Rising fast: did you eat?"
+        content.body = glucoseLine + "\n" + prompt.detail
+        // A soft tone of its own, once: it has to be noticed to be answered, but it is a
+        // question, not an alarm, and it never repeats.
+        content.sound = AlertSounds.sound(named: AlertSounds.rise)
+        content.userInfo[HighAlertPolicy.kindKey] = RiseCheckPolicy.kindRise
+        content.categoryIdentifier = NotificationCategoryIdentifier.trioRiseCheck.rawValue
+        deliverGlucoseAlert(
+            content: content,
+            kind: RiseCheckPolicy.kindRise,
+            level: 1,
+            watchText: prompt.watchText,
+            tapAction: NotificationAction.ate
+        )
+        logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+            "type": .string("rise"),
+            "bg": .double(Double(value)),
+            "lowMinutesAgo": prompt.lowMinutesAgo.map { AlgorithmTelemetryJSONValue.double(Double($0)) }
+                ?? AlgorithmTelemetryJSONValue.null
+        ])
+    }
+
+    /// Buttons on a "did you eat?" notification. "Ate..." opens the treatment screen, where
+    /// size and speed are chosen; "Didn't eat" records that label. Neither doses.
+    @MainActor private func handleRiseAction(_ action: RiseCheckAction) async {
+        switch action {
+        case .ate:
+            router.mainModalScreen.send(.treatmentView)
+        case .didNotEat:
+            serviceResolver?.resolve(GarminManager.self)?.logDidNotEat(source: "notification", id: "")
+        }
+        removeGlucoseNotifications()
     }
 
     func watchSawAlert(id: String) {
@@ -778,7 +890,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             guard !id.isEmpty, id == self.pendingWatchAlertID else { return }
             self.pendingWatchAlertID = nil
             self.notificationCenter
-                .removePendingNotificationRequests(withIdentifiers: [Identifier.glucoseNotification.rawValue])
+                .removePendingNotificationRequests(withIdentifiers: [self.pendingWatchAlertIdentifier])
             self.logAlertTelemetry(kind: .glucoseAlertSent, payload: [
                 "type": .string("watchSeen"),
                 "id": .string(id)
@@ -1102,6 +1214,15 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             return
         }
 
+        // "Did you eat?" buttons: labels only.
+        if let riseAction = RiseCheckAction(rawValue: actionID) {
+            Task { @MainActor [weak self] in
+                await self?.handleRiseAction(riseAction)
+                completionHandler()
+            }
+            return
+        }
+
         // High alert buttons: quiet highs only, for whole hours.
         if let highAction = HighSnoozeAction(rawValue: actionID) {
             Task { @MainActor [weak self] in
@@ -1138,6 +1259,8 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             switch action {
             case .snooze:
                 self.router.mainModalScreen.send(.snooze)
+            case .ate:
+                self.router.mainModalScreen.send(.treatmentView)
             case .pumpConfig:
                 let messageCont = MessageContent(
                     content: response.notification.request.content.body,
@@ -1463,6 +1586,8 @@ struct LowReadings {
     let g2: Int?
     let g3: Int?
     let g6: Int?
+    /// Minutes since the most recent reading under 70 in the last hour and a half, if any.
+    var lastLowMinutesAgo: Int?
 
     init(g0: Int, g1: Int?, g2: Int?, g3: Int?, g6: Int?) {
         self.g0 = g0
@@ -1489,6 +1614,9 @@ struct LowReadings {
             return bestValue
         }
         self.init(g0: latest, g1: at(5), g2: at(10), g3: at(15), g6: at(30))
+        if let newest, let low = samples.first(where: { $0.value < 70 }) {
+            lastLowMinutesAgo = Int(newest.timeIntervalSince(low.date) / 60)
+        }
     }
 }
 
@@ -1583,6 +1711,9 @@ enum LowAlertPolicy {
     static let level1Risk = 0.25
     static let level2Risk = 0.5
 
+    /// Level 2 by projection: only looked at below this glucose.
+    static let projectionCeiling = 85
+
     /// Level 3: falling two readings in a row under this glucose...
     static let fastFallCeiling = 110
     /// ...and the last drop, repeated twice more, would end under this.
@@ -1607,6 +1738,14 @@ enum LowAlertPolicy {
         }
         if r.g0 <= lowLine {
             return LowAlertDecision(level: 2, reason: .belowLine)
+        }
+        // On course to reach the low limit within 15 minutes, from close to it. Added
+        // 2026-11-30 after a steady fall from 87 to 72 drew no level 2: the risk model alone
+        // stays under 0.5 near 70. On the owner's record this takes predictive level 2 alerts
+        // from 0.2 to 0.8 a day (43% followed by a reading under 70) without adding to the
+        // daily total, because they replace later alerts.
+        if let g3 = r.g3, r.g0 < projectionCeiling, r.g0 + (r.g0 - g3) <= lowLine {
+            return LowAlertDecision(level: 2, reason: .likelyLow)
         }
         if let p = risk(r) {
             if p >= level2Risk { return LowAlertDecision(level: 2, reason: .likelyLow) }
@@ -1781,6 +1920,111 @@ extension NotificationCategoryFactory {
     }
 }
 
+// MARK: - "Did you eat?" check-in
+
+/// Asks on the watch (or the phone) when glucose is climbing fast and nothing explains it.
+/// The answer is a label for the record; this never doses.
+struct RiseCheckConfig {
+    static let enabledKey = "RiseCheck.enabled"
+    static let sensitivityKey = "RiseCheck.sensitivity"
+
+    var enabled = true
+    /// 0 = standard, 1 = asks more readily, 2 = asks less.
+    var sensitivity = 0
+
+    static var current: RiseCheckConfig {
+        let defaults = UserDefaults.standard
+        var config = RiseCheckConfig()
+        if let value = defaults.object(forKey: enabledKey) as? Bool { config.enabled = value }
+        if let value = defaults.object(forKey: sensitivityKey) as? Int, (0 ... 2).contains(value) { config.sensitivity = value }
+        return config
+    }
+
+    /// (rise on the last reading, rise over 15 minutes), mg/dL.
+    var thresholds: (Int, Int) {
+        switch sensitivity {
+        case 1: return (8, 15)
+        case 2: return (12, 24)
+        default: return (10, 18)
+        }
+    }
+}
+
+struct RiseCarbEntry {
+    let date: Date
+    let isRescue: Bool
+}
+
+struct RisePrompt {
+    let lowMinutesAgo: Int?
+    let rescueLogged: Bool
+
+    var detail: String {
+        if let lowMinutesAgo {
+            return "You were low \(lowMinutesAgo) minutes ago. Rescue carbs, or a meal?"
+        }
+        return "No carbs logged in the last 2 hours."
+    }
+
+    var watchText: String {
+        if let lowMinutesAgo {
+            return "Low \(lowMinutesAgo) min ago. Ate?"
+        }
+        return "Did you eat?"
+    }
+}
+
+enum RiseCheckPolicy {
+    static let kindRise = "rise"
+    /// At most one question per rise.
+    static let minimumGap: TimeInterval = 90 * 60
+    /// Carbs or a label this recent explain the rise.
+    static let explainedWindow: TimeInterval = 2 * 3600
+    /// Not asked below this: a climb back from a low to normal is not the target.
+    static let floor = 110
+
+    /// Standard rule, measured on the owner's record (daytime, one ask per 90 minutes, no
+    /// carbs in the 2 hours before): about 1.9 asks a day; 60% went on to rise 30 mg/dL or
+    /// more within the hour; 35% were followed by a carb entry within 90 minutes.
+    static func isRising(_ r: LowReadings, config: RiseCheckConfig) -> Bool {
+        guard let g1 = r.g1, let g2 = r.g2, let g3 = r.g3 else { return false }
+        let (lastRise, quarterHourRise) = config.thresholds
+        return r.g0 >= floor && r.g0 - g1 >= lastRise && g1 > g2 && r.g0 - g3 >= quarterHourRise
+    }
+}
+
+/// Buttons on a "did you eat?" notification.
+enum RiseCheckAction: String, CaseIterable {
+    case ate = "Trio.rise.ate"
+    case didNotEat = "Trio.rise.didNotEat"
+
+    var title: String {
+        switch self {
+        case .ate: return "Ate..."
+        case .didNotEat: return "Didn't eat"
+        }
+    }
+
+    /// "Ate..." has to bring Trio to the front so the size and speed can be chosen.
+    var options: UNNotificationActionOptions {
+        self == .ate ? [.foreground] : []
+    }
+}
+
+extension NotificationCategoryFactory {
+    static func createRiseCheckCategory() -> UNNotificationCategory {
+        let actions = RiseCheckAction.allCases.map { action in
+            UNNotificationAction(identifier: action.rawValue, title: action.title, options: action.options)
+        }
+        return UNNotificationCategory(
+            identifier: NotificationCategoryIdentifier.trioRiseCheck.rawValue,
+            actions: actions,
+            intentIdentifiers: [],
+            options: []
+        )
+    }
+}
+
 // MARK: - Pod change before bed
 
 /// The pod expires at 72 hours and then runs for an 8-hour grace period; at the end of that
@@ -1855,6 +2099,7 @@ enum AlertSounds {
     static let low2 = "TrioLow2v1.wav"
     static let low3 = "TrioLow3v1.wav"
     static let high = "TrioHighv1.wav"
+    static let rise = "TrioRisev1.wav"
 
     static var enabled: Bool {
         (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
@@ -1879,7 +2124,9 @@ enum AlertSounds {
             Tone(hz: 1568, ms: 380)
         ],
         // High: two notes stepping down.
-        high: [Tone(hz: 784, ms: 260), Tone(hz: 0, ms: 60), Tone(hz: 587, ms: 320)]
+        high: [Tone(hz: 784, ms: 260), Tone(hz: 0, ms: 60), Tone(hz: 587, ms: 320)],
+        // "Did you eat?": two short soft notes stepping up, like a question.
+        rise: [Tone(hz: 587, ms: 160), Tone(hz: 0, ms: 50), Tone(hz: 784, ms: 200)]
     ]
 
     private static var soundsFolder: URL? {

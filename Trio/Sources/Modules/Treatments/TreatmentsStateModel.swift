@@ -14,6 +14,7 @@ extension Treatments {
         @ObservationIgnored @Injected() var broadcaster: Broadcaster!
         @ObservationIgnored @Injected() var pumpHistoryStorage: PumpHistoryStorage!
         @ObservationIgnored @Injected() var settings: SettingsManager!
+        @ObservationIgnored @Injected() var garminManager: GarminManager!
         @ObservationIgnored @Injected() var nsManager: NightscoutManager!
         @ObservationIgnored @Injected() var carbsStorage: CarbsStorage!
         @ObservationIgnored @Injected() var glucoseStorage: GlucoseStorage!
@@ -99,6 +100,11 @@ extension Treatments {
 
         var date = Date()
         let defaultDate = Date()
+
+        /// "Ate" label chosen on this screen: small / medium / large and fast / normal / slow.
+        /// Saved as a label at the entry's time. It does not enter carbs and never doses.
+        var ateSize: String?
+        var ateSpeed: String?
 
         var carbsRequired: Decimal?
         var useFPUconversion: Bool = false
@@ -521,6 +527,12 @@ extension Treatments {
                 debug(.bolusState, "invokeTreatmentsTask fired")
                 await MainActor.run {
                     self.addButtonPressed = true
+                }
+
+                // "Ate" label: recorded at the entry's time, whatever else is entered. A size is
+                // needed; the speed is "normal" unless one was chosen.
+                if let size = ateSize {
+                    garminManager.logMealLabel(size: size, speed: ateSpeed ?? "normal", date: date, source: "phone", id: "")
                 }
 
                 // Activate tough meal mode if toggled on

@@ -34,6 +34,16 @@ protocol GarminManager {
 
     /// Saves rescue carbs exactly as the phone's Rescue sheet does (never counted, never dosed for).
     func storeRescueCarbs(grams: Int, at date: Date, source: String) async -> Bool
+
+    /// Records an "ate" label (size and speed, optionally backdated). A label only: no carbs
+    /// are entered and nothing is dosed. Returns the text shown as confirmation.
+    @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String
+
+    /// The same label at an explicit time (the treatment screen's entry time).
+    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String
+
+    /// Records a "didn't eat" label.
+    func logDidNotEat(source: String, id: String)
 }
 
 // MARK: - BaseGarminManager
@@ -1231,6 +1241,12 @@ extension BaseGarminManager {
             return
         }
 
+        // "Did you eat?" was skipped on the watch: no label, but worth counting.
+        if type == "riseSkip" {
+            logWatchTelemetry(kind: .glucoseAlertSnoozed, payload: ["type": .string("riseSkipped")], at: Date())
+            return
+        }
+
         // Graph page on the watch: the last 3 hours of glucose, oldest first, 0 where missing.
         if type == "history" {
             Task { [weak self] in
@@ -1328,7 +1344,7 @@ extension BaseGarminManager {
         // Use the watch's time for the event if it is plausible, otherwise now.
         var eventDate = Date()
         if let ts = (dict["ts"] as? NSNumber)?.doubleValue, ts > 0,
-           abs(Date().timeIntervalSince1970 - ts) < 3600
+           abs(Date().timeIntervalSince1970 - ts) < 600
         {
             eventDate = Date(timeIntervalSince1970: ts)
         }
@@ -1360,21 +1376,16 @@ extension BaseGarminManager {
                 sendMessage(["ack": id, "ok": false, "text": "Label not accepted"] as [String: Any], to: app, appName: name)
                 return
             }
+            // "Ate 30 minutes ago": the watch sends how long ago; only the offered choices count.
+            var minutesAgo = (dict["ago"] as? NSNumber)?.intValue ?? 0
+            if !BaseGarminManager.allowedMinutesAgo.contains(minutesAgo) { minutesAgo = 0 }
             rememberWatchLog(id)
-            debug(.watchManager, "Garmin: Trio Log label ate \(size) \(speed)")
-            logWatchTelemetry(
-                kind: .watchAteLabel,
-                payload: ["size": .string(size), "speed": .string(speed), "source": .string("watch")],
-                at: eventDate
-            )
-            WatchLabelStore.shared.add(id: id, date: eventDate, text: "\(size.prefix(1).uppercased()) \(speed)")
-            sendMessage(["ack": id, "ok": true, "text": "Logged: ate \(size), \(speed)"] as [String: Any], to: app, appName: name)
+            let text = logMealLabel(size: size, speed: speed, minutesAgo: minutesAgo, source: "watch", id: id)
+            sendMessage(["ack": id, "ok": true, "text": text] as [String: Any], to: app, appName: name)
 
         case "noteat":
             rememberWatchLog(id)
-            debug(.watchManager, "Garmin: Trio Log label did not eat")
-            logWatchTelemetry(kind: .watchNotEatLabel, payload: ["source": .string("watch")], at: eventDate)
-            WatchLabelStore.shared.add(id: id, date: eventDate, text: "no food")
+            logDidNotEat(source: "watch", id: id)
             sendMessage(["ack": id, "ok": true, "text": "Logged: didn't eat"] as [String: Any], to: app, appName: name)
 
         default:
@@ -1495,6 +1506,43 @@ final class WatchAlertTestStatus: ObservableObject {
 extension BaseGarminManager {
     /// Sends a test alert to the Trio Log watch app. Display only: used to find out
     /// how alerts behave on the watch with the app open and closed.
+    static let allowedMinutesAgo: Set<Int> = [0, 15, 30, 45, 60]
+
+    @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String {
+        logMealLabel(
+            size: size,
+            speed: speed,
+            date: Date().addingTimeInterval(TimeInterval(-minutesAgo * 60)),
+            source: source,
+            id: id
+        )
+    }
+
+    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String {
+        let minutesAgo = max(0, Int((Date().timeIntervalSince(date) / 60).rounded()))
+        debug(.watchManager, "Garmin: label ate \(size) \(speed), \(minutesAgo) min ago (\(source))")
+        logWatchTelemetry(
+            kind: .watchAteLabel,
+            payload: [
+                "size": .string(size),
+                "speed": .string(speed),
+                "minutesAgo": .double(Double(minutesAgo)),
+                "source": .string(source)
+            ],
+            at: date
+        )
+        WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)")
+        return minutesAgo > 0
+            ? "Logged: ate \(size), \(speed), \(minutesAgo) min ago"
+            : "Logged: ate \(size), \(speed)"
+    }
+
+    func logDidNotEat(source: String, id: String) {
+        debug(.watchManager, "Garmin: label did not eat (\(source))")
+        logWatchTelemetry(kind: .watchNotEatLabel, payload: ["source": .string(source)], at: Date())
+        WatchLabelStore.shared.add(id: id, date: Date(), text: "no food")
+    }
+
     func sendAlert(kind: String, level: Int, text: String, id: String) -> Bool {
         let apps = companionApps
         guard !apps.isEmpty else { return false }
