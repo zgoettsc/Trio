@@ -42,7 +42,8 @@ speed as labels (10).
 4. Personal insights, starting with a fixed report (6).
 5. Distinct phone sound per alert level; a graph page on the watch; pod
    change before bed (16); max-IOB warning (18); reason-aware overrides,
-   starting with "cautious overnight" (12).
+   starting with "cautious overnight" (12); overrides on and off from
+   the watch (20; affects dosing, needs the owner's go-ahead).
 6. Dosing-side changes (4, 11, the dosing parts of 12 and 13): only after
    the research algorithm's clean test, each with the owner's go-ahead.
 
@@ -461,3 +462,18 @@ telemetry.
 Focus in addition to set hours.
 
 Display and alerts only: nothing here changes dosing.
+
+## 20. Overrides on and off from the watch — requested
+
+**Design.** The watch app's menu gains "Overrides": the override presets
+that already exist in Trio, the active one marked, and "Cancel override".
+Selecting one shows a confirm step (name, percentage, target, duration)
+and then sends the request; the result screen shows Trio's answer, and
+nothing is assumed to have happened until Trio confirms. The main screen
+shows when an override is active. Only existing presets can be started:
+no editing and no custom values from the watch.
+
+**Note.** This is the first watch feature that affects insulin delivery
+(the others are logging, labels and alerts). It is the wearer's own
+action using an existing Trio feature, not automatic dosing, but it needs
+the owner's explicit go-ahead before it is built.
