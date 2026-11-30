@@ -30,6 +30,8 @@ extension GlucoseNotificationSettings {
         @AppStorage(NightConfig.endHourKey) private var nightEndHour: Int = 7
         @AppStorage(AlertDeliveryConfig.watchFirstKey) private var watchFirst: Bool = true
         @AppStorage(AlertSounds.enabledKey) private var alertSoundsEnabled: Bool = true
+        @AppStorage(RiseCheckConfig.enabledKey) private var riseCheckEnabled: Bool = true
+        @AppStorage(RiseCheckConfig.sensitivityKey) private var riseCheckSensitivity: Int = 0
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
 
         private var glucoseFormatter: NumberFormatter {
@@ -245,6 +247,7 @@ extension GlucoseNotificationSettings {
                     self.lowAndHighGlucoseAlertSection
                     self.highAlertRepeatSection
                     self.lowAlertLevelsSection
+                    self.riseCheckSection
                     self.nightAlertSection
                     self.watchFirstSection
                     SettingInputSection(
@@ -371,6 +374,33 @@ extension GlucoseNotificationSettings {
                             .lineLimit(nil)
                             .font(.footnote)
                             .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// "Did you eat?" on a fast rise that nothing explains.
+        var riseCheckSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Rise Check-in").font(.headline)
+
+                    Toggle("Ask \"Did you eat?\" on an unexplained rise", isOn: $riseCheckEnabled)
+                    if riseCheckEnabled {
+                        Picker("How readily it asks", selection: $riseCheckSensitivity) {
+                            Text("Less").tag(2)
+                            Text("Standard").tag(0)
+                            Text("More").tag(1)
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(
+                            "Asks once, quietly, when glucose is climbing fast with no carbs, rescue or watch label to explain it. Answer on the watch or with the buttons on the notification: Ate (by size) or Didn't eat. The answer is a label for your records; it never doses. Not asked at night, during a low, or again for the same rise."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                     }
                 }
                 .padding(.vertical)
