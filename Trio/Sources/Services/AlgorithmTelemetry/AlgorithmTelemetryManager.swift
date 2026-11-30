@@ -254,7 +254,41 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         await pushNow(priority: .eager)
     }
 
+    /// One Firestore upload is waiting to start; further triggers join it.
+    private var firestoreUploadPending = false
+
+    /// Books a Firestore upload a few seconds from now, so events logged together go up
+    /// together. Runs alongside the GitHub push and does not depend on it.
+    private func scheduleFirestoreUpload() {
+        guard settingsManager.settings.telemetryEnabled, AlgorithmTelemetryFirestoreUploader.isEnabled else { return }
+        let start: Bool = pushQueue.sync {
+            if self.firestoreUploadPending { return false }
+            self.firestoreUploadPending = true
+            return true
+        }
+        guard start else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self else { return }
+            self.pushQueue.sync { self.firestoreUploadPending = false }
+            let files = self.logger.enumerateFiles()
+            let backgroundTask = await MainActor.run {
+                UIApplication.shared.beginBackgroundTask(withName: "TelemetryFirestore", expirationHandler: nil)
+            }
+            let more = await AlgorithmTelemetryFirestoreUploader.shared.upload(files: files, keychain: self.keychain)
+            await MainActor.run {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+            if more {
+                self.scheduleFirestoreUpload()
+            }
+        }
+    }
+
     func pushNow(priority: PushPriority) async {
+        // Firestore gets every trigger, before the GitHub debounce: its uploads are small.
+        scheduleFirestoreUpload()
+
         // Debounce: skip if the last push trigger was within the appropriate window.
         // The last-running task sweeps up whatever's queued.
         let now = Date()
@@ -352,6 +386,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
 
     func resetLocalData() {
         logger.purgeAll()
+        AlgorithmTelemetryFirestoreUploader.shared.resetProgress()
         var s = settingsManager.settings
         s.telemetryLastSuccessfulPushDate = nil
         s.telemetryLastError = nil

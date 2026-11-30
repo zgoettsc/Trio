@@ -398,3 +398,567 @@ final class AlgorithmTelemetryGitHubClient {
         }
     }
 }
+
+// MARK: - Firestore upload
+
+//
+// Sends the same telemetry to a Firestore database, alongside the GitHub push. The files on
+// the phone stay the source of truth; this only copies what is new since the last upload.
+//
+// It talks to Firestore with plain web requests instead of the Firebase library, so a wrong
+// setting can only produce an error message on the telemetry page, never a crash at launch.
+//
+// Layout, all under users/{uid}:
+//   events/{id}, summary/{id}, meals/{id}, garmin/{id}   one record per line of the daily file
+//   loop/{yyyy-MM-dd-HH}                                 one record per hour, samples in a list
+//   settings/{yyyy-MM-dd}                                the daily settings snapshot
+//   meta/mealDefinitions, meta/connectionTest
+//
+// Record ids are built from the line itself (time plus a hash), so sending a line twice
+// overwrites the same record instead of making a duplicate.
+
+enum AlgorithmTelemetryFirestoreError: Error, LocalizedError {
+    case notConfigured(String)
+    case signIn(String)
+    case http(status: Int, body: String)
+    case network(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .notConfigured(what): return "Firestore upload is not set up: \(what)"
+        case let .signIn(reason): return "Firestore sign-in failed: \(reason)"
+        case let .http(status, body): return "Firestore returned HTTP \(status): \(body)"
+        case let .network(reason): return "Network error: \(reason)"
+        }
+    }
+}
+
+final class AlgorithmTelemetryFirestoreUploader {
+    static let shared = AlgorithmTelemetryFirestoreUploader()
+
+    enum Keys {
+        // UserDefaults (not secret)
+        static let enabled = "TelemetryFirestore.enabled"
+        static let projectId = "TelemetryFirestore.projectId"
+        static let apiKey = "TelemetryFirestore.apiKey"
+        static let email = "TelemetryFirestore.email"
+        static let lastUpload = "TelemetryFirestore.lastUpload"
+        static let lastError = "TelemetryFirestore.lastError"
+        static let totalRecords = "TelemetryFirestore.totalRecords"
+        static let cursors = "TelemetryFirestore.cursors"
+        // Keychain
+        static let password = "trio.telemetry.firestore.password"
+        static let refreshToken = "trio.telemetry.firestore.refreshToken"
+    }
+
+    static var isEnabled: Bool { UserDefaults.standard.bool(forKey: Keys.enabled) }
+
+    /// Most records sent in one run. A first run with weeks of files on the phone is spread
+    /// over several short runs instead of one long one.
+    private static let recordsPerRun = 400
+
+    private struct SignedIn {
+        let idToken: String
+        let uid: String
+        let expiry: Date
+    }
+
+    private let session: URLSession
+    private let stateQueue = DispatchQueue(label: "AlgorithmTelemetryFirestoreUploader.state")
+    private var current: SignedIn?
+    private var running = false
+    private var runAgain = false
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    // MARK: Public
+
+    /// Sends whatever is new. Returns true when more is waiting and another run should follow.
+    func upload(files: [(localURL: URL, repoPath: String)], keychain: Keychain) async -> Bool {
+        guard Self.isEnabled else { return false }
+        let begin: Bool = stateQueue.sync {
+            if self.running {
+                self.runAgain = true
+                return false
+            }
+            self.running = true
+            self.runAgain = false
+            return true
+        }
+        guard begin else { return false }
+
+        var more = false
+        var failed = false
+        do {
+            more = try await run(files: files, keychain: keychain)
+            UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
+            UserDefaults.standard.removeObject(forKey: Keys.lastError)
+        } catch {
+            failed = true
+            UserDefaults.standard.set(error.localizedDescription, forKey: Keys.lastError)
+            debug(.service, "[Telemetry] Firestore upload failed: \(error.localizedDescription)")
+        }
+        let again: Bool = stateQueue.sync {
+            self.running = false
+            return self.runAgain
+        }
+        if failed { return false }
+        return more || again
+    }
+
+    /// Signs in fresh with the stored email and password and writes one test record, which
+    /// checks the project id, the key, the account and the database rules in one go.
+    func testConnection(keychain: Keychain) async -> String {
+        stateQueue.sync { self.current = nil }
+        keychain.setValue("", forKey: Keys.refreshToken)
+        do {
+            let projectId = Self.clean(UserDefaults.standard.string(forKey: Keys.projectId))
+            guard !projectId.isEmpty else {
+                throw AlgorithmTelemetryFirestoreError.notConfigured("no project id")
+            }
+            let user = try await signedIn(keychain: keychain, forcePassword: true)
+            let now = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+            let write = Self.write(
+                projectId: projectId,
+                uid: user.uid,
+                collection: "meta",
+                id: "connectionTest",
+                fields: ["ts": ["timestampValue": now], "note": ["stringValue": "Written by the Trio connection test"]]
+            )
+            try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
+            UserDefaults.standard.removeObject(forKey: Keys.lastError)
+            return "Connected. Signed in and wrote a test record."
+        } catch {
+            UserDefaults.standard.set(error.localizedDescription, forKey: Keys.lastError)
+            return error.localizedDescription
+        }
+    }
+
+    /// Forgets what has been sent, so the next run sends every file on the phone again.
+    /// Records keep their ids, so nothing is duplicated.
+    func resetProgress() {
+        UserDefaults.standard.removeObject(forKey: Keys.cursors)
+        UserDefaults.standard.removeObject(forKey: Keys.totalRecords)
+    }
+
+    // MARK: One run
+
+    private func run(files: [(localURL: URL, repoPath: String)], keychain: Keychain) async throws -> Bool {
+        let defaults = UserDefaults.standard
+        let projectId = Self.clean(defaults.string(forKey: Keys.projectId))
+        guard !projectId.isEmpty else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("no project id")
+        }
+        guard !files.isEmpty else { return false }
+
+        var cursors = (defaults.dictionary(forKey: Keys.cursors) as? [String: String]) ?? [:]
+        // Drop progress notes for files that are no longer on the phone.
+        let present = Set(files.map { $0.repoPath })
+        cursors = cursors.filter { present.contains($0.key) }
+
+        var user: SignedIn?
+        var budget = Self.recordsPerRun
+        var sent = 0
+        var more = false
+
+        // Newest day first, so today's data never waits behind a backlog.
+        let ordered = files.sorted { $0.repoPath > $1.repoPath }
+        for file in ordered {
+            // The per-meal history files repeat the rows of the daily meals file.
+            if file.repoPath.hasPrefix("telemetry/meals/history/") { continue }
+
+            let attributes = try? FileManager.default.attributesOfItem(atPath: file.localURL.path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+            let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            guard size > 0 else { continue }
+
+            let parts = file.repoPath.split(separator: "/").map { String($0) }
+            let name = parts.last ?? ""
+            let day: String? = parts.count == 4 ? "\(parts[1])-\(parts[2])" : nil
+            let wholeFile = name.hasSuffix(".json")
+            let stamp = wholeFile ? "\(size):\(Int(modified))" : "\(size)"
+            if cursors[file.repoPath] == stamp { continue }
+
+            if budget <= 0 {
+                more = true
+                break
+            }
+            guard let data = try? Data(contentsOf: file.localURL), !data.isEmpty else { continue }
+            if user == nil {
+                user = try await signedIn(keychain: keychain, forcePassword: false)
+            }
+            guard let account = user else { continue }
+
+            var writes: [(body: [String: Any], weight: Int)] = []
+            var newStamp = stamp
+
+            if wholeFile {
+                guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+                var fields = Self.fields(from: object)
+                let collection: String
+                let id: String
+                if name == "settings.json", let day {
+                    collection = "settings"
+                    id = day
+                    fields["day"] = ["stringValue": day]
+                } else if file.repoPath == "telemetry/meals/definitions.json" {
+                    collection = "meta"
+                    id = "mealDefinitions"
+                } else {
+                    continue
+                }
+                writes.append((
+                    Self.write(projectId: projectId, uid: account.uid, collection: collection, id: id, fields: fields),
+                    data.count
+                ))
+            } else if name == "loop.jsonl", let day {
+                let done = Int(cursors[file.repoPath] ?? "") ?? 0
+                // A file shorter than what was already sent has been cleared and started again.
+                let start = done > data.count ? 0 : done
+                let fresh = Self.completeLines(in: data, from: start, limit: Int.max)
+                guard !fresh.lines.isEmpty else { continue }
+                let touched = Set(fresh.lines.compactMap { Self.localHour(ofLine: $0) })
+                // An hour record holds every sample of that hour, so it is rebuilt from the whole file.
+                var byHour: [Int: [[String: Any]]] = [:]
+                var weights: [Int: Int] = [:]
+                for line in Self.completeLines(in: data, from: 0, limit: Int.max).lines {
+                    guard let hour = Self.localHour(ofLine: line), touched.contains(hour),
+                          let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+                    else { continue }
+                    byHour[hour, default: []].append(object)
+                    weights[hour, default: 0] += line.count
+                }
+                for hour in byHour.keys.sorted() {
+                    let samples = byHour[hour] ?? []
+                    var fields: [String: Any] = [
+                        "day": ["stringValue": day],
+                        "hour": ["doubleValue": Double(hour)],
+                        "count": ["doubleValue": Double(samples.count)],
+                        "samples": ["arrayValue": ["values": samples.map { ["mapValue": ["fields": Self.fields(from: $0)]] }]]
+                    ]
+                    if let first = Self.timestampValue(samples.first?["timestamp"] as? String) {
+                        fields["start"] = first
+                    }
+                    if let last = Self.timestampValue(samples.last?["timestamp"] as? String) {
+                        fields["end"] = last
+                    }
+                    let id = "\(day)-\(String(format: "%02d", hour))"
+                    writes.append((
+                        Self.write(projectId: projectId, uid: account.uid, collection: "loop", id: id, fields: fields),
+                        weights[hour] ?? 0
+                    ))
+                }
+                newStamp = "\(fresh.end)"
+            } else if name.hasSuffix(".jsonl"), let day {
+                let collection = String(name.dropLast(6))
+                let done = Int(cursors[file.repoPath] ?? "") ?? 0
+                let start = done > data.count ? 0 : done
+                let fresh = Self.completeLines(in: data, from: start, limit: budget)
+                guard fresh.end > start else { continue }
+                for line in fresh.lines {
+                    guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+                    var fields = Self.fields(from: object)
+                    fields["day"] = ["stringValue": day]
+                    let time = (object["timestamp"] as? String) ?? (object["closedAt"] as? String)
+                        ?? (object["startedAt"] as? String)
+                    if let stamp = Self.timestampValue(time) {
+                        fields["ts"] = stamp
+                    }
+                    let id = Self.recordId(time: time ?? day, line: line)
+                    writes.append((
+                        Self.write(projectId: projectId, uid: account.uid, collection: collection, id: id, fields: fields),
+                        line.count
+                    ))
+                }
+                newStamp = "\(fresh.end)"
+                if fresh.end < data.count, fresh.lines.count >= budget {
+                    more = true
+                }
+            } else {
+                continue
+            }
+
+            // Send in small batches: at most 100 records or roughly 250 KB of source text each.
+            var batch: [[String: Any]] = []
+            var weight = 0
+            for item in writes {
+                if !batch.isEmpty, batch.count >= 100 || weight + item.weight > 250_000 {
+                    try await commit(projectId: projectId, idToken: account.idToken, writes: batch)
+                    batch = []
+                    weight = 0
+                }
+                batch.append(item.body)
+                weight += item.weight
+            }
+            if !batch.isEmpty {
+                try await commit(projectId: projectId, idToken: account.idToken, writes: batch)
+            }
+
+            cursors[file.repoPath] = newStamp
+            defaults.set(cursors, forKey: Keys.cursors)
+            sent += writes.count
+            budget -= writes.count
+        }
+
+        defaults.set(cursors, forKey: Keys.cursors)
+        if sent > 0 {
+            defaults.set(defaults.integer(forKey: Keys.totalRecords) + sent, forKey: Keys.totalRecords)
+        }
+        return more
+    }
+
+    // MARK: Sign-in
+
+    private func signedIn(keychain: Keychain, forcePassword: Bool) async throws -> SignedIn {
+        if !forcePassword {
+            let cached: SignedIn? = stateQueue.sync { self.current }
+            if let cached, cached.expiry > Date().addingTimeInterval(120) {
+                return cached
+            }
+        }
+        let defaults = UserDefaults.standard
+        let apiKey = Self.clean(defaults.string(forKey: Keys.apiKey))
+        let email = Self.clean(defaults.string(forKey: Keys.email))
+        guard !apiKey.isEmpty else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("no API key")
+        }
+
+        if !forcePassword {
+            let storedRefresh: String? = keychain.getValue(String.self, forKey: Keys.refreshToken)
+            if let refresh = storedRefresh, !refresh.isEmpty,
+               let renewed = try? await renew(apiKey: apiKey, refreshToken: refresh, keychain: keychain)
+            {
+                return renewed
+            }
+        }
+
+        let storedPassword: String? = keychain.getValue(String.self, forKey: Keys.password)
+        guard !email.isEmpty, let password = storedPassword, !password.isEmpty else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("no email or password")
+        }
+        guard var components = URLComponents(
+            string: "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"
+        ) else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("bad sign-in address")
+        }
+        components.queryItems = [URLQueryItem(name: "key", value: apiKey)]
+        guard let url = components.url else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("bad API key")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = ["email": email, "password": password, "returnSecureToken": true]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let data: Data
+        do {
+            data = try await send(request)
+        } catch let AlgorithmTelemetryFirestoreError.http(_, body) {
+            throw AlgorithmTelemetryFirestoreError.signIn(body)
+        }
+        guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let idToken = reply["idToken"] as? String,
+              let uid = reply["localId"] as? String
+        else {
+            throw AlgorithmTelemetryFirestoreError.signIn("unexpected reply")
+        }
+        let lifetime = Double((reply["expiresIn"] as? String) ?? "") ?? 3600
+        if let refresh = reply["refreshToken"] as? String {
+            keychain.setValue(refresh, forKey: Keys.refreshToken)
+        }
+        let user = SignedIn(idToken: idToken, uid: uid, expiry: Date().addingTimeInterval(lifetime))
+        stateQueue.sync { self.current = user }
+        return user
+    }
+
+    private func renew(apiKey: String, refreshToken: String, keychain: Keychain) async throws -> SignedIn {
+        guard var components = URLComponents(string: "https://securetoken.googleapis.com/v1/token") else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("bad token address")
+        }
+        components.queryItems = [URLQueryItem(name: "key", value: apiKey)]
+        guard let url = components.url else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("bad API key")
+        }
+        var form = URLComponents()
+        form.queryItems = [
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refreshToken)
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
+
+        let data = try await send(request)
+        guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let idToken = reply["id_token"] as? String,
+              let uid = reply["user_id"] as? String
+        else {
+            throw AlgorithmTelemetryFirestoreError.signIn("unexpected reply")
+        }
+        let lifetime = Double((reply["expires_in"] as? String) ?? "") ?? 3600
+        if let refresh = reply["refresh_token"] as? String {
+            keychain.setValue(refresh, forKey: Keys.refreshToken)
+        }
+        let user = SignedIn(idToken: idToken, uid: uid, expiry: Date().addingTimeInterval(lifetime))
+        stateQueue.sync { self.current = user }
+        return user
+    }
+
+    // MARK: Requests
+
+    private func commit(projectId: String, idToken: String, writes: [[String: Any]]) async throws {
+        guard !writes.isEmpty else { return }
+        guard let url = URL(
+            string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents:commit"
+        ) else {
+            throw AlgorithmTelemetryFirestoreError.notConfigured("bad project id")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+        let payload: [String: Any] = ["writes": writes]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        do {
+            _ = try await send(request)
+        } catch let AlgorithmTelemetryFirestoreError.http(status, body) {
+            if status == 401 {
+                // The sign-in went stale: forget it so the next run signs in again.
+                stateQueue.sync { self.current = nil }
+            }
+            throw AlgorithmTelemetryFirestoreError.http(status: status, body: body)
+        }
+    }
+
+    private func send(_ request: URLRequest) async throws -> Data {
+        var req = request
+        req.timeoutInterval = 25
+        if let bundle = Bundle.main.bundleIdentifier {
+            // Lets a key that is limited to this app still be used for plain web requests.
+            req.setValue(bundle, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
+        }
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                throw AlgorithmTelemetryFirestoreError.network("no reply")
+            }
+            guard (200 ... 299).contains(http.statusCode) else {
+                throw AlgorithmTelemetryFirestoreError.http(status: http.statusCode, body: Self.errorText(data))
+            }
+            return data
+        } catch let err as AlgorithmTelemetryFirestoreError {
+            throw err
+        } catch {
+            throw AlgorithmTelemetryFirestoreError.network(error.localizedDescription)
+        }
+    }
+
+    // MARK: Helpers
+
+    private static func clean(_ text: String?) -> String {
+        (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func errorText(_ data: Data) -> String {
+        if let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let error = reply["error"] as? [String: Any],
+           let message = error["message"] as? String
+        {
+            return message
+        }
+        let text = String(data: data, encoding: .utf8) ?? "<binary>"
+        return String(text.prefix(300))
+    }
+
+    private static func write(
+        projectId: String,
+        uid: String,
+        collection: String,
+        id: String,
+        fields: [String: Any]
+    ) -> [String: Any] {
+        let name = "projects/\(projectId)/databases/(default)/documents/users/\(uid)/\(collection)/\(id)"
+        let document: [String: Any] = ["name": name, "fields": fields]
+        return ["update": document]
+    }
+
+    /// Record id: the time with punctuation removed, plus part of a hash of the line.
+    private static func recordId(time: String, line: Data) -> String {
+        let stamp = String(time.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+        let hash = Insecure.SHA1.hash(data: line).map { String(format: "%02x", $0) }.joined()
+        return "\(stamp)-\(hash.prefix(10))"
+    }
+
+    /// Complete lines (ending in a line break) starting at `offset`, at most `limit` of them.
+    /// `end` is the offset just after the last line returned.
+    private static func completeLines(in data: Data, from offset: Int, limit: Int) -> (lines: [Data], end: Int) {
+        var lines: [Data] = []
+        var start = data.startIndex + max(0, offset)
+        var end = max(0, offset)
+        while start < data.endIndex, lines.count < limit, let breakIndex = data[start...].firstIndex(of: 0x0A) {
+            let line = data[start ..< breakIndex]
+            if !line.isEmpty {
+                lines.append(Data(line))
+            }
+            start = breakIndex + 1
+            end = start - data.startIndex
+        }
+        return (lines, end)
+    }
+
+    /// A time as Firestore's timestamp type, only when the text really is a valid time:
+    /// one bad value would make Firestore reject the whole batch.
+    private static func timestampValue(_ text: String?) -> [String: Any]? {
+        guard let text, let date = AlgorithmTelemetryCoding.dateFormatter.date(from: text) else { return nil }
+        return ["timestampValue": AlgorithmTelemetryCoding.dateFormatter.string(from: date)]
+    }
+
+    private static func localHour(ofLine line: Data) -> Int? {
+        guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+              let text = object["timestamp"] as? String,
+              let date = AlgorithmTelemetryCoding.dateFormatter.date(from: text)
+        else { return nil }
+        return Calendar.current.component(.hour, from: date)
+    }
+
+    private static func fields(from object: [String: Any]) -> [String: Any] {
+        var result: [String: Any] = [:]
+        for (key, value) in object where !key.isEmpty {
+            result[key] = firestoreValue(value, insideList: false)
+        }
+        return result
+    }
+
+    /// JSON value to Firestore's typed form. Every number is stored as a double. Firestore
+    /// does not allow a list directly inside a list, so an inner list is stored as its JSON text.
+    private static func firestoreValue(_ value: Any, insideList: Bool) -> [String: Any] {
+        if value is NSNull {
+            return ["nullValue": NSNull()]
+        }
+        if let text = value as? String {
+            return ["stringValue": text]
+        }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return ["booleanValue": number.boolValue]
+            }
+            let double = number.doubleValue
+            return double.isFinite ? ["doubleValue": double] : ["nullValue": NSNull()]
+        }
+        if let list = value as? [Any] {
+            if insideList {
+                let json = (try? JSONSerialization.data(withJSONObject: list)) ?? Data()
+                return ["stringValue": String(data: json, encoding: .utf8) ?? ""]
+            }
+            return ["arrayValue": ["values": list.map { firestoreValue($0, insideList: true) }]]
+        }
+        if let map = value as? [String: Any] {
+            return ["mapValue": ["fields": fields(from: map)]]
+        }
+        return ["stringValue": "\(value)"]
+    }
+}
