@@ -78,3 +78,4 @@
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":1.75},"timestamp":"2026-11-30T23:11:16.056Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.25,"finished":true,"minutes":9.9921391348,"rate":1.55},"timestamp":"2026-11-30T23:01:57.167Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-11-30T23:11:56.697Z"}
+{"kind":"smbDelivered","payload":{"bg":100,"floorActivated":false,"insulinReq":0.24,"iob":1.841,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-11-30T23:16:58.245Z"}
