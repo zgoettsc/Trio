@@ -364,6 +364,9 @@ struct RescueCarbsSheet: View {
             payload: payload
         ))
 
+        // Logging a rescue acknowledges a low alert in progress.
+        Foundation.NotificationCenter.default.post(name: .trioRescueCarbsLogged, object: nil)
+
         // Re-run determine-basal so the loop's state refreshes without
         // the rescue carbs in COB (filtered upstream).
         try? await apsManager?.determineBasalSync()

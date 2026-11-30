@@ -13,10 +13,22 @@ protocol UserNotificationsManager {
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void)
     @MainActor func applySnooze(for duration: TimeInterval) async
     /// Quiets high alerts only, for exactly `duration`. Low alerts are not affected.
-    /// A duration of 0 ends the quiet period.
-    @MainActor func applyHighSnooze(for duration: TimeInterval) async
+    /// A duration of 0 ends the quiet period. `step` is the rise that still alerts
+    /// during this snooze: nil uses the setting, 0 switches step alerts off for this snooze.
+    @MainActor func applyHighSnooze(for duration: TimeInterval, step: Int?) async
     /// Until when high alerts are quiet (in the past when they are not).
     var highAlertQuietUntil: Date { get }
+    /// True while a low is in progress under the three-level low alerts.
+    var lowAlertActive: Bool { get }
+    /// Marks the current low as acknowledged and starts the hold-off. `holdMinutes` nil uses the
+    /// setting; it is capped at 30 minutes. A further fall still alerts.
+    @MainActor func acknowledgeLow(holdMinutes: Int?, source: String) async
+    /// The Trio Log watch app showed the alert with this id: the phone notification is not needed.
+    func watchSawAlert(id: String)
+    /// Current alert status and settings, for the watch app's alerts page.
+    func alertSnapshot() -> [String: Any]
+    /// Changes alert settings from the watch. Unknown keys and out-of-range values are ignored.
+    func applyAlertSettings(_ values: [String: Any])
 }
 
 enum GlucoseSourceKey: String {
@@ -78,9 +90,15 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     @Persisted(key: "UserNotificationsManager.lastGlucoseAlertToken") private var lastGlucoseAlertToken: String = ""
     // One high is one episode: see HighAlertPolicy at the end of this file.
     @Persisted(key: "UserNotificationsManager.highAlertState") private var highAlertState = HighAlertState()
+    // One low is one episode too: see LowAlertPolicy at the end of this file.
+    @Persisted(key: "UserNotificationsManager.lowAlertState") private var lowAlertState = LowAlertState()
     private var serviceResolver: Resolver?
+    /// Id of the alert last offered to the watch; its phone notification is pending for a few seconds.
+    private var pendingWatchAlertID: String?
+    private var alertObservers: [NSObjectProtocol] = []
 
     var highAlertQuietUntil: Date { highAlertState.quietUntil }
+    var lowAlertActive: Bool { LowAlertConfig.current.levelsEnabled && lowAlertState.active }
 
     private let notificationCenter = UNUserNotificationCenter.current()
     private var lifetime = Lifetime()
@@ -119,6 +137,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         configureNotificationCategories()
         registerHandlers()
         registerSubscribers()
+        registerAlertObservers()
         subscribeOnLoop()
     }
 
@@ -130,6 +149,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 
             var categories = existingCategories
             categories.update(with: glucoseCategory)
+            categories.update(with: NotificationCategoryFactory.createHighAlertCategory())
+            categories.update(with: NotificationCategoryFactory.createLowAlertCategory())
             // UNUserNotificationCenter methods should be called on main thread
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -199,6 +220,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     }
 
     private func notifyCarbsRequired(_ carbs: Int) {
+        // The three-level low alerts replace the carbs-required notification.
+        guard !LowAlertConfig.current.levelsEnabled else { return }
         guard Decimal(carbs) >= settingsManager.settings.carbsRequiredThreshold,
               settingsManager.settings.showCarbsRequiredBadge, settingsManager.settings.notificationsCarb else { return }
 
@@ -323,12 +346,16 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             var notificationAlarm = false
             var messageType = MessageType.info
 
+            let now = Date()
+            let token = alertToken(from: glucoseObjects.first)
+            let currentAlarm = glucoseStorage.alarm
+            let night = NightConfig.current.isNight(now)
+
             // High alerts: one alert when a high starts, then again only on a
             // further step up or after the repeat time (each can be switched
             // off). Evaluated on every reading so the end of a high is seen too.
-            let currentAlarm = glucoseStorage.alarm
             let highConfig = HighAlertConfig.current
-            let isFalling = glucoseObjects.count >= 4 && glucoseObjects[0].glucose <= glucoseObjects[3].glucose - 10
+            let isFalling = glucoseObjects.count >= 3 && glucoseObjects[0].glucose <= glucoseObjects[2].glucose - 6
             var highState = highAlertState
             let highReason = HighAlertPolicy.evaluate(
                 state: &highState,
@@ -336,11 +363,48 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 value: Int(lastReading),
                 isHigh: currentAlarm == .high,
                 falling: isFalling,
-                now: Date()
+                night: night,
+                now: now
             )
             if highState != highAlertState {
                 highAlertState = highState
             }
+
+            // Low alerts in three levels. They replace Trio's alert-on-every-reading
+            // low alarm; "below the low limit" is one of the level 2 triggers, so no
+            // reading under the limit goes unalerted.
+            let lowConfig = LowAlertConfig.current
+            if lowConfig.levelsEnabled {
+                let lowLine = NSDecimalNumber(decimal: settingsManager.settings.lowGlucose).intValue
+                let readings = await recentLowReadings(latest: Int(lastReading))
+                var lowState = lowAlertState
+                let decision = LowAlertPolicy.evaluate(
+                    state: &lowState,
+                    config: lowConfig,
+                    readings: readings,
+                    lowLine: lowLine,
+                    night: night,
+                    token: token,
+                    now: now
+                )
+                if lowState != lowAlertState {
+                    lowAlertState = lowState
+                }
+                if let decision {
+                    let line = glucoseText(
+                        glucoseValue: Int(lastReading),
+                        delta: Int(lastReading - secondLastReading),
+                        direction: lastDirection
+                    ) + infoBody()
+                    postLowAlert(decision, glucoseLine: line, value: Int(lastReading), state: lowState, config: lowConfig)
+                    return
+                }
+                if currentAlarm == .low {
+                    // A low the levels already know about, with nothing new to say.
+                    return
+                }
+            }
+
             if currentAlarm == .high, highReason == nil {
                 // Known high, nothing new to say: stay quiet.
                 return
@@ -372,8 +436,6 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 titles.append(String(localized: "(Snoozed)", comment: "(Snoozed)"))
                 notificationAlarm = false
             } else {
-                let token = alertToken(from: glucoseObjects.first)
-
                 if token == "unknown" {
                     warning(.service, "Missing glucose token fields; skipping notification to avoid re-alerting")
                     return
@@ -396,14 +458,24 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                     content.categoryIdentifier = NotificationCategoryIdentifier.trioAlert.rawValue
                 }
 
-                addRequest(
-                    identifier: .glucoseNotification,
-                    content: content,
-                    deleteOld: true,
-                    messageType: messageType,
-                    messageSubtype: .glucose,
-                    action: NotificationAction.snooze
-                )
+                if notificationAlarm, let reason = highReason {
+                    content.categoryIdentifier = NotificationCategoryIdentifier.trioHighAlert.rawValue
+                    deliverGlucoseAlert(
+                        content: content,
+                        kind: HighAlertPolicy.kindHigh,
+                        level: reason == .step ? 2 : 1,
+                        watchText: "High \(Int(lastReading)): " + reason.shortText(config: highConfig)
+                    )
+                } else {
+                    addRequest(
+                        identifier: .glucoseNotification,
+                        content: content,
+                        deleteOld: true,
+                        messageType: messageType,
+                        messageSubtype: .glucose,
+                        action: NotificationAction.snooze
+                    )
+                }
                 if notificationAlarm {
                     lastGlucoseAlertToken = token
                     logAlertTelemetry(kind: .glucoseAlertSent, payload: [
@@ -536,16 +608,231 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         }
     }
 
-    @MainActor func applyHighSnooze(for duration: TimeInterval) async {
+    @MainActor func applyHighSnooze(for duration: TimeInterval, step: Int?) async {
         var state = highAlertState
-        state.quietUntil = duration > 0 ? Date().addingTimeInterval(duration) : .distantPast
+        let until: Date = duration > 0 ? Date().addingTimeInterval(duration) : .distantPast
+        state.quietUntil = until
+        state.snoozeUntil = until
+        state.snoozeStep = duration > 0 ? step : nil
         highAlertState = state
         removeGlucoseNotifications()
         logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
             "type": .string("high"),
             "minutes": .double(duration / 60),
-            "until": .double(state.quietUntil.timeIntervalSince1970)
+            "until": .double(until.timeIntervalSince1970),
+            "step": step.map { AlgorithmTelemetryJSONValue.double(Double($0)) } ?? AlgorithmTelemetryJSONValue.null
         ])
+    }
+
+    @MainActor func acknowledgeLow(holdMinutes: Int?, source: String) async {
+        var state = lowAlertState
+        guard LowAlertConfig.current.levelsEnabled, state.active else { return }
+        // Opening Trio only counts while an alert is still waiting for an answer.
+        if source == "openedTrio", state.acknowledged { return }
+        let minutes = min(max(holdMinutes ?? LowAlertConfig.current.holdMinutes, 1), LowAlertConfig.maxSnoozeMinutes)
+        LowAlertPolicy.acknowledge(state: &state, holdMinutes: minutes, now: Date())
+        lowAlertState = state
+        removeGlucoseNotifications()
+        logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
+            "type": .string("low"),
+            "source": .string(source),
+            "minutes": .double(Double(minutes)),
+            "until": .double(state.quietUntil.timeIntervalSince1970),
+            "bg": .double(Double(state.lastValue))
+        ])
+    }
+
+    /// Rescue carbs logged anywhere, or Trio opened, both count as "I know about this low".
+    private func registerAlertObservers() {
+        let center = Foundation.NotificationCenter.default
+        alertObservers.append(
+            center.addObserver(forName: .trioRescueCarbsLogged, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.acknowledgeLow(holdMinutes: nil, source: "rescue")
+                }
+            }
+        )
+        alertObservers.append(
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.acknowledgeLow(holdMinutes: nil, source: "openedTrio")
+                }
+            }
+        )
+    }
+
+    /// Glucose now and about 5, 10, 15 and 30 minutes ago, for the low alert levels.
+    private func recentLowReadings(latest: Int) async -> LowReadings {
+        let context = backgroundContext
+        let samples: [LowSample] = await context.perform {
+            let request = GlucoseStored.fetchRequest()
+            request.predicate = NSPredicate(format: "date >= %@", Date().addingTimeInterval(-45 * 60) as NSDate)
+            request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+            request.fetchLimit = 14
+            let rows = (try? context.fetch(request)) ?? []
+            return rows.compactMap { row -> LowSample? in
+                guard let date = row.date else { return nil }
+                return LowSample(date: date, value: Int(row.glucose))
+            }
+        }
+        return LowReadings(latest: latest, samples: samples)
+    }
+
+    private func postLowAlert(
+        _ decision: LowAlertDecision,
+        glucoseLine: String,
+        value: Int,
+        state: LowAlertState,
+        config: LowAlertConfig
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = decision.title
+        content.body = glucoseLine + "\n" + decision.detail(value: value, state: state, config: config)
+        // Level 1 is a quiet heads-up; levels 2 and 3 make a sound.
+        // TODO(alert sounds): give each level its own sound on the phone (owner request,
+        // 2026-11-29: "crucial to come back and do later"). It needs sound files added to the
+        // app bundle and `UNNotificationSound(named:)` here, per level. Until then all levels
+        // sound the same on the phone and differ only in the text and on the watch app.
+        if decision.level >= 2 {
+            content.sound = .default
+        }
+        content.userInfo[NotificationAction.key] = NotificationAction.snooze.rawValue
+        content.userInfo[HighAlertPolicy.kindKey] = LowAlertPolicy.kindLow
+        content.categoryIdentifier = NotificationCategoryIdentifier.trioLowAlert.rawValue
+        deliverGlucoseAlert(content: content, kind: LowAlertPolicy.kindLow, level: decision.level, watchText: decision.title)
+        logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+            "type": .string("low"),
+            "level": .double(Double(decision.level)),
+            "reason": .string(decision.reason.rawValue),
+            "bg": .double(Double(value)),
+            "night": .bool(NightConfig.current.isNight(Date()))
+        ])
+    }
+
+    /// Posts a high or low alert. If the Trio Log watch app may be open, the alert is offered to
+    /// the watch first and the phone notification is scheduled a few seconds out; when the watch
+    /// reports that it showed the alert, the pending phone notification is cancelled. If the watch
+    /// says nothing (app closed, out of range), the phone notification goes out on its own, even
+    /// if iOS has suspended Trio in the meantime.
+    private func deliverGlucoseAlert(content: UNMutableNotificationContent, kind: String, level: Int, watchText: String) {
+        var trigger: UNNotificationTrigger?
+        if AlertDeliveryConfig.watchFirst, let garmin = serviceResolver?.resolve(GarminManager.self) {
+            let alertID = UUID().uuidString
+            if garmin.sendAlert(kind: kind, level: level, text: watchText, id: alertID) {
+                pendingWatchAlertID = alertID
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
+            }
+        }
+        addRequest(
+            identifier: .glucoseNotification,
+            content: content,
+            deleteOld: true,
+            trigger: trigger,
+            messageType: .warning,
+            messageSubtype: .glucose,
+            action: NotificationAction.snooze
+        )
+    }
+
+    func watchSawAlert(id: String) {
+        DispatchQueue.main.async {
+            guard !id.isEmpty, id == self.pendingWatchAlertID else { return }
+            self.pendingWatchAlertID = nil
+            self.notificationCenter
+                .removePendingNotificationRequests(withIdentifiers: [Identifier.glucoseNotification.rawValue])
+            self.logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+                "type": .string("watchSeen"),
+                "id": .string(id)
+            ])
+        }
+    }
+
+    func alertSnapshot() -> [String: Any] {
+        let now = Date()
+        let high = highAlertState
+        let low = lowAlertState
+        let highConfig = HighAlertConfig.current
+        let lowConfig = LowAlertConfig.current
+        let night = NightConfig.current
+
+        var highStatus = "none"
+        if high.active {
+            highStatus = high.quietUntil > now ? "quiet" : "active"
+        } else if high.quietUntil > now {
+            highStatus = "snoozed"
+        }
+        var lowStatus = "none"
+        if lowConfig.levelsEnabled, low.active {
+            lowStatus = low.acknowledged ? "acknowledged" : "alerting"
+        }
+        return [
+            "high": [
+                "status": highStatus,
+                "until": Int(high.quietUntil > now ? high.quietUntil.timeIntervalSince1970 : 0),
+                "last": high.lastAlertValue
+            ] as [String: Any],
+            "low": [
+                "status": lowStatus,
+                "level": low.level,
+                "until": Int(low.acknowledged && low.quietUntil > now ? low.quietUntil.timeIntervalSince1970 : 0),
+                "bg": low.lastValue
+            ] as [String: Any],
+            "settings": [
+                "highStepOn": highConfig.stepEnabled,
+                "highStep": highConfig.step,
+                "highTimeOn": highConfig.timeEnabled,
+                "highHours": highConfig.repeatHours,
+                "lowLevels": lowConfig.levelsEnabled,
+                "lowStep": lowConfig.step,
+                "lowHold": lowConfig.holdMinutes,
+                "nightOn": night.enabled,
+                "nightStart": night.startHour,
+                "nightEnd": night.endHour
+            ] as [String: Any]
+        ] as [String: Any]
+    }
+
+    func applyAlertSettings(_ values: [String: Any]) {
+        let defaults = UserDefaults.standard
+        func int(_ key: String) -> Int? { (values[key] as? NSNumber)?.intValue }
+        func bool(_ key: String) -> Bool? { (values[key] as? NSNumber)?.boolValue }
+
+        if let value = bool("highStepOn") { defaults.set(value, forKey: HighAlertConfig.stepEnabledKey) }
+        if let value = int("highStep"), HighAlertConfig.stepChoices.contains(value) {
+            defaults.set(value, forKey: HighAlertConfig.stepSizeKey)
+        }
+        if let value = bool("highTimeOn") { defaults.set(value, forKey: HighAlertConfig.timeEnabledKey) }
+        if let value = int("highHours"), HighAlertConfig.hourChoices.contains(value) {
+            defaults.set(value, forKey: HighAlertConfig.repeatHoursKey)
+        }
+        if let value = int("lowStep"), LowAlertConfig.stepChoices.contains(value) {
+            defaults.set(value, forKey: LowAlertConfig.stepKey)
+        }
+        if let value = int("lowHold"), LowAlertConfig.holdChoices.contains(value) {
+            defaults.set(value, forKey: LowAlertConfig.holdMinutesKey)
+        }
+        logAlertTelemetry(kind: .glucoseAlertSnoozed, payload: [
+            "type": .string("settingsFromWatch"),
+            "highStep": .double(Double(HighAlertConfig.current.step)),
+            "highHours": .double(Double(HighAlertConfig.current.repeatHours)),
+            "lowStep": .double(Double(LowAlertConfig.current.step)),
+            "lowHold": .double(Double(LowAlertConfig.current.holdMinutes))
+        ])
+    }
+
+    /// Buttons on a low alert notification.
+    @MainActor private func handleLowAction(_ action: LowAlertAction) async {
+        if let grams = action.rescueGrams {
+            // Saved exactly as the phone's Rescue sheet and the watch do: never counted, never dosed for.
+            // Logging a rescue also acknowledges the low (see registerAlertObservers).
+            let saved = await serviceResolver?.resolve(GarminManager.self)?
+                .storeRescueCarbs(grams: grams, at: Date(), source: "notification") ?? false
+            if !saved {
+                await acknowledgeLow(holdMinutes: nil, source: "rescueFailed")
+            }
+        } else {
+            await acknowledgeLow(holdMinutes: nil, source: "gotIt")
+        }
     }
 
     /// Writes one alert or snooze event to telemetry, so a repeated alert can be explained afterwards.
@@ -754,33 +1041,56 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
 
     /// UNUserNotificationCenterDelegate method called when user interacts with a notification.
     /// This can be called off the main thread, so we ensure all work happens on @MainActor.
+    ///
+    /// For the action buttons the completion handler is called only after the work is done, so
+    /// iOS does not suspend the app before a snooze, an acknowledgement or a rescue entry is saved.
     func userNotificationCenter(
         _: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        defer { completionHandler() }
+        let actionID = response.actionIdentifier
+        let userInfo = response.notification.request.content.userInfo
+        let alertKind = userInfo[HighAlertPolicy.kindKey] as? String
+
+        // Low alert buttons: "Got it" and the rescue amounts.
+        if let lowAction = LowAlertAction(rawValue: actionID) {
+            Task { @MainActor [weak self] in
+                await self?.handleLowAction(lowAction)
+                completionHandler()
+            }
+            return
+        }
+
+        // High alert buttons: quiet highs only, for whole hours.
+        if let highAction = HighSnoozeAction(rawValue: actionID) {
+            Task { @MainActor [weak self] in
+                await self?.applyHighSnooze(for: TimeInterval(highAction.hours * 3600), step: nil)
+                completionHandler()
+            }
+            return
+        }
 
         // Handle quick snooze actions (from notification action buttons)
-        if let quickAction = NotificationResponseAction(rawValue: response.actionIdentifier) {
-            // A snooze chosen on a high alert quiets highs only.
-            let isHighAlert = (response.notification.request.content.userInfo[HighAlertPolicy.kindKey] as? String)
-                == HighAlertPolicy.kindHigh
+        if let quickAction = NotificationResponseAction(rawValue: actionID) {
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if isHighAlert {
-                    await self.applyHighSnooze(for: quickAction.duration)
+                if alertKind == HighAlertPolicy.kindHigh {
+                    await self?.applyHighSnooze(for: quickAction.duration, step: nil)
                 } else {
-                    await self.applySnooze(for: quickAction.duration)
+                    await self?.applySnooze(for: quickAction.duration)
                 }
+                completionHandler()
             }
             return
         }
 
         // Handle other notification actions (e.g., tapping notification body)
-        guard let actionRaw = response.notification.request.content.userInfo[NotificationAction.key] as? String,
+        guard let actionRaw = userInfo[NotificationAction.key] as? String,
               let action = NotificationAction(rawValue: actionRaw)
-        else { return }
+        else {
+            completionHandler()
+            return
+        }
 
         // Ensure UI operations happen on main thread using Task for consistency
         Task { @MainActor [weak self] in
@@ -800,6 +1110,63 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             default: break
             }
         }
+        completionHandler()
+    }
+}
+
+// MARK: - Shared alert plumbing
+
+extension Notification.Name {
+    /// Posted whenever rescue carbs are logged (phone sheet, watch, or notification button).
+    static let trioRescueCarbsLogged = Notification.Name("Trio.rescueCarbsLogged")
+}
+
+/// How alerts reach the wearer.
+enum AlertDeliveryConfig {
+    static let watchFirstKey = "AlertDelivery.watchFirst"
+    /// How long the phone notification waits for the watch app to say it showed the alert.
+    static let watchWait: TimeInterval = 10
+
+    /// Offer alerts to the Trio Log watch app first and skip the phone notification if it shows them.
+    static var watchFirst: Bool {
+        (UserDefaults.standard.object(forKey: watchFirstKey) as? Bool) ?? true
+    }
+}
+
+/// Night hours: only critical alerts get through.
+struct NightConfig {
+    static let enabledKey = "AlertNight.enabled"
+    static let startHourKey = "AlertNight.startHour"
+    static let endHourKey = "AlertNight.endHour"
+
+    /// At night a low alerts only below this, and only if still falling or not recovering.
+    static let lowLine = 65
+    /// At night a high alerts only after this long above `highLine`.
+    static let highLine = 250
+    static let highHours = 3
+    /// "Not recovering": this long below `lowLine` without turning up.
+    static let lowNotRecoveringAfter: TimeInterval = 15 * 60
+
+    var enabled = true
+    var startHour = 21
+    var endHour = 7
+
+    static var current: NightConfig {
+        let defaults = UserDefaults.standard
+        var config = NightConfig()
+        if let value = defaults.object(forKey: enabledKey) as? Bool { config.enabled = value }
+        if let value = defaults.object(forKey: startHourKey) as? Int, (0 ... 23).contains(value) { config.startHour = value }
+        if let value = defaults.object(forKey: endHourKey) as? Int, (0 ... 23).contains(value) { config.endHour = value }
+        return config
+    }
+
+    func isNight(_ date: Date) -> Bool {
+        guard enabled, startHour != endHour else { return false }
+        let hour = Calendar.current.component(.hour, from: date)
+        if startHour < endHour {
+            return hour >= startHour && hour < endHour
+        }
+        return hour >= startHour || hour < endHour
     }
 }
 
@@ -838,19 +1205,26 @@ struct HighAlertConfig {
 struct HighAlertState: Codable, Equatable {
     /// A high is in progress.
     var active = false
-    /// Glucose at the last high alert (or at the start of a high that began while quiet).
+    /// Glucose at the last high alert (or the highest seen while alerts were held back).
     var lastAlertValue = 0
     var lastAlertDate = Date.distantPast
     /// No time-based repeat before this. Set after each alert and by a snooze.
     var quietUntil = Date.distantPast
+    /// End of a snooze the user set (as opposed to the quiet period after an alert).
+    var snoozeUntil = Date.distantPast
+    /// Step chosen for that snooze: nil uses the setting, 0 means no step alerts during it.
+    var snoozeStep: Int?
     /// When glucose first dropped back under the high limit, if it has.
     var belowSince: Date?
+    /// Since when glucose has been above the night-time "very high" line.
+    var veryHighSince: Date?
 }
 
 enum HighAlertReason: String {
     case crossed
     case step
     case time
+    case nightPersistent
 
     func text(config: HighAlertConfig) -> String {
         switch self {
@@ -860,6 +1234,22 @@ enum HighAlertReason: String {
             return "Up \(config.step) mg/dL or more since the last alert."
         case .time:
             return "Still high after the repeat time."
+        case .nightPersistent:
+            return "Above \(NightConfig.highLine) for \(NightConfig.highHours) hours."
+        }
+    }
+
+    /// Short form for the watch.
+    func shortText(config: HighAlertConfig) -> String {
+        switch self {
+        case .crossed:
+            return "above limit"
+        case .step:
+            return "up \(config.step)+"
+        case .time:
+            return "still high"
+        case .nightPersistent:
+            return "\(NightConfig.highHours) h above \(NightConfig.highLine)"
         }
     }
 }
@@ -879,8 +1269,15 @@ enum HighAlertPolicy {
         value: Int,
         isHigh: Bool,
         falling: Bool,
+        night: Bool,
         now: Date
     ) -> HighAlertReason? {
+        if value > NightConfig.highLine {
+            if state.veryHighSince == nil { state.veryHighSince = now }
+        } else {
+            state.veryHighSince = nil
+        }
+
         guard isHigh else {
             if state.active {
                 if let belowSince = state.belowSince {
@@ -898,6 +1295,35 @@ enum HighAlertPolicy {
         state.belowSince = nil
         let quiet = state.quietUntil > now
         let repeatInterval = TimeInterval(config.repeatHours * 3600)
+
+        if night {
+            // Night: a high wakes the wearer only after hours above the very-high line.
+            var persistent = false
+            if let since = state.veryHighSince {
+                persistent = now.timeIntervalSince(since) >= TimeInterval(NightConfig.highHours * 3600)
+            }
+            if !state.active {
+                state.active = true
+                state.lastAlertValue = value
+            }
+            guard persistent, !quiet else {
+                // Held back: remember the worst so morning steps count from it.
+                state.lastAlertValue = max(state.lastAlertValue, value)
+                return nil
+            }
+            state.lastAlertValue = value
+            state.lastAlertDate = now
+            state.quietUntil = now.addingTimeInterval(repeatInterval)
+            return .nightPersistent
+        }
+
+        // A snooze can carry its own step (or none).
+        var stepEnabled = config.stepEnabled
+        var step = config.step
+        if state.snoozeUntil > now, let snoozeStep = state.snoozeStep {
+            stepEnabled = snoozeStep > 0
+            step = snoozeStep
+        }
 
         func recordAlert() {
             state.lastAlertValue = value
@@ -919,7 +1345,7 @@ enum HighAlertPolicy {
             return .crossed
         }
 
-        if config.stepEnabled, value >= state.lastAlertValue + config.step {
+        if stepEnabled, value >= state.lastAlertValue + step {
             recordAlert()
             return .step
         }
@@ -930,5 +1356,387 @@ enum HighAlertPolicy {
         }
 
         return nil
+    }
+}
+
+/// Buttons on a high alert notification: quiet highs for whole hours.
+enum HighSnoozeAction: String, CaseIterable {
+    case hours1 = "Trio.high.snooze1"
+    case hours2 = "Trio.high.snooze2"
+    case hours4 = "Trio.high.snooze4"
+    case hours8 = "Trio.high.snooze8"
+
+    var hours: Int {
+        switch self {
+        case .hours1: return 1
+        case .hours2: return 2
+        case .hours4: return 4
+        case .hours8: return 8
+        }
+    }
+
+    var title: String {
+        hours == 1 ? "Quiet 1 hour" : "Quiet \(hours) hours"
+    }
+}
+
+// MARK: - Low alert levels
+
+/// Settings for the three-level low alerts.
+struct LowAlertConfig {
+    static let levelsEnabledKey = "LowAlert.levelsEnabled"
+    static let stepKey = "LowAlert.step"
+    static let holdMinutesKey = "LowAlert.holdMinutes"
+
+    static let stepChoices = [5, 10, 15, 20]
+    static let holdChoices = [10, 15, 20, 25, 30]
+    /// A low can never be quieted for longer than this.
+    static let maxSnoozeMinutes = 30
+
+    /// Off restores Trio's original low alarm (every reading below the limit).
+    var levelsEnabled = true
+    /// After acknowledging, alert again once glucose is this far below the acknowledged
+    /// value (or below the low limit, whichever is lower).
+    var step = 10
+    /// After acknowledging or logging a rescue: how long before "still low, not rising" is checked.
+    var holdMinutes = 20
+
+    static var current: LowAlertConfig {
+        let defaults = UserDefaults.standard
+        var config = LowAlertConfig()
+        if let value = defaults.object(forKey: levelsEnabledKey) as? Bool { config.levelsEnabled = value }
+        if let value = defaults.object(forKey: stepKey) as? Int, stepChoices.contains(value) { config.step = value }
+        if let value = defaults.object(forKey: holdMinutesKey) as? Int, holdChoices.contains(value) { config.holdMinutes = value }
+        return config
+    }
+}
+
+struct LowSample {
+    let date: Date
+    let value: Int
+}
+
+/// Glucose now and about 5, 10, 15 and 30 minutes ago (nil where no reading is close enough).
+struct LowReadings {
+    let g0: Int
+    let g1: Int?
+    let g2: Int?
+    let g3: Int?
+    let g6: Int?
+
+    init(g0: Int, g1: Int?, g2: Int?, g3: Int?, g6: Int?) {
+        self.g0 = g0
+        self.g1 = g1
+        self.g2 = g2
+        self.g3 = g3
+        self.g6 = g6
+    }
+
+    /// `samples` newest first.
+    init(latest: Int, samples: [LowSample]) {
+        let newest = samples.first?.date
+        func at(_ minutes: Double) -> Int? {
+            guard let newest else { return nil }
+            var bestOffset = Double.greatestFiniteMagnitude
+            var bestValue: Int?
+            for sample in samples {
+                let offset = abs(newest.timeIntervalSince(sample.date) - minutes * 60)
+                if offset <= 150, offset < bestOffset {
+                    bestOffset = offset
+                    bestValue = sample.value
+                }
+            }
+            return bestValue
+        }
+        self.init(g0: latest, g1: at(5), g2: at(10), g3: at(15), g6: at(30))
+    }
+}
+
+/// What the alert logic remembers about the current low.
+struct LowAlertState: Codable, Equatable {
+    /// A low (or a warning of one) is in progress.
+    var active = false
+    /// Highest level alerted so far in this low.
+    var level = 0
+    var acknowledged = false
+    /// Glucose when it was acknowledged.
+    var ackValue = 0
+    /// End of the hold-off after acknowledging.
+    var quietUntil = Date.distantPast
+    var lastValue = 0
+    /// Since when no level has applied; the low ends after `LowAlertPolicy.endAfter` of that.
+    var clearSince: Date?
+    /// Since when glucose has been below the night-time critical line.
+    var nightLowSince: Date?
+    /// Reading the last alert was sent for, so one reading alerts once.
+    var lastAlertToken = ""
+}
+
+enum LowAlertReason: String {
+    case headsUp
+    case likelyLow
+    case belowLine
+    case fastFall
+    case repeatUnacknowledged
+    case stillFalling
+    case notRecovering
+}
+
+struct LowAlertDecision {
+    let level: Int
+    let reason: LowAlertReason
+
+    var title: String {
+        switch reason {
+        case .headsUp:
+            return "Level 1: heads up, may go low"
+        case .likelyLow:
+            return "Level 2: low likely, eat"
+        case .belowLine:
+            return "Level 2: low, eat"
+        case .fastFall:
+            return "Level 3: dropping fast, eat now"
+        case .repeatUnacknowledged:
+            return level >= 3 ? "Level 3: dropping fast, eat now" : "Level 2: low, eat"
+        case .stillFalling:
+            return "Level \(level): still falling"
+        case .notRecovering:
+            return "Level \(level): still low, not rising"
+        }
+    }
+
+    func detail(value: Int, state: LowAlertState, config: LowAlertConfig) -> String {
+        switch reason {
+        case .headsUp:
+            return "Falling. Could be low in 15 to 30 minutes."
+        case .likelyLow:
+            return "Likely to go low soon."
+        case .belowLine:
+            return "Below your low limit."
+        case .fastFall:
+            return "Large drops at a low level."
+        case .repeatUnacknowledged:
+            return "Not acknowledged yet."
+        case .stillFalling:
+            return "Down \(config.step) or more since you acknowledged."
+        case .notRecovering:
+            return "Still low after the hold-off and not rising."
+        }
+    }
+}
+
+enum LowAlertPolicy {
+    static let kindLow = "low"
+    /// The low is over once no level has applied for this long.
+    static let endAfter: TimeInterval = 30 * 60
+
+    /// Glucose-only model of "below 70 within about 40 minutes", fitted on the owner's record
+    /// (logistic regression; inputs: glucose and its change over 5, 15 and 30 minutes). Valid
+    /// for glucose from 70 up to 160. On held-out days: level 1 (0.25) about 2.2 alerts a day,
+    /// 37% followed by a reading under 70; level 2 (0.5) about 0.75 a day, 55%.
+    static let riskIntercept = 4.9925
+    static let riskGlucose = -0.08656
+    static let riskSlope5 = -0.04916
+    static let riskSlope15 = -0.0753
+    static let riskSlope30 = -0.11583
+    static let riskCurve = 0.00496
+    static let level1Risk = 0.25
+    static let level2Risk = 0.5
+
+    /// Level 3: falling two readings in a row under this glucose...
+    static let fastFallCeiling = 110
+    /// ...and the last drop, repeated twice more, would end under this.
+    static let fastFallTarget = 55
+
+    static func risk(_ r: LowReadings) -> Double? {
+        guard r.g0 >= 70, r.g0 < 160, let g1 = r.g1, let g3 = r.g3, let g6 = r.g6 else { return nil }
+        let s5 = Double(r.g0 - g1)
+        let s15 = Double(r.g0 - g3) / 3
+        let s30 = Double(r.g0 - g6) / 6
+        let z = riskIntercept + riskGlucose * Double(r.g0) + riskSlope5 * s5 + riskSlope15 * s15
+            + riskSlope30 * s30 + riskCurve * (s15 - s30)
+        return 1 / (1 + exp(-z))
+    }
+
+    /// The level this reading calls for by itself, ignoring what has already been alerted.
+    static func currentLevel(_ r: LowReadings, lowLine: Int) -> LowAlertDecision? {
+        if let g1 = r.g1, let g2 = r.g2, r.g0 < fastFallCeiling, r.g0 < g1, g1 < g2,
+           r.g0 + 2 * (r.g0 - g1) < fastFallTarget
+        {
+            return LowAlertDecision(level: 3, reason: .fastFall)
+        }
+        if r.g0 <= lowLine {
+            return LowAlertDecision(level: 2, reason: .belowLine)
+        }
+        if let p = risk(r) {
+            if p >= level2Risk { return LowAlertDecision(level: 2, reason: .likelyLow) }
+            if p >= level1Risk { return LowAlertDecision(level: 1, reason: .headsUp) }
+        }
+        return nil
+    }
+
+    /// Decides whether this reading warrants a low alert, and updates `state`.
+    ///
+    /// - Before acknowledging: each level alerts when first reached; levels 2 and 3 repeat on
+    ///   every new reading until acknowledged; level 1 alerts once.
+    /// - After acknowledging: quiet, except for a further fall of `config.step` below the
+    ///   acknowledged value (or below the low limit, whichever is lower), and a check at the end
+    ///   of the hold-off for "still low and not rising".
+    /// - At night: only below `NightConfig.lowLine`, and only while still falling or not recovering.
+    static func evaluate(
+        state: inout LowAlertState,
+        config: LowAlertConfig,
+        readings r: LowReadings,
+        lowLine: Int,
+        night: Bool,
+        token: String,
+        now: Date
+    ) -> LowAlertDecision? {
+        state.lastValue = r.g0
+
+        if r.g0 < NightConfig.lowLine {
+            if state.nightLowSince == nil { state.nightLowSince = now }
+        } else {
+            state.nightLowSince = nil
+        }
+
+        guard let current = currentLevel(r, lowLine: lowLine) else {
+            if state.active {
+                if let clearSince = state.clearSince {
+                    if now.timeIntervalSince(clearSince) >= endAfter {
+                        let nightLowSince = state.nightLowSince
+                        state = LowAlertState()
+                        state.lastValue = r.g0
+                        state.nightLowSince = nightLowSince
+                    }
+                } else {
+                    state.clearSince = now
+                }
+            }
+            return nil
+        }
+        state.clearSince = nil
+
+        // Night gate.
+        var allowed = true
+        if night {
+            allowed = false
+            if r.g0 < NightConfig.lowLine {
+                if let g1 = r.g1, r.g0 < g1 {
+                    allowed = true // still falling
+                } else if let since = state.nightLowSince,
+                          now.timeIntervalSince(since) >= NightConfig.lowNotRecoveringAfter
+                {
+                    if let g2 = r.g2 {
+                        allowed = r.g0 <= g2 // not recovering
+                    } else {
+                        allowed = true
+                    }
+                }
+            }
+        }
+        guard allowed else { return nil }
+
+        let newReading = token != state.lastAlertToken
+
+        if !state.active {
+            state.active = true
+            state.level = current.level
+            state.acknowledged = false
+            state.lastAlertToken = token
+            return current
+        }
+
+        if !state.acknowledged {
+            if current.level > state.level {
+                state.level = current.level
+                state.lastAlertToken = token
+                return current
+            }
+            if current.level >= 2, state.level >= 2, newReading {
+                state.lastAlertToken = token
+                return LowAlertDecision(level: state.level, reason: .repeatUnacknowledged)
+            }
+            return nil
+        }
+
+        // Acknowledged: only a further fall, or no recovery by the end of the hold-off.
+        if r.g0 <= min(state.ackValue, lowLine) - config.step {
+            state.acknowledged = false
+            state.level = max(state.level, current.level, 2)
+            state.lastAlertToken = token
+            return LowAlertDecision(level: state.level, reason: .stillFalling)
+        }
+
+        var notRising = true
+        if let g2 = r.g2 { notRising = r.g0 <= g2 }
+        if now >= state.quietUntil, r.g0 <= lowLine, notRising {
+            // Checked again after another hold-off if it stays this way.
+            state.quietUntil = now.addingTimeInterval(TimeInterval(config.holdMinutes * 60))
+            state.level = max(state.level, 2)
+            state.lastAlertToken = token
+            return LowAlertDecision(level: state.level, reason: .notRecovering)
+        }
+
+        return nil
+    }
+
+    static func acknowledge(state: inout LowAlertState, holdMinutes: Int, now: Date) {
+        guard state.active else { return }
+        state.acknowledged = true
+        state.ackValue = state.lastValue
+        state.quietUntil = now.addingTimeInterval(TimeInterval(holdMinutes * 60))
+    }
+}
+
+/// Buttons on a low alert notification.
+enum LowAlertAction: String, CaseIterable {
+    case gotIt = "Trio.low.gotIt"
+    case rescue10 = "Trio.low.rescue10"
+    case rescue15 = "Trio.low.rescue15"
+    case rescue20 = "Trio.low.rescue20"
+    case rescue30 = "Trio.low.rescue30"
+
+    var rescueGrams: Int? {
+        switch self {
+        case .gotIt: return nil
+        case .rescue10: return 10
+        case .rescue15: return 15
+        case .rescue20: return 20
+        case .rescue30: return 30
+        }
+    }
+
+    var title: String {
+        if let grams = rescueGrams {
+            return "Rescue \(grams) g"
+        }
+        return "Got it"
+    }
+}
+
+extension NotificationCategoryFactory {
+    static func createHighAlertCategory() -> UNNotificationCategory {
+        let actions = HighSnoozeAction.allCases.map { action in
+            UNNotificationAction(identifier: action.rawValue, title: action.title, options: [])
+        }
+        return UNNotificationCategory(
+            identifier: NotificationCategoryIdentifier.trioHighAlert.rawValue,
+            actions: actions,
+            intentIdentifiers: [],
+            options: []
+        )
+    }
+
+    static func createLowAlertCategory() -> UNNotificationCategory {
+        let actions = LowAlertAction.allCases.map { action in
+            UNNotificationAction(identifier: action.rawValue, title: action.title, options: [])
+        }
+        return UNNotificationCategory(
+            identifier: NotificationCategoryIdentifier.trioLowAlert.rawValue,
+            actions: actions,
+            intentIdentifiers: [],
+            options: []
+        )
     }
 }

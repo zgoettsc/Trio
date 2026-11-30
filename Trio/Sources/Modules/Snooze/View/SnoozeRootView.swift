@@ -13,21 +13,35 @@ extension Snooze {
         @State private var selectedInterval = 0
         @State private var snoozeDescription = "nothing to see here"
 
-        /// During a high the snooze applies to high alerts only, in whole hours.
-        private var isHighSnooze: Bool {
-            state.alarm == .high
+        /// Rise that still alerts during a high snooze (0 = none). Pre-filled from settings.
+        @State private var highStep = 50
+
+        private enum Mode {
+            case low // a low is in progress: acknowledge and hold, at most 30 minutes
+            case high // a high is in progress: quiet highs only, in whole hours
+            case general
+        }
+
+        private var mode: Mode {
+            if state.lowActive { return .low }
+            if state.alarm == .high { return .high }
+            return .general
         }
 
         private var pickerTimes: [TimeInterval] {
-            if isHighSnooze {
+            switch mode {
+            case .low:
+                return LowAlertConfig.holdChoices.map { TimeInterval(minutes: Double($0)) }
+            case .high:
                 return HighAlertConfig.hourChoices.map { TimeInterval(hours: Double($0)) }
+            case .general:
+                return [
+                    TimeInterval(minutes: 20), // 20 minutes
+                    TimeInterval(hours: 1), // 1 hour
+                    TimeInterval(hours: 3), // 3 hours
+                    TimeInterval(hours: 6) // 6 hours
+                ]
             }
-            return [
-                TimeInterval(minutes: 20), // 20 minutes
-                TimeInterval(hours: 1), // 1 hour
-                TimeInterval(hours: 3), // 3 hours
-                TimeInterval(hours: 6) // 6 hours
-            ]
         }
 
         private var formatter: DateComponentsFormatter {
@@ -60,10 +74,13 @@ extension Snooze {
                 celltext = String(localized: "No Glucose Alarm active", comment: "No Glucose Alarm active")
             }
 
-            if isHighSnooze {
+            if mode == .low {
+                return "Low alert in progress. Acknowledging quiets it for the chosen time. "
+                    + "A further fall still alerts, and so does staying low without rising."
+            } else if mode == .high {
                 if state.highQuietUntil > Date() {
                     snoozeDescription = "high alerts quiet until " + dateFormatter.string(from: state.highQuietUntil)
-                        + ". A further step up still alerts. Low alerts are not affected."
+                        + ". Low alerts are not affected."
                 } else {
                     snoozeDescription = "high alerts not snoozed. Snoozing here quiets high alerts only."
                 }
@@ -86,13 +103,17 @@ extension Snooze {
                     let interval = times[min(selectedInterval, times.count - 1)]
                     let snoozeFor = formatInterval(interval)
                     let untilDate = Date() + interval
-                    let highOnly = isHighSnooze
+                    let currentMode = mode
+                    let step = highStep
 
                     Task { @MainActor [weak state] in
                         guard let state = state else { return }
-                        if highOnly {
-                            await state.applyHighSnooze(interval)
-                        } else {
+                        switch currentMode {
+                        case .low:
+                            await state.acknowledgeLow(minutes: Int(interval / 60))
+                        case .high:
+                            await state.applyHighSnooze(interval, step: step)
+                        case .general:
                             await state.applySnooze(interval)
                         }
                         debug(.default, "will snooze for \(snoozeFor) until \(dateFormatter.string(from: untilDate))")
@@ -100,8 +121,11 @@ extension Snooze {
                         state.hideModal()
                     }
                 } label: {
-                    Text("Click to Snooze Alerts")
-                        .padding()
+                    Text(
+                        mode == .low ? "Acknowledge Low" :
+                            (mode == .high ? "Snooze High Alerts" : "Click to Snooze Alerts")
+                    )
+                    .padding()
                 }
             }
         }
@@ -114,6 +138,22 @@ extension Snooze {
                     }
                 }
                 .pickerStyle(.wheel)
+
+                if mode == .high {
+                    // Both controls apply to this snooze only; the defaults come from settings.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Still alert on a rise of (mg/dL)")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                        Picker("Step", selection: $highStep) {
+                            Text("Off").tag(0)
+                            ForEach(HighAlertConfig.stepChoices, id: \.self) { step in
+                                Text("\(step)").tag(step)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
             }
         }
 
@@ -137,9 +177,16 @@ extension Snooze {
             }
             .onAppear {
                 configureView()
-                if isHighSnooze {
-                    // Start the wheel on the repeat time from settings, not on the shortest choice.
-                    selectedInterval = max(0, min(HighAlertConfig.current.repeatHours, HighAlertConfig.hourChoices.count) - 1)
+                // Start the wheel on the value from settings, not on the shortest choice.
+                switch mode {
+                case .high:
+                    let config = HighAlertConfig.current
+                    selectedInterval = max(0, min(config.repeatHours, HighAlertConfig.hourChoices.count) - 1)
+                    highStep = config.stepEnabled ? config.step : 0
+                case .low:
+                    selectedInterval = LowAlertConfig.holdChoices.firstIndex(of: LowAlertConfig.current.holdMinutes) ?? 0
+                case .general:
+                    break
                 }
                 snoozeDescription = getSnoozeDescription()
             }

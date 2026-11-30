@@ -21,6 +21,14 @@ extension GlucoseNotificationSettings {
         @AppStorage(HighAlertConfig.stepSizeKey) private var highStepSize: Int = 50
         @AppStorage(HighAlertConfig.timeEnabledKey) private var highTimeEnabled: Bool = true
         @AppStorage(HighAlertConfig.repeatHoursKey) private var highRepeatHours: Int = 2
+        // Three-level low alerts, night hours and watch-first delivery (same store).
+        @AppStorage(LowAlertConfig.levelsEnabledKey) private var lowLevelsEnabled: Bool = true
+        @AppStorage(LowAlertConfig.stepKey) private var lowStep: Int = 10
+        @AppStorage(LowAlertConfig.holdMinutesKey) private var lowHoldMinutes: Int = 20
+        @AppStorage(NightConfig.enabledKey) private var nightEnabled: Bool = true
+        @AppStorage(NightConfig.startHourKey) private var nightStartHour: Int = 21
+        @AppStorage(NightConfig.endHourKey) private var nightEndHour: Int = 7
+        @AppStorage(AlertDeliveryConfig.watchFirstKey) private var watchFirst: Bool = true
 
         private var glucoseFormatter: NumberFormatter {
             let formatter = NumberFormatter()
@@ -234,6 +242,9 @@ extension GlucoseNotificationSettings {
                 if state.glucoseNotificationsOption != GlucoseNotificationsOption.disabled {
                     self.lowAndHighGlucoseAlertSection
                     self.highAlertRepeatSection
+                    self.lowAlertLevelsSection
+                    self.nightAlertSection
+                    self.watchFirstSection
                     SettingInputSection(
                         decimalValue: $decimalPlaceholder,
                         booleanValue: $state.addSourceInfoToGlucoseNotifications,
@@ -273,6 +284,11 @@ extension GlucoseNotificationSettings {
             .settingsHighlightScroll()
         }
 
+        private func hourLabel(_ hour: Int) -> String {
+            let h = hour % 12 == 0 ? 12 : hour % 12
+            return "\(h) \(hour < 12 ? "am" : "pm")"
+        }
+
         /// When a high you already know about alerts again.
         var highAlertRepeatSection: some View {
             Section {
@@ -299,8 +315,108 @@ extension GlucoseNotificationSettings {
                         .pickerStyle(.menu)
                     }
 
+                    if !highStepEnabled, !highTimeEnabled {
+                        Text("With both off you will get one alert when a high starts and nothing more for that high.")
+                            .lineLimit(nil)
+                            .font(.footnote)
+                            .bold()
+                            .foregroundColor(.orange)
+                    }
+
                     Text(
-                        "You get one alert when a high starts. After that, a rise of the chosen step above the last alert always alerts, even while snoozed. The time repeat alerts if you are still high and not coming down; snoozing a high alert moves that time. Low alerts are never silenced by a high snooze."
+                        "You get one alert when a high starts. A rise of the chosen step above the last alert always alerts, even while snoozed. The time repeat alerts if you are still high and not coming down; snoozing a high moves that time. Low alerts are never silenced by a high snooze."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// The three low levels, the step after acknowledging and the hold-off.
+        var lowAlertLevelsSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Low Alert Levels").font(.headline)
+
+                    Toggle("Use three low alert levels", isOn: $lowLevelsEnabled)
+                    if lowLevelsEnabled {
+                        Text("After you acknowledge, alert again on a further fall of (mg/dL)")
+                            .font(.footnote)
+                        Picker("Step (mg/dL)", selection: $lowStep) {
+                            ForEach(LowAlertConfig.stepChoices, id: \.self) { step in
+                                Text("\(step)").tag(step)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Picker("Hold-off after acknowledging or a rescue", selection: $lowHoldMinutes) {
+                            ForEach(LowAlertConfig.holdChoices, id: \.self) { minutes in
+                                Text("\(minutes) min").tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Text(
+                            "Level 1: heads up, may go low (once, no sound). Level 2: low likely, or below your low limit. Level 3: dropping fast at a low level. Levels 2 and 3 repeat on every reading until you acknowledge: tap Got it, log a rescue, open Trio, or press a button on the watch alert. After that you hear again only if you keep falling by the step, or if you are still low and not rising when the hold-off ends. This replaces the carbs-required notification."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    } else {
+                        Text("Off: Trio's original low alarm is used (an alert on every reading below the low limit).")
+                            .lineLimit(nil)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// Night hours: only critical alerts.
+        var nightAlertSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Night Hours").font(.headline)
+
+                    Toggle("Only critical alerts at night", isOn: $nightEnabled)
+                    if nightEnabled {
+                        Picker("Night starts", selection: $nightStartHour) {
+                            ForEach(0 ..< 24, id: \.self) { hour in
+                                Text(hourLabel(hour)).tag(hour)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Picker("Night ends", selection: $nightEndHour) {
+                            ForEach(0 ..< 24, id: \.self) { hour in
+                                Text(hourLabel(hour)).tag(hour)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Text(
+                            "At night a low alerts only below \(NightConfig.lowLine) mg/dL, and only while still falling or not recovering after 15 minutes. A high alerts only after \(NightConfig.highHours) hours above \(NightConfig.highLine). Allow Trio through your Sleep Focus so these reach you. Night rules for lows need the three low levels to be on."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// Watch app first, phone notification as the backup.
+        var watchFirstSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Garmin Watch App").font(.headline)
+
+                    Toggle("Send alerts to Trio Log first", isOn: $watchFirst)
+                    Text(
+                        "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual."
                     )
                     .lineLimit(nil)
                     .font(.footnote)

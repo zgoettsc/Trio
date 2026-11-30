@@ -27,6 +27,13 @@ protocol GarminManager {
 
     /// Sends a test alert (level 1-3) to the Trio Log watch app. Display only.
     func sendTestAlert(level: Int)
+
+    /// Offers a glucose alert to the Trio Log watch app. Returns false when no watch is
+    /// registered, in which case nothing was sent. Display only.
+    func sendAlert(kind: String, level: Int, text: String, id: String) -> Bool
+
+    /// Saves rescue carbs exactly as the phone's Rescue sheet does (never counted, never dosed for).
+    func storeRescueCarbs(grams: Int, at date: Date, source: String) async -> Bool
 }
 
 // MARK: - BaseGarminManager
@@ -1212,9 +1219,54 @@ extension BaseGarminManager {
 
         if type == "alertSeen" {
             let how = (dict["how"] as? String) ?? ""
-            let where_ = how == "open" ? "app was open" : "opened from the watch prompt"
+            let where_ = how == "open" ? "app was open" : "opened later"
             WatchAlertTestStatus.shared.set("Seen on the watch (\(where_)) at \(WatchAlertTestStatus.clock())")
             debug(.watchManager, "Garmin: Trio Log alert seen (\(how))")
+            if how == "open" {
+                // The watch showed it straight away: the phone notification is not needed.
+                serviceResolver.resolve(UserNotificationsManager.self)?.watchSawAlert(id: id)
+            }
+            return
+        }
+
+        // Alerts page on the watch: status, acknowledge, snooze, settings. None of this doses.
+        if ["alerts", "alertAck", "alertSnooze", "alertSettings"].contains(type) {
+            guard let notifications = serviceResolver.resolve(UserNotificationsManager.self) else { return }
+            let kind = (dict["kind"] as? String) ?? ""
+            Task { @MainActor [weak self] in
+                var text = ""
+                switch type {
+                case "alertAck":
+                    if kind == "low" {
+                        await notifications.acknowledgeLow(holdMinutes: nil, source: "watch")
+                        text = "Low acknowledged"
+                    } else {
+                        text = "OK"
+                    }
+                case "alertSnooze":
+                    let minutes = (dict["minutes"] as? NSNumber)?.intValue ?? 0
+                    if kind == "high" {
+                        let step = (dict["step"] as? NSNumber)?.intValue
+                        await notifications.applyHighSnooze(for: TimeInterval(max(minutes, 0) * 60), step: step)
+                        text = minutes > 0 ? "Highs quiet \(minutes / 60) h" : "High snooze off"
+                    } else if kind == "low" {
+                        await notifications.acknowledgeLow(holdMinutes: minutes, source: "watchSnooze")
+                        text = "Low quiet \(min(max(minutes, 1), LowAlertConfig.maxSnoozeMinutes)) min"
+                    }
+                case "alertSettings":
+                    notifications.applyAlertSettings(dict)
+                    text = "Settings saved"
+                default:
+                    break
+                }
+                var reply: [String: Any] = ["alerts": notifications.alertSnapshot()]
+                if !id.isEmpty {
+                    reply["ack"] = id
+                    reply["ok"] = true
+                    reply["text"] = text
+                }
+                self?.sendMessage(reply, to: app, appName: name)
+            }
             return
         }
 
@@ -1243,7 +1295,7 @@ extension BaseGarminManager {
             debug(.watchManager, "Garmin: Trio Log rescue \(grams) g")
             Task { [weak self] in
                 guard let self = self else { return }
-                let stored = await self.storeWatchRescue(grams: grams, at: eventDate)
+                let stored = await self.storeRescueCarbs(grams: grams, at: eventDate, source: "watch")
                 let text = stored ? "Logged \(grams) g rescue" : "Trio could not save it"
                 DispatchQueue.main.async {
                     self.sendMessage(["ack": id, "ok": stored, "text": text] as [String: Any], to: app, appName: name)
@@ -1292,7 +1344,7 @@ extension BaseGarminManager {
     /// Saves rescue carbs exactly as the phone's Rescue sheet does: flagged
     /// `isRescueCarbs`, which keeps them out of oref's carb data, so they are
     /// neither counted nor dosed for.
-    private func storeWatchRescue(grams: Int, at date: Date) async -> Bool {
+    func storeRescueCarbs(grams: Int, at date: Date, source: String) async -> Bool {
         guard let carbsStorage = serviceResolver.resolve(CarbsStorage.self) else {
             debug(.watchManager, "Garmin: Trio Log rescue not saved - carbs storage unavailable")
             return false
@@ -1304,7 +1356,7 @@ extension BaseGarminManager {
             carbs: Decimal(grams),
             fat: nil,
             protein: nil,
-            note: "Rescue (watch)",
+            note: "Rescue (\(source))",
             enteredBy: CarbsEntry.rescueCarbs,
             isFPU: false,
             fpuID: nil,
@@ -1324,10 +1376,12 @@ extension BaseGarminManager {
                 "carbs": .double(Double(grams)),
                 "presetName": .null,
                 "custom": .bool(true),
-                "source": .string("watch")
+                "source": .string(source)
             ],
             at: date
         )
+        // Logging a rescue acknowledges a low alert in progress.
+        Foundation.NotificationCenter.default.post(name: .trioRescueCarbsLogged, object: nil)
         return true
     }
 
@@ -1392,6 +1446,30 @@ final class WatchAlertTestStatus: ObservableObject {
 extension BaseGarminManager {
     /// Sends a test alert to the Trio Log watch app. Display only: used to find out
     /// how alerts behave on the watch with the app open and closed.
+    func sendAlert(kind: String, level: Int, text: String, id: String) -> Bool {
+        let apps = companionApps
+        guard !apps.isEmpty else { return false }
+        let msg: [String: Any] = [
+            "type": "alert",
+            "kind": kind,
+            "level": min(max(level, 1), 3),
+            "text": text,
+            "id": id
+        ]
+        // Sent once, without the retries used for glucose data: a late alert is worse than
+        // none, and the phone notification follows by itself if the watch does not answer.
+        for app in apps {
+            connectIQ?.sendMessage(msg, to: app, progress: { _, _ in }, completion: { result in
+                if case .success = result {
+                    debug(.watchManager, "Garmin: alert delivered to Trio Log")
+                } else {
+                    debug(.watchManager, "Garmin: alert NOT delivered to Trio Log (code \(result.rawValue))")
+                }
+            })
+        }
+        return true
+    }
+
     func sendTestAlert(level: Int) {
         let lvl = min(max(level, 1), 3)
         let texts = [1: "Test: heads up", 2: "Test: recommend eating", 3: "Test: eat now"]
