@@ -224,10 +224,29 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
     func logLoopSample(_ sample: AlgorithmTelemetryLoopSample) {
         guard settingsManager.settings.telemetryEnabled else { return }
         logger.appendLoopSample(sample)
+        logPodChangeIfNeeded()
         // Lazy push — coalesces ~3 consecutive loop samples (15 min) into one
         // upload to save battery / background-network budget. Events still push
         // eagerly so floor activations / quick-actions don't get delayed.
         Task { await self.pushNow(priority: .lazy) }
+    }
+
+    /// Omnipod does not report a pod change as a pump event, so the `podChanged` event written
+    /// from pump history never fires for it. The pod's activation time is kept by the pump
+    /// manager (monitor/pod-age.json); when it changes, a new pod is on, and that is logged
+    /// here with the activation time. The first run logs the pod already in use.
+    private func logPodChangeIfNeeded() {
+        guard let activated = fileStorage.retrieve(OpenAPS.Monitor.podAge, as: Date.self) else { return }
+        let key = "AlgorithmTelemetry.lastPodActivation"
+        let last = UserDefaults.standard.double(forKey: key)
+        guard abs(activated.timeIntervalSince1970 - last) > 60 else { return }
+        UserDefaults.standard.set(activated.timeIntervalSince1970, forKey: key)
+        logEvent(AlgorithmTelemetryEvent(
+            kind: .podChanged,
+            timestamp: activated,
+            windowId: nil,
+            payload: ["source": .string("podActivation")]
+        ))
     }
 
     func logSummary(_ summary: AlgorithmTelemetryWindowSummary) {
