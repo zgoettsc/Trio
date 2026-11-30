@@ -64,6 +64,10 @@ struct GarminWatchState: Hashable, Equatable, Sendable, Encodable {
     /// Options: "tbr" or "eventualBG"
     var displaySecondaryAttributeChoice: String?
 
+    /// True (first entry only) when the pod's hard stop falls in tonight's night hours and it
+    /// is past noon: custom watch faces show "POD". Left out entirely otherwise.
+    var podChange: Bool?
+
     static func == (lhs: GarminWatchState, rhs: GarminWatchState) -> Bool {
         lhs.date == rhs.date &&
             lhs.glucoseDate == rhs.glucoseDate &&
@@ -79,7 +83,8 @@ struct GarminWatchState: Hashable, Equatable, Sendable, Encodable {
             lhs.isf == rhs.isf &&
             lhs.sensRatio == rhs.sensRatio &&
             lhs.displayPrimaryAttributeChoice == rhs.displayPrimaryAttributeChoice &&
-            lhs.displaySecondaryAttributeChoice == rhs.displaySecondaryAttributeChoice
+            lhs.displaySecondaryAttributeChoice == rhs.displaySecondaryAttributeChoice &&
+            lhs.podChange == rhs.podChange
     }
 
     func hash(into hasher: inout Hasher) {
@@ -98,6 +103,7 @@ struct GarminWatchState: Hashable, Equatable, Sendable, Encodable {
         hasher.combine(sensRatio)
         hasher.combine(displayPrimaryAttributeChoice)
         hasher.combine(displaySecondaryAttributeChoice)
+        hasher.combine(podChange)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -116,6 +122,7 @@ struct GarminWatchState: Hashable, Equatable, Sendable, Encodable {
         case sensRatio
         case displayPrimaryAttributeChoice
         case displaySecondaryAttributeChoice
+        case podChange
     }
 
     /// Custom encoding that excludes nil values from the JSON output
@@ -138,5 +145,6 @@ struct GarminWatchState: Hashable, Equatable, Sendable, Encodable {
         try container.encodeIfPresent(sensRatio?.roundedDouble(toPlaces: 2), forKey: .sensRatio)
         try container.encodeIfPresent(displayPrimaryAttributeChoice, forKey: .displayPrimaryAttributeChoice)
         try container.encodeIfPresent(displaySecondaryAttributeChoice, forKey: .displaySecondaryAttributeChoice)
+        try container.encodeIfPresent(podChange, forKey: .podChange)
     }
 }

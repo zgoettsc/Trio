@@ -692,6 +692,8 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                     watchState.tbr = tbrValue
                     watchState.isf = isfValue
                     watchState.eventualBG = eventualBGValue
+                    // Custom faces show "POD" when the pod's hard stop falls in tonight's night hours.
+                    watchState.podChange = self.podChangeDue() ? true : nil
                     watchState.sensRatio = sensRatioValue
                     watchState.displayPrimaryAttributeChoice = displayPrimaryChoice
                     watchState.displaySecondaryAttributeChoice = displaySecondaryChoice
@@ -1229,6 +1231,48 @@ extension BaseGarminManager {
             return
         }
 
+        // Graph page on the watch: the last 3 hours of glucose, oldest first, 0 where missing.
+        if type == "history" {
+            Task { [weak self] in
+                guard let self else { return }
+                let values = await self.recentGlucoseSlots()
+                DispatchQueue.main.async {
+                    self.sendMessage(["history": values] as [String: Any], to: app, appName: name)
+                }
+            }
+            return
+        }
+
+        // Overrides from the watch. Starting or stopping an override changes insulin delivery;
+        // the watch requires a 3-second hold before it sends either request, only presets that
+        // already exist in Trio can be started, and nothing is assumed until this reply arrives.
+        if ["overrides", "overrideOn", "overrideOff"].contains(type) {
+            let presetName = (dict["name"] as? String) ?? ""
+            Task { [weak self] in
+                guard let self else { return }
+                var ok = true
+                var text = ""
+                if type == "overrideOn" {
+                    (ok, text) = await self.startOverridePreset(named: presetName)
+                } else if type == "overrideOff" {
+                    (ok, text) = await self.cancelActiveOverride()
+                }
+                var reply: [String: Any] = [
+                    "overrides": await self.overridePresetList(),
+                    "override": await self.activeOverrideName()
+                ]
+                if !id.isEmpty {
+                    reply["ack"] = id
+                    reply["ok"] = ok
+                    reply["text"] = text
+                }
+                DispatchQueue.main.async {
+                    self.sendMessage(reply, to: app, appName: name)
+                }
+            }
+            return
+        }
+
         // Alerts page on the watch: status, acknowledge, snooze, settings. None of this doses.
         if ["alerts", "alertAck", "alertSnooze", "alertSettings"].contains(type) {
             guard let notifications = serviceResolver.resolve(UserNotificationsManager.self) else { return }
@@ -1260,6 +1304,11 @@ extension BaseGarminManager {
                     break
                 }
                 var reply: [String: Any] = ["alerts": notifications.alertSnapshot()]
+                // Small extras for the main screen: the active override and the pod-change flag.
+                if let self {
+                    reply["override"] = await self.activeOverrideName()
+                    reply["pod"] = self.podChangeDue()
+                }
                 if !id.isEmpty {
                     reply["ack"] = id
                     reply["ok"] = true
@@ -1547,5 +1596,161 @@ final class WatchLabelStore: ObservableObject {
                 UserDefaults.standard.set(data, forKey: self.defaultsKey)
             }
         }
+    }
+}
+
+// MARK: - Extras for the Trio Log watch app: overrides, pod flag, glucose history
+
+extension BaseGarminManager {
+    /// True from noon before a night in which the pod reaches its hard stop.
+    func podChangeDue() -> Bool {
+        guard let plan = PodChangePolicy.plan(expiresAt: apsManager.pumpExpiresAtDate.value, night: NightConfig.current)
+        else { return false }
+        return plan.isDue(at: Date())
+    }
+
+    /// Glucose for the last 3 hours in 5-minute slots, oldest first; 0 where there is no reading.
+    func recentGlucoseSlots() async -> [Int] {
+        let context = CoreDataStack.shared.newTaskContext()
+        let now = Date()
+        return await context.perform {
+            let request = GlucoseStored.fetchRequest()
+            request.predicate = NSPredicate(format: "date >= %@", now.addingTimeInterval(-185 * 60) as NSDate)
+            request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: true)]
+            let rows = (try? context.fetch(request)) ?? []
+            var slots = [Int](repeating: 0, count: 36)
+            for row in rows {
+                guard let date = row.date else { continue }
+                let minutesAgo = now.timeIntervalSince(date) / 60
+                let index = 35 - Int((minutesAgo / 5).rounded())
+                if index >= 0, index < 36 {
+                    slots[index] = Int(row.glucose)
+                }
+            }
+            return slots
+        }
+    }
+
+    /// The override presets that exist in Trio, for the watch's list.
+    func overridePresetList() async -> [[String: Any]] {
+        guard let storage = serviceResolver.resolve(OverrideStorage.self),
+              let ids = try? await storage.fetchForOverridePresets()
+        else { return [] }
+        let context = CoreDataStack.shared.newTaskContext()
+        return await context.perform {
+            var list: [[String: Any]] = []
+            for id in ids {
+                guard let preset = try? context.existingObject(with: id) as? OverrideStored else { continue }
+                let name = (preset.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                var entry: [String: Any] = [
+                    "name": name,
+                    "pct": Int(preset.percentage.rounded()),
+                    "on": preset.enabled,
+                    "minutes": preset.indefinite ? 0 : (preset.duration?.intValue ?? 0)
+                ]
+                if let target = preset.target?.intValue, target > 0 {
+                    entry["target"] = target
+                }
+                list.append(entry)
+            }
+            return list
+        }
+    }
+
+    /// Name of the override that is running now, or "" when none is.
+    func activeOverrideName() async -> String {
+        guard let storage = serviceResolver.resolve(OverrideStorage.self),
+              let activeID = try? await storage.fetchLatestActiveOverride()
+        else { return "" }
+        let context = CoreDataStack.shared.newTaskContext()
+        return await context.perform {
+            guard let active = try? context.existingObject(with: activeID) as? OverrideStored, active.enabled else { return "" }
+            let name = (active.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? "Override" : name
+        }
+    }
+
+    /// Starts an existing preset, stopping any override that is running. Same steps as the
+    /// Apple Watch path in `AppleWatchManager.handleActivateOverride`.
+    func startOverridePreset(named presetName: String) async -> (Bool, String) {
+        guard let storage = serviceResolver.resolve(OverrideStorage.self),
+              let presetIDs = try? await storage.fetchForOverridePresets()
+        else { return (false, "Trio could not load overrides") }
+        let activeID = (try? await storage.fetchLatestActiveOverride()) ?? nil
+        let context = CoreDataStack.shared.newTaskContext()
+
+        let result: (Bool, String) = await context.perform {
+            var match: OverrideStored?
+            for id in presetIDs {
+                guard let preset = try? context.existingObject(with: id) as? OverrideStored else { continue }
+                if preset.name?.trimmingCharacters(in: .whitespacesAndNewlines) == presetName {
+                    match = preset
+                    break
+                }
+            }
+            guard let presetToStart = match else {
+                return (false, "Preset not found")
+            }
+            if let activeID, let active = try? context.existingObject(with: activeID) as? OverrideStored {
+                active.enabled = false
+            }
+            presetToStart.enabled = true
+            presetToStart.date = Date()
+            do {
+                guard context.hasChanges else { return (false, "Nothing changed") }
+                try context.save()
+                return (true, "Started \(presetName)")
+            } catch {
+                return (false, "Trio could not start it")
+            }
+        }
+        if result.0 {
+            Foundation.NotificationCenter.default.post(name: .didUpdateOverrideConfiguration, object: nil)
+            logWatchOverride(action: "start", name: presetName)
+        }
+        debug(.watchManager, "Garmin: Trio Log override start \"\(presetName)\": \(result.1)")
+        return result
+    }
+
+    /// Stops the override that is running. Same steps as `AppleWatchManager.handleCancelOverride`.
+    func cancelActiveOverride() async -> (Bool, String) {
+        guard let storage = serviceResolver.resolve(OverrideStorage.self) else {
+            return (false, "Trio could not load overrides")
+        }
+        guard let activeID = (try? await storage.fetchLatestActiveOverride()) ?? nil else {
+            return (false, "No override is running")
+        }
+        let context = CoreDataStack.shared.newTaskContext()
+        let result: (Bool, String) = await context.perform {
+            guard let active = try? context.existingObject(with: activeID) as? OverrideStored else {
+                return (false, "No override is running")
+            }
+            active.enabled = false
+            do {
+                guard context.hasChanges else { return (false, "No override is running") }
+                try context.save()
+                return (true, "Override stopped")
+            } catch {
+                return (false, "Trio could not stop it")
+            }
+        }
+        if result.0 {
+            Foundation.NotificationCenter.default.post(name: .didUpdateOverrideConfiguration, object: nil)
+            logWatchOverride(action: "cancel", name: "")
+        }
+        debug(.watchManager, "Garmin: Trio Log override stop: \(result.1)")
+        return result
+    }
+
+    /// Notes that the request came from the watch. The start or cancel itself is logged by
+    /// the telemetry manager's own override tracking, so this uses a separate kind.
+    private func logWatchOverride(action: String, name: String) {
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .watchOverrideRequest,
+            timestamp: Date(),
+            windowId: nil,
+            payload: ["action": .string(action), "name": .string(name), "source": .string("watch")]
+        ))
     }
 }

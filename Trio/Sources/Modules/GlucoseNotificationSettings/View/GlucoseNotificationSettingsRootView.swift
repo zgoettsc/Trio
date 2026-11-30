@@ -29,6 +29,8 @@ extension GlucoseNotificationSettings {
         @AppStorage(NightConfig.startHourKey) private var nightStartHour: Int = 21
         @AppStorage(NightConfig.endHourKey) private var nightEndHour: Int = 7
         @AppStorage(AlertDeliveryConfig.watchFirstKey) private var watchFirst: Bool = true
+        @AppStorage(AlertSounds.enabledKey) private var alertSoundsEnabled: Bool = true
+        @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
 
         private var glucoseFormatter: NumberFormatter {
             let formatter = NumberFormatter()
@@ -412,11 +414,13 @@ extension GlucoseNotificationSettings {
         var watchFirstSection: some View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Garmin Watch App").font(.headline)
+                    Text("Delivery, Sounds and Pod").font(.headline)
 
                     Toggle("Send alerts to Trio Log first", isOn: $watchFirst)
+                    Toggle("Own sound per alert level", isOn: $alertSoundsEnabled)
+                    Toggle("Remind me to change the pod before bed", isOn: $podRemindersEnabled)
                     Text(
-                        "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual."
+                        "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual. Sounds: level 2 lows, level 3 lows and highs each have their own. Pod: if the pod's final stop (expiry plus the 8-hour grace period) falls in your night hours, you are reminded at noon, at 6 pm and an hour before night starts."
                     )
                     .lineLimit(nil)
                     .font(.footnote)

@@ -897,7 +897,14 @@ extension Treatments {
             let hasInsulin = state.amount > 0
             let hasCarbs = state.carbs > 0
             let hasFatOrProtein = state.fat > 0 || state.protein > 0
-            let bolusString = state.externalInsulin ? String(localized: "External Insulin") : String(localized: "Enact Bolus")
+            var bolusString = state.externalInsulin ? String(localized: "External Insulin") : String(localized: "Enact Bolus")
+            // Max IOB limits automatic dosing and the calculator's recommendation, but not a
+            // typed bolus. Say so on the button when this bolus would take IOB past it.
+            // A warning only: the bolus is still allowed.
+            if !state.externalInsulin, state.maxIOB > 0, state.amount > 0, state.iob + state.amount > state.maxIOB {
+                let over = NSDecimalNumber(decimal: state.iob + state.amount - state.maxIOB).doubleValue
+                bolusString += String(format: " (%.1f U over Max IOB)", over)
+            }
 
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.
@@ -910,7 +917,7 @@ extension Treatments {
             case (true, false, true):
                 return Text("Log FPU and \(bolusString)")
             case (true, false, false):
-                return Text(state.externalInsulin ? String(localized: "Log External Insulin") : String(localized: "Enact Bolus"))
+                return Text(state.externalInsulin ? String(localized: "Log External Insulin") : bolusString)
             case (false, true, true):
                 return Text("Log Meal")
             case (false, true, false):

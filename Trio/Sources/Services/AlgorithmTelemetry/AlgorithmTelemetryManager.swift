@@ -282,6 +282,17 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         let files = logger.enumerateFiles()
         guard !files.isEmpty else { return }
 
+        // Owned by the manager, not by the screen that asked: the push finishes even if
+        // the user leaves the telemetry page or the app.
+        let backgroundTask = await MainActor.run {
+            UIApplication.shared.beginBackgroundTask(withName: "TelemetryPush", expirationHandler: nil)
+        }
+        defer {
+            Task { @MainActor in
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+            }
+        }
+
         do {
             try await client.initializeBranchIfMissing(repo: repo, branch: branch, token: token)
 
