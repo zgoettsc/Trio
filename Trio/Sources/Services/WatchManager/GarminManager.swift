@@ -1454,7 +1454,8 @@ extension BaseGarminManager {
             "kind": kind,
             "level": min(max(level, 1), 3),
             "text": text,
-            "id": id
+            "id": id,
+            "ts": Int(Date().timeIntervalSince1970)
         ]
         // Sent once, without the retries used for glucose data: a late alert is worse than
         // none, and the phone notification follows by itself if the watch does not answer.
