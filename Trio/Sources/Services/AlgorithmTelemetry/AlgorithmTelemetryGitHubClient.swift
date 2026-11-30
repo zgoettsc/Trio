@@ -412,6 +412,7 @@ final class AlgorithmTelemetryGitHubClient {
 //   events/{id}, summary/{id}, meals/{id}, garmin/{id}   one record per line of the daily file
 //   loop/{yyyy-MM-dd-HH}                                 one record per hour, samples in a list
 //   settings/{yyyy-MM-dd}                                the daily settings snapshot
+//   settingsFull/{yyyy-MM-dd}                            every setting in the app, as of that day
 //   daily/{yyyy-MM-dd}                                   one small summary per day: every glucose
 //                                                        value by hour, carbs, insulin and alert
 //                                                        counts, so a year can be read in 365 records
@@ -627,6 +628,10 @@ final class AlgorithmTelemetryFirestoreUploader {
                 let id: String
                 if name == "settings.json", let day {
                     collection = "settings"
+                    id = day
+                    fields["day"] = ["stringValue": day]
+                } else if name == "settings-full.json", let day {
+                    collection = "settingsFull"
                     id = day
                     fields["day"] = ["stringValue": day]
                 } else if file.repoPath == "telemetry/meals/definitions.json" {
