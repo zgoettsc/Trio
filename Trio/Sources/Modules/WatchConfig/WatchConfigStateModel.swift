@@ -39,6 +39,11 @@ extension WatchConfig {
             garmin.updateDeviceList(devices)
         }
 
+        /// Sends a test alert (level 1-3) to the Trio Log watch app.
+        func sendTestAlert(level: Int) {
+            garmin.sendTestAlert(level: level)
+        }
+
         /// Handles watchface selection changes by automatically disabling data transmission
         /// to allow the user to switch watchfaces on their Garmin device without data conflicts
         func handleWatchfaceChange() {

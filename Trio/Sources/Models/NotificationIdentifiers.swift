@@ -3,6 +3,8 @@ import UserNotifications
 
 enum NotificationCategoryIdentifier: String {
     case trioAlert = "Trio.alert"
+    case trioHighAlert = "Trio.alert.high"
+    case trioLowAlert = "Trio.alert.low"
 }
 
 enum NotificationResponseAction: String, CaseIterable {

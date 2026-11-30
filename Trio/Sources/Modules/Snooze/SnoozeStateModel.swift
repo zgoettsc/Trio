@@ -9,9 +9,15 @@ extension Snooze {
         @ObservationIgnored @Injected() var broadcaster: Broadcaster!
 
         var alarm: GlucoseAlarm?
+        /// Until when high alerts are quiet (in the past when they are not).
+        var highQuietUntil: Date = .distantPast
+        /// A low is in progress under the three-level low alerts.
+        var lowActive = false
 
         override func subscribe() {
             alarm = glucoseStorage.alarm
+            highQuietUntil = notificationsManager.highAlertQuietUntil
+            lowActive = notificationsManager.lowAlertActive
             broadcaster.register(SnoozeObserver.self, observer: self)
         }
 
@@ -32,6 +38,22 @@ extension Snooze {
             snoozeUntilDate = duration > 0 ? Date().addingTimeInterval(duration) : .distantPast
             alarm = glucoseStorage.alarm
             await notificationsManager.applySnooze(for: duration)
+        }
+
+        /// Quiets high alerts only, for exactly `duration`. Low alerts keep working.
+        /// `step` is the rise that still alerts during this snooze (0 = none).
+        @MainActor func applyHighSnooze(_ duration: TimeInterval, step: Int) async {
+            await notificationsManager.applyHighSnooze(for: duration, step: step)
+            highQuietUntil = notificationsManager.highAlertQuietUntil
+            alarm = glucoseStorage.alarm
+        }
+
+        /// Acknowledges the low in progress and holds further low alerts for `minutes`
+        /// (at most 30). A further fall still alerts.
+        @MainActor func acknowledgeLow(minutes: Int) async {
+            await notificationsManager.acknowledgeLow(holdMinutes: minutes, source: "snoozeScreen")
+            lowActive = notificationsManager.lowAlertActive
+            alarm = glucoseStorage.alarm
         }
     }
 }
