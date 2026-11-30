@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Minimal GitHub API client for the telemetry feature. Talks to the REST v3 API.
@@ -98,14 +99,28 @@ final class AlgorithmTelemetryGitHubClient {
         let headCommit = try await getCommit(repo: repo, sha: headSHA, token: token)
         let baseTreeSHA = headCommit.treeSHA
 
-        // 3) Create one blob per file
+        // 3) Send only files that changed, and put their contents straight into the
+        //    tree request. One request per push instead of one per file: sending every
+        //    file as its own blob on every push is what tripped GitHub's secondary
+        //    rate limit (HTTP 403).
+        let existing = (try? await blobSHAs(repo: repo, treeSHA: baseTreeSHA, token: token)) ?? [:]
         var entries: [TreeEntry] = []
         for file in files {
+            if existing[file.path] == Self.gitBlobSHA(file.contents) {
+                continue
+            }
             // Push as utf-8 text so JSONL is browsable in the GitHub UI.
             let text = String(data: file.contents, encoding: .utf8) ?? ""
-            let blobSHA = try await createBlob(repo: repo, content: text, token: token)
-            entries.append(TreeEntry(path: file.path, mode: "100644", type: "blob", sha: blobSHA))
+            if file.contents.count > Self.inlineContentLimit {
+                // Very large files still go as their own blob.
+                let blobSHA = try await createBlob(repo: repo, content: text, token: token)
+                entries.append(TreeEntry(path: file.path, mode: "100644", type: "blob", sha: blobSHA))
+            } else {
+                entries.append(TreeEntry(path: file.path, mode: "100644", type: "blob", sha: nil, content: text))
+            }
         }
+        // Nothing changed since the last push: no commit needed.
+        guard !entries.isEmpty else { return "" }
 
         // 4) Build a new tree based on the current one
         let newTreeSHA = try await createTree(repo: repo, entries: entries, baseTree: baseTreeSHA, token: token)
@@ -192,6 +207,45 @@ final class AlgorithmTelemetryGitHubClient {
         let mode: String
         let type: String
         let sha: String?
+        /// File text sent inline; GitHub creates the blob. Used instead of `sha`.
+        var content: String?
+    }
+
+    /// Files larger than this are uploaded as their own blob instead of inline.
+    private static let inlineContentLimit = 700_000
+
+    /// The SHA-1 git gives a file with these bytes, to tell whether the branch already has it.
+    private static func gitBlobSHA(_ data: Data) -> String {
+        var hasher = Insecure.SHA1()
+        hasher.update(data: Data("blob \(data.count)\u{0}".utf8))
+        hasher.update(data: data)
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Path -> blob SHA for every file in a tree.
+    private func blobSHAs(repo: String, treeSHA: String, token: String) async throws -> [String: String] {
+        struct TreeListResponse: Decodable {
+            struct Entry: Decodable {
+                let path: String
+                let type: String
+                let sha: String
+            }
+
+            let tree: [Entry]
+        }
+        guard var components = URLComponents(
+            url: baseURL.appendingPathComponent("/repos/\(repo)/git/trees/\(treeSHA)"),
+            resolvingAgainstBaseURL: false
+        ) else { return [:] }
+        components.queryItems = [URLQueryItem(name: "recursive", value: "1")]
+        guard let url = components.url else { return [:] }
+        let data = try await get(url: url, token: token)
+        let response = try decode(TreeListResponse.self, from: data)
+        var result: [String: String] = [:]
+        for entry in response.tree where entry.type == "blob" {
+            result[entry.path] = entry.sha
+        }
+        return result
     }
 
     private struct CommitInfo {
@@ -306,20 +360,33 @@ final class AlgorithmTelemetryGitHubClient {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                throw AlgorithmTelemetryGitHubError.invalidResponse(status: 0, body: "no HTTPURLResponse")
+        // On a rate limit (403 or 429) wait as GitHub asks and try again, a bounded number of times.
+        var attempt = 0
+        while true {
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw AlgorithmTelemetryGitHubError.invalidResponse(status: 0, body: "no HTTPURLResponse")
+                }
+                if !(200 ... 299).contains(http.statusCode) {
+                    let text = String(data: data, encoding: .utf8) ?? "<binary>"
+                    let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) }
+                    let rateLimited = (http.statusCode == 403 || http.statusCode == 429)
+                        && (retryAfter != nil || text.lowercased().contains("rate limit"))
+                    if rateLimited, attempt < 2 {
+                        attempt += 1
+                        let wait = min(max(retryAfter ?? 30, 5), 90)
+                        try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                        continue
+                    }
+                    throw AlgorithmTelemetryGitHubError.invalidResponse(status: http.statusCode, body: text)
+                }
+                return data
+            } catch let err as AlgorithmTelemetryGitHubError {
+                throw err
+            } catch {
+                throw AlgorithmTelemetryGitHubError.networkFailure(error)
             }
-            if !(200 ... 299).contains(http.statusCode) {
-                let text = String(data: data, encoding: .utf8) ?? "<binary>"
-                throw AlgorithmTelemetryGitHubError.invalidResponse(status: http.statusCode, body: text)
-            }
-            return data
-        } catch let err as AlgorithmTelemetryGitHubError {
-            throw err
-        } catch {
-            throw AlgorithmTelemetryGitHubError.networkFailure(error)
         }
     }
 

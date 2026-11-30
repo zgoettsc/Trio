@@ -138,6 +138,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         registerHandlers()
         registerSubscribers()
         registerAlertObservers()
+        AlertSounds.install()
         subscribeOnLoop()
     }
 
@@ -351,6 +352,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             let currentAlarm = glucoseStorage.alarm
             let night = NightConfig.current.isNight(now)
 
+            remindPodChangeIfNeeded(now: now)
+
             // High alerts: one alert when a high starts, then again only on a
             // further step up or after the repeat time (each can be switched
             // off). Evaluated on every reading so the end of a high is seen too.
@@ -459,6 +462,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 }
 
                 if notificationAlarm, let reason = highReason {
+                    content.sound = AlertSounds.sound(named: AlertSounds.high)
                     content.categoryIdentifier = NotificationCategoryIdentifier.trioHighAlert.rawValue
                     deliverGlucoseAlert(
                         content: content,
@@ -642,6 +646,42 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         ])
     }
 
+    /// When the pod's hard stop (expiry plus the 8-hour grace period) falls in tonight's
+    /// night hours: remind at noon, at 6 pm and an hour before night starts. Each once per pod.
+    private func remindPodChangeIfNeeded(now: Date) {
+        guard PodChangePolicy.remindersEnabled,
+              let plan = PodChangePolicy.plan(expiresAt: apsManager.pumpExpiresAtDate.value, night: NightConfig.current)
+        else { return }
+        let stage = plan.stage(at: now)
+        guard stage > 0 else { return }
+        // Once per stage per pod: the stored value is "<hard stop>-<last stage reminded>".
+        let podID = String(Int(plan.hardStop.timeIntervalSince1970))
+        let last = (UserDefaults.standard.string(forKey: PodChangePolicy.lastReminderKey) ?? "").split(separator: "-")
+        if last.count == 2, String(last[0]) == podID, (Int(last[1]) ?? 0) >= stage {
+            return
+        }
+        UserDefaults.standard.set("\(podID)-\(stage)", forKey: PodChangePolicy.lastReminderKey)
+
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        let content = UNMutableNotificationContent()
+        content.title = "Change pod before bed"
+        content.body = "This pod stops delivering at \(formatter.string(from: plan.hardStop)), during your night hours."
+        content.sound = .default
+        addRequest(
+            identifier: .pumpNotification,
+            content: content,
+            deleteOld: true,
+            messageType: .warning,
+            messageSubtype: .pump
+        )
+        logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+            "type": .string("podChange"),
+            "stage": .double(Double(stage)),
+            "hardStop": .double(plan.hardStop.timeIntervalSince1970)
+        ])
+    }
+
     /// Rescue carbs logged anywhere, or Trio opened, both count as "I know about this low".
     private func registerAlertObservers() {
         let center = Foundation.NotificationCenter.default
@@ -688,13 +728,12 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         let content = UNMutableNotificationContent()
         content.title = decision.title
         content.body = glucoseLine + "\n" + decision.detail(value: value, state: state, config: config)
-        // Level 1 is a quiet heads-up; levels 2 and 3 make a sound.
-        // TODO(alert sounds): give each level its own sound on the phone (owner request,
-        // 2026-11-29: "crucial to come back and do later"). It needs sound files added to the
-        // app bundle and `UNNotificationSound(named:)` here, per level. Until then all levels
-        // sound the same on the phone and differ only in the text and on the watch app.
-        if decision.level >= 2 {
-            content.sound = .default
+        // Level 1 is a quiet heads-up; levels 2 and 3 each have their own sound
+        // (AlertSounds, generated at first launch; falls back to the default sound).
+        if decision.level >= 3 {
+            content.sound = AlertSounds.sound(named: AlertSounds.low3)
+        } else if decision.level == 2 {
+            content.sound = AlertSounds.sound(named: AlertSounds.low2)
         }
         content.userInfo[NotificationAction.key] = NotificationAction.snooze.rawValue
         content.userInfo[HighAlertPolicy.kindKey] = LowAlertPolicy.kindLow
@@ -1739,5 +1778,179 @@ extension NotificationCategoryFactory {
             intentIdentifiers: [],
             options: []
         )
+    }
+}
+
+// MARK: - Pod change before bed
+
+/// The pod expires at 72 hours and then runs for an 8-hour grace period; at the end of that
+/// it stops for good. If that hard stop falls inside the night hours, the watch shows "POD"
+/// and the phone reminds, starting at noon before that night.
+enum PodChangePolicy {
+    static let remindersEnabledKey = "PodChange.remindersEnabled"
+    static let lastReminderKey = "PodChange.lastReminder"
+    static let grace: TimeInterval = 8 * 3600
+
+    static var remindersEnabled: Bool {
+        (UserDefaults.standard.object(forKey: remindersEnabledKey) as? Bool) ?? true
+    }
+
+    struct Plan {
+        /// When the pod stops delivering.
+        let hardStop: Date
+        /// Noon before the night in which it stops: "POD" shows from here.
+        let showFrom: Date
+        /// Start of that night.
+        let nightStart: Date
+
+        /// 0 before noon; 1 from noon; 2 from 6 pm; 3 from an hour before night starts.
+        func stage(at now: Date) -> Int {
+            if now < showFrom { return 0 }
+            if now >= nightStart.addingTimeInterval(-3600) { return 3 }
+            if now >= showFrom.addingTimeInterval(6 * 3600) { return 2 }
+            return 1
+        }
+
+        func isDue(at now: Date) -> Bool {
+            now >= showFrom
+        }
+    }
+
+    /// Nil when there is no pod expiry, or the hard stop is not in the night hours.
+    /// The night hours are used even when night alerts are switched off.
+    static func plan(expiresAt: Date?, night: NightConfig, calendar: Calendar = .current) -> Plan? {
+        guard let expiresAt, night.startHour != night.endHour else { return nil }
+        let hardStop = expiresAt.addingTimeInterval(grace)
+        let hour = calendar.component(.hour, from: hardStop)
+        let inNight = night.startHour < night.endHour
+            ? (hour >= night.startHour && hour < night.endHour)
+            : (hour >= night.startHour || hour < night.endHour)
+        guard inNight else { return nil }
+
+        // The start of the night that contains the hard stop: the latest startHour:00 at or before it.
+        let dayStart = calendar.startOfDay(for: hardStop)
+        guard var nightStart = calendar.date(byAdding: .hour, value: night.startHour, to: dayStart) else { return nil }
+        if nightStart > hardStop {
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: nightStart) else { return nil }
+            nightStart = previous
+        }
+        // Noon before that night begins: the latest 12:00 at or before the night's start.
+        guard var noon = calendar.date(byAdding: .hour, value: 12, to: calendar.startOfDay(for: nightStart)) else { return nil }
+        if noon > nightStart {
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: noon) else { return nil }
+            noon = previous
+        }
+        return Plan(hardStop: hardStop, showFrom: noon, nightStart: nightStart)
+    }
+}
+
+// MARK: - Alert sounds
+
+/// A distinct phone sound per alert level. The sounds are short tone patterns written as
+/// WAV files into the app's Library/Sounds folder the first time the app runs, which is one
+/// of the two places iOS looks for notification sounds; nothing is added to the app bundle.
+/// To change a pattern, change its file name too (existing files are not rewritten).
+enum AlertSounds {
+    static let enabledKey = "AlertSounds.enabled"
+    static let low2 = "TrioLow2v1.wav"
+    static let low3 = "TrioLow3v1.wav"
+    static let high = "TrioHighv1.wav"
+
+    static var enabled: Bool {
+        (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
+    }
+
+    private struct Tone {
+        /// 0 = silence
+        let hz: Double
+        let ms: Double
+    }
+
+    private static let sampleRate = 22050.0
+
+    private static let patterns: [String: [Tone]] = [
+        // Level 2: two even beeps.
+        low2: [Tone(hz: 880, ms: 220), Tone(hz: 0, ms: 130), Tone(hz: 880, ms: 220)],
+        // Level 3: three quick high beeps and a longer, higher one.
+        low3: [
+            Tone(hz: 1175, ms: 170), Tone(hz: 0, ms: 80),
+            Tone(hz: 1175, ms: 170), Tone(hz: 0, ms: 80),
+            Tone(hz: 1175, ms: 170), Tone(hz: 0, ms: 80),
+            Tone(hz: 1568, ms: 380)
+        ],
+        // High: two notes stepping down.
+        high: [Tone(hz: 784, ms: 260), Tone(hz: 0, ms: 60), Tone(hz: 587, ms: 320)]
+    ]
+
+    private static var soundsFolder: URL? {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Sounds", isDirectory: true)
+    }
+
+    static func install() {
+        guard let folder = soundsFolder else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, tones) in patterns {
+            let url = folder.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { continue }
+            try? wav(tones).write(to: url, options: .atomic)
+        }
+    }
+
+    static func sound(named name: String) -> UNNotificationSound {
+        guard enabled, let folder = soundsFolder,
+              FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
+        else { return .default }
+        return UNNotificationSound(named: UNNotificationSoundName(rawValue: name))
+    }
+
+    /// 16-bit mono PCM in a WAV container.
+    private static func wav(_ tones: [Tone]) -> Data {
+        var samples: [Int16] = []
+        for tone in tones {
+            let count = Int(sampleRate * tone.ms / 1000)
+            let fade = min(count / 2, Int(sampleRate * 0.008))
+            for index in 0 ..< count {
+                if tone.hz <= 0 {
+                    samples.append(0)
+                    continue
+                }
+                var gain = 0.6
+                if fade > 0, index < fade { gain *= Double(index) / Double(fade) }
+                if fade > 0, index >= count - fade { gain *= Double(count - 1 - index) / Double(fade) }
+                let value = sin(2 * Double.pi * tone.hz * Double(index) / sampleRate) * gain
+                samples.append(Int16(value * Double(Int16.max)))
+            }
+        }
+
+        var data = Data()
+        func append32(_ value: UInt32) {
+            data.append(UInt8(value & 0xFF))
+            data.append(UInt8((value >> 8) & 0xFF))
+            data.append(UInt8((value >> 16) & 0xFF))
+            data.append(UInt8((value >> 24) & 0xFF))
+        }
+        func append16(_ value: UInt16) {
+            data.append(UInt8(value & 0xFF))
+            data.append(UInt8((value >> 8) & 0xFF))
+        }
+        let dataBytes = UInt32(samples.count * 2)
+        let rate = UInt32(sampleRate)
+        data.append(contentsOf: Array("RIFF".utf8))
+        append32(36 + dataBytes)
+        data.append(contentsOf: Array("WAVEfmt ".utf8))
+        append32(16) // fmt chunk size
+        append16(1) // PCM
+        append16(1) // mono
+        append32(rate)
+        append32(rate * 2) // bytes per second
+        append16(2) // bytes per sample frame
+        append16(16) // bits per sample
+        data.append(contentsOf: Array("data".utf8))
+        append32(dataBytes)
+        for sample in samples {
+            append16(UInt16(bitPattern: sample))
+        }
+        return data
     }
 }
