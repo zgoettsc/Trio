@@ -9,16 +9,41 @@ evidence of real-world performance.
 Status key: **idea**, **measured** (tested on the record), **agreed**
 (direction settled with the owner), **built**.
 
+## Status (2026-11-29)
+
+Built and running:
+
+- **Watch face** fed directly from Trio over the Garmin link, with
+  Nightscout as the fallback.
+- **Trio Log watch app** (repository Garmin-Watch-Trio, folder `TrioLog`):
+  button-only logging of rescue carbs (never counted or dosed for), "Ate"
+  by size and speed and "Didn't eat" (labels only); a main screen with a
+  large clock and a glucose line; a status ring whose colour shows the
+  alert state; an alert screen with a vibration per level; an alerts page
+  for status, snooze and settings.
+- **Trio:** accepts the watch entries and marks them on the main chart;
+  alerts rework (entry 19).
+
+Finding worth keeping: a closed Connect IQ app could not get the wearer's
+attention on the test watch (neither the wake prompt nor a watch
+notification from the background service showed anything). Alerts are
+therefore offered to the open app first, with the phone notification as
+the backup.
+
 ## Build order
 
-1. Watch face and watch app running reliably (see `WATCH_PLAN.md`).
-2. One-tap rescue logging (2).
-3. Leveled low alert (1).
-4. Hold-off countdown after a rescue (3).
-5. Check-in prompt (9, 13) with meal entry by size and speed as labels (10).
-6. Reason-aware overrides, starting with "cautious overnight" (12).
-7. Personal insights, starting with a fixed report (6).
-8. Dosing-side changes (4, 11, the dosing parts of 12 and 13): only after
+Done: watch face and app (see `WATCH_PLAN.md`), rescue logging (2),
+leveled low alert (1), night mode as alerts (15), meal entry by size and
+speed as labels (10).
+
+1. Tune the alerts from the alert log after some days of use.
+2. Hold-off countdown after a rescue (3).
+3. Long-term storage and the telemetry upload fix (17).
+4. Personal insights, starting with a fixed report (6).
+5. Distinct phone sound per alert level; a graph page on the watch; pod
+   change before bed (16); max-IOB warning (18); reason-aware overrides,
+   starting with "cautious overnight" (12).
+6. Dosing-side changes (4, 11, the dosing parts of 12 and 13): only after
    the research algorithm's clean test, each with the owner's go-ahead.
 
 ---
@@ -401,3 +426,38 @@ the amount about to be delivered would put insulin on board over the cap:
 He can continue; it is a heads-up, not a block. Applies wherever a bolus
 is confirmed (phone, and the watch if bolusing from it is ever added).
 A warning only: no change to what may be delivered.
+
+## 19. Alerts rework — built
+
+**Highs.** One alert per high (it ends after 15 minutes back under the
+limit). Two optional repeats: a further rise of a chosen step above the
+last alerted value, which breaks through a snooze, and a time repeat if
+still high and not coming down. A high snooze quiets highs only and never
+silences lows.
+
+**Lows, three levels.** These replace the alert-on-every-reading low alarm
+and the carbs-required notification. Level 1: heads up, once, no sound.
+Level 2: low likely, or actually below the low limit, so no reading under
+the limit goes unalerted. Level 3: dropping fast at a low level. Levels 2
+and 3 repeat on every reading until acknowledged (a button on the
+notification or the watch, a logged rescue, or opening the app). After
+that: quiet, except for a further fall of a chosen step, and a check at
+the end of a hold-off for "still low and not rising". A low can never be
+quieted for more than 30 minutes.
+
+**Night hours.** Only critical alerts: a low below a lower line that is
+still falling or not recovering; a high only after hours above a higher
+line.
+
+**Delivery.** Offered to the watch app first; the phone notification is
+scheduled a few seconds out and cancelled if the watch shows the alert, so
+a failure gives a duplicate rather than a missed alert.
+
+**Switches and log.** Every piece can be turned off in settings without a
+rebuild, and every alert, acknowledgement and snooze is written to
+telemetry.
+
+**Still to do.** A distinct phone sound per level; night by the phone's
+Focus in addition to set hours.
+
+Display and alerts only: nothing here changes dosing.
