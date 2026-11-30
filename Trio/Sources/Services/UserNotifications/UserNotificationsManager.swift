@@ -921,11 +921,15 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 "status": highStatus,
                 "until": Int(high.quietUntil > now ? high.quietUntil.timeIntervalSince1970 : 0),
                 "last": high.lastAlertValue,
+                // Above the high limit right now (the watch closes its high alert when false).
+                "now": high.active && high.belowSince == nil,
                 "snoozed": high.snoozeUntil > now
             ] as [String: Any],
             "low": [
                 "status": lowStatus,
                 "level": low.level,
+                // The level the latest reading calls for (0 = none: recovered).
+                "now": low.currentLevel ?? (low.active ? low.level : 0),
                 "until": Int(low.acknowledged && low.quietUntil > now ? low.quietUntil.timeIntervalSince1970 : 0),
                 "bg": low.lastValue
             ] as [String: Any],
@@ -934,6 +938,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 "highStep": highConfig.step,
                 "highTimeOn": highConfig.timeEnabled,
                 "highHours": highConfig.repeatHours,
+                "lowLine": NSDecimalNumber(decimal: settingsManager.settings.lowGlucose).intValue,
+                "highLine": NSDecimalNumber(decimal: settingsManager.settings.highGlucose).intValue,
                 "lowLevels": lowConfig.levelsEnabled,
                 "lowStep": lowConfig.step,
                 "lowHold": lowConfig.holdMinutes,
@@ -1638,6 +1644,9 @@ struct LowAlertState: Codable, Equatable {
     var nightLowSince: Date?
     /// Reading the last alert was sent for, so one reading alerts once.
     var lastAlertToken = ""
+    /// The level the latest reading calls for by itself (0 = none). The watch closes its
+    /// low alert screen when this returns to 0.
+    var currentLevel: Int?
 }
 
 enum LowAlertReason: String {
@@ -1780,6 +1789,7 @@ enum LowAlertPolicy {
         }
 
         guard let current = currentLevel(r, lowLine: lowLine) else {
+            state.currentLevel = 0
             if state.active {
                 if let clearSince = state.clearSince {
                     if now.timeIntervalSince(clearSince) >= endAfter {
@@ -1795,6 +1805,7 @@ enum LowAlertPolicy {
             return nil
         }
         state.clearSince = nil
+        state.currentLevel = current.level
 
         // Night gate.
         var allowed = true
