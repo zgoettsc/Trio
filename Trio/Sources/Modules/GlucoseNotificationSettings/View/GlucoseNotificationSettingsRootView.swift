@@ -244,6 +244,17 @@ extension GlucoseNotificationSettings {
                 }.listRowBackground(Color.chart)
 
                 if state.glucoseNotificationsOption != GlucoseNotificationsOption.disabled {
+                    Section {
+                        NavigationLink(destination: AlertHistoryView()) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Alert History")
+                                Text("What alerted, why, and how it was answered")
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }.listRowBackground(Color.chart)
+
                     self.lowAndHighGlucoseAlertSection
                     self.highAlertRepeatSection
                     self.lowAlertLevelsSection
@@ -580,3 +591,41 @@ extension GlucoseNotificationSettings {
         }
     }
 }
+
+/// The last alerts and how they were answered, newest first.
+struct AlertHistoryView: View {
+    @ObservedObject private var store = AlertHistoryStore.shared
+
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE d MMM, h:mm a"
+        return formatter
+    }()
+
+    var body: some View {
+        List {
+            if store.entries.isEmpty {
+                Text("No alerts yet.")
+                    .foregroundColor(.secondary)
+            }
+            ForEach(store.entries) { entry in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.title)
+                        .font(.subheadline.weight(.semibold))
+                    HStack {
+                        Text(Self.formatter.string(from: entry.date))
+                        if !entry.detail.isEmpty {
+                            Text(entry.detail)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .navigationTitle("Alert History")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
