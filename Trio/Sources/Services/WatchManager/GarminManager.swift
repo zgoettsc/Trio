@@ -39,6 +39,9 @@ protocol GarminManager {
     /// are entered and nothing is dosed. Returns the text shown as confirmation.
     @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String
 
+    /// The same label at an explicit time (the treatment screen's entry time).
+    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String
+
     /// Records a "didn't eat" label.
     func logDidNotEat(source: String, id: String)
 }
@@ -1238,6 +1241,12 @@ extension BaseGarminManager {
             return
         }
 
+        // "Did you eat?" was skipped on the watch: no label, but worth counting.
+        if type == "riseSkip" {
+            logWatchTelemetry(kind: .glucoseAlertSnoozed, payload: ["type": .string("riseSkipped")], at: Date())
+            return
+        }
+
         // Graph page on the watch: the last 3 hours of glucose, oldest first, 0 where missing.
         if type == "history" {
             Task { [weak self] in
@@ -1500,7 +1509,17 @@ extension BaseGarminManager {
     static let allowedMinutesAgo: Set<Int> = [0, 15, 30, 45, 60]
 
     @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String {
-        let eventDate = Date().addingTimeInterval(TimeInterval(-minutesAgo * 60))
+        logMealLabel(
+            size: size,
+            speed: speed,
+            date: Date().addingTimeInterval(TimeInterval(-minutesAgo * 60)),
+            source: source,
+            id: id
+        )
+    }
+
+    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String {
+        let minutesAgo = max(0, Int((Date().timeIntervalSince(date) / 60).rounded()))
         debug(.watchManager, "Garmin: label ate \(size) \(speed), \(minutesAgo) min ago (\(source))")
         logWatchTelemetry(
             kind: .watchAteLabel,
@@ -1510,9 +1529,9 @@ extension BaseGarminManager {
                 "minutesAgo": .double(Double(minutesAgo)),
                 "source": .string(source)
             ],
-            at: eventDate
+            at: date
         )
-        WatchLabelStore.shared.add(id: id, date: eventDate, text: "\(size.prefix(1).uppercased()) \(speed)")
+        WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)")
         return minutesAgo > 0
             ? "Logged: ate \(size), \(speed), \(minutesAgo) min ago"
             : "Logged: ate \(size), \(speed)"

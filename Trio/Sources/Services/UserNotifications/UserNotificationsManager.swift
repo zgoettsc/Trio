@@ -42,6 +42,8 @@ enum NotificationAction: String {
 
     case snooze
     case pumpConfig
+    /// Opens the treatment screen, where a meal can be labelled by size and speed.
+    case ate
     case none
 }
 
@@ -827,7 +829,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         let content = UNMutableNotificationContent()
         content.title = "Rising fast: did you eat?"
         content.body = glucoseLine + "\n" + prompt.detail
-        // No sound: this is a question, not an alarm.
+        // A soft tone of its own, once: it has to be noticed to be answered, but it is a
+        // question, not an alarm, and it never repeats.
+        content.sound = AlertSounds.sound(named: AlertSounds.rise)
         content.userInfo[HighAlertPolicy.kindKey] = RiseCheckPolicy.kindRise
         content.categoryIdentifier = NotificationCategoryIdentifier.trioRiseCheck.rawValue
         deliverGlucoseAlert(
@@ -835,7 +839,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             kind: RiseCheckPolicy.kindRise,
             level: 1,
             watchText: prompt.watchText,
-            tapAction: NotificationAction.none
+            tapAction: NotificationAction.ate
         )
         logAlertTelemetry(kind: .glucoseAlertSent, payload: [
             "type": .string("rise"),
@@ -845,13 +849,14 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         ])
     }
 
-    /// Buttons on a "did you eat?" notification. Labels only.
+    /// Buttons on a "did you eat?" notification. "Ate..." opens the treatment screen, where
+    /// size and speed are chosen; "Didn't eat" records that label. Neither doses.
     @MainActor private func handleRiseAction(_ action: RiseCheckAction) async {
-        guard let garmin = serviceResolver?.resolve(GarminManager.self) else { return }
-        if let size = action.size {
-            garmin.logMealLabel(size: size, speed: "normal", minutesAgo: 0, source: "notification", id: "")
-        } else {
-            garmin.logDidNotEat(source: "notification", id: "")
+        switch action {
+        case .ate:
+            router.mainModalScreen.send(.treatmentView)
+        case .didNotEat:
+            serviceResolver?.resolve(GarminManager.self)?.logDidNotEat(source: "notification", id: "")
         }
         removeGlucoseNotifications()
     }
@@ -1230,6 +1235,8 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             switch action {
             case .snooze:
                 self.router.mainModalScreen.send(.snooze)
+            case .ate:
+                self.router.mainModalScreen.send(.treatmentView)
             case .pumpConfig:
                 let messageCont = MessageContent(
                     content: response.notification.request.content.body,
@@ -1953,34 +1960,26 @@ enum RiseCheckPolicy {
 
 /// Buttons on a "did you eat?" notification.
 enum RiseCheckAction: String, CaseIterable {
-    case ateSmall = "Trio.rise.ateSmall"
-    case ateMedium = "Trio.rise.ateMedium"
-    case ateLarge = "Trio.rise.ateLarge"
+    case ate = "Trio.rise.ate"
     case didNotEat = "Trio.rise.didNotEat"
-
-    var size: String? {
-        switch self {
-        case .ateSmall: return "small"
-        case .ateMedium: return "medium"
-        case .ateLarge: return "large"
-        case .didNotEat: return nil
-        }
-    }
 
     var title: String {
         switch self {
-        case .ateSmall: return "Ate: small"
-        case .ateMedium: return "Ate: medium"
-        case .ateLarge: return "Ate: large"
+        case .ate: return "Ate..."
         case .didNotEat: return "Didn't eat"
         }
+    }
+
+    /// "Ate..." has to bring Trio to the front so the size and speed can be chosen.
+    var options: UNNotificationActionOptions {
+        self == .ate ? [.foreground] : []
     }
 }
 
 extension NotificationCategoryFactory {
     static func createRiseCheckCategory() -> UNNotificationCategory {
         let actions = RiseCheckAction.allCases.map { action in
-            UNNotificationAction(identifier: action.rawValue, title: action.title, options: [])
+            UNNotificationAction(identifier: action.rawValue, title: action.title, options: action.options)
         }
         return UNNotificationCategory(
             identifier: NotificationCategoryIdentifier.trioRiseCheck.rawValue,
@@ -2065,6 +2064,7 @@ enum AlertSounds {
     static let low2 = "TrioLow2v1.wav"
     static let low3 = "TrioLow3v1.wav"
     static let high = "TrioHighv1.wav"
+    static let rise = "TrioRisev1.wav"
 
     static var enabled: Bool {
         (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true
@@ -2089,7 +2089,9 @@ enum AlertSounds {
             Tone(hz: 1568, ms: 380)
         ],
         // High: two notes stepping down.
-        high: [Tone(hz: 784, ms: 260), Tone(hz: 0, ms: 60), Tone(hz: 587, ms: 320)]
+        high: [Tone(hz: 784, ms: 260), Tone(hz: 0, ms: 60), Tone(hz: 587, ms: 320)],
+        // "Did you eat?": two short soft notes stepping up, like a question.
+        rise: [Tone(hz: 587, ms: 160), Tone(hz: 0, ms: 50), Tone(hz: 784, ms: 200)]
     ]
 
     private static var soundsFolder: URL? {

@@ -8,6 +8,8 @@ struct SmartSenseSummaryView: View {
     let maxAdjustment: Double
 
     @State private var showBreakdown = false
+    /// Collapsed to one line by default; tap the header to show the slider and sources.
+    @State private var expanded = false
 
     private var displayPercent: Int {
         Int((userOverride * 100).rounded())
@@ -18,8 +20,8 @@ struct SmartSenseSummaryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header
+        VStack(alignment: .leading, spacing: 10) {
+            // Header (always shown; tap to expand or collapse)
             HStack {
                 Image(systemName: "gauge.with.dots.needle.33percent")
                     .foregroundStyle(.blue)
@@ -27,69 +29,79 @@ struct SmartSenseSummaryView: View {
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text(String(format: "%+d%%", displayPercent))
-                    .font(.title3.weight(.bold).monospacedDigit())
+                    .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(displayPercent > 0 ? .red : displayPercent < 0 ? .green : .primary)
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation { expanded.toggle() }
             }
 
-            // Slider
-            VStack(spacing: 4) {
-                Slider(
-                    value: $userOverride,
-                    in: -maxAdjustment ... maxAdjustment,
-                    step: 0.01
-                )
-                .tint(userOverride > 0 ? .red : userOverride < 0 ? .green : .blue)
+            if expanded {
+                // Slider
+                VStack(spacing: 4) {
+                    Slider(
+                        value: $userOverride,
+                        in: -maxAdjustment ... maxAdjustment,
+                        step: 0.01
+                    )
+                    .tint(userOverride > 0 ? .red : userOverride < 0 ? .green : .blue)
 
-                HStack {
-                    Text("-\(Int(maxAdjustment * 100))%")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("0%")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("+\(Int(maxAdjustment * 100))%")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("-\(Int(maxAdjustment * 100))%")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("0%")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("+\(Int(maxAdjustment * 100))%")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-            }
 
-            // Source summary
-            HStack(spacing: 16) {
-                if result.garminDataAvailable {
+                // Source summary
+                HStack(spacing: 16) {
+                    if result.garminDataAvailable {
+                        sourceTag(
+                            label: "Garmin",
+                            value: String(format: "%+.0f%%", result.garminComposite * 100),
+                            split: Int(result.masterSplit.garmin * 100)
+                        )
+                    }
                     sourceTag(
-                        label: "Garmin",
-                        value: String(format: "%+.0f%%", result.garminComposite * 100),
-                        split: Int(result.masterSplit.garmin * 100)
+                        label: "Autosens",
+                        value: String(format: "%+.0f%%", result.autosensContribution * 100),
+                        split: Int(result.masterSplit.autosens * 100)
                     )
                 }
-                sourceTag(
-                    label: "Autosens",
-                    value: String(format: "%+.0f%%", result.autosensContribution * 100),
-                    split: Int(result.masterSplit.autosens * 100)
-                )
-            }
 
-            // Expand/collapse breakdown
-            Button {
-                withAnimation { showBreakdown.toggle() }
-            } label: {
-                HStack {
-                    Text(showBreakdown ? "Hide Breakdown" : "Show Breakdown")
-                        .font(.caption)
-                    Image(systemName: showBreakdown ? "chevron.up" : "chevron.down")
-                        .font(.caption)
+                // Expand/collapse breakdown
+                Button {
+                    withAnimation { showBreakdown.toggle() }
+                } label: {
+                    HStack {
+                        Text(showBreakdown ? "Hide Breakdown" : "Show Breakdown")
+                            .font(.caption)
+                        Image(systemName: showBreakdown ? "chevron.up" : "chevron.down")
+                            .font(.caption)
+                    }
+                    .foregroundStyle(.blue)
                 }
-                .foregroundStyle(.blue)
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            if showBreakdown {
-                breakdownView
+                if showBreakdown {
+                    breakdownView
+                }
             }
         }
-        .padding()
+        .padding(.horizontal)
+        .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color(.secondarySystemGroupedBackground))
