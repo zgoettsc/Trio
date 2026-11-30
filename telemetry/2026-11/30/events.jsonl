@@ -17,3 +17,5 @@
 {"kind":"smbDelivered","payload":{"bg":111,"floorActivated":false,"insulinReq":0.24,"iob":-0.1,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-11-30T12:32:51.972Z"}
 {"kind":"smbDelivered","payload":{"bg":124,"floorActivated":false,"insulinReq":1.6,"iob":-0.005,"minutesSinceWindowOpen":null,"units":0.8},"timestamp":"2026-11-30T12:37:50.001Z"}
 {"kind":"watchAteLabel","payload":{"bgAtLog":110,"size":"small","source":"watch","speed":"normal"},"timestamp":"2026-11-30T13:02:40.000Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":2},"timestamp":"2026-11-30T13:21:14.822Z"}
+{"kind":"smbDelivered","payload":{"bg":149,"floorActivated":false,"insulinReq":0.24,"iob":1.6940000000000002,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-11-30T13:32:01.751Z"}
