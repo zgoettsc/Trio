@@ -26,6 +26,9 @@ struct MainChartView: View {
 
     @State var mainChartHasInitialized = false
 
+    /// Labels logged from the Trio Log watch app, drawn on the chart.
+    @ObservedObject var watchLabelStore = WatchLabelStore.shared
+
     let now = Date.now
 
     private let context = CoreDataStack.shared.persistentContainer.viewContext
@@ -165,6 +168,12 @@ extension MainChartView {
                     fpuData: state.fpusFromPersistence,
                     minValue: units == .mgdL ? state.minYAxisValue : state.minYAxisValue
                         .asMmolL
+                )
+
+                WatchLabelView(
+                    glucoseData: state.glucoseFromPersistence,
+                    units: state.units,
+                    labels: watchLabelStore.labels
                 )
 
                 ForecastView(

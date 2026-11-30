@@ -24,6 +24,9 @@ protocol GarminManager {
 
     /// The devices currently known to the app. May be loaded from disk or user selection.
     var devices: [IQDevice] { get }
+
+    /// Sends a test alert (level 1-3) to the Trio Log watch app. Display only.
+    func sendTestAlert(level: Int)
 }
 
 // MARK: - BaseGarminManager
@@ -1207,6 +1210,14 @@ extension BaseGarminManager {
             return
         }
 
+        if type == "alertSeen" {
+            let how = (dict["how"] as? String) ?? ""
+            let where_ = how == "open" ? "app was open" : "opened from the watch prompt"
+            WatchAlertTestStatus.shared.set("Seen on the watch (\(where_)) at \(WatchAlertTestStatus.clock())")
+            debug(.watchManager, "Garmin: Trio Log alert seen (\(how))")
+            return
+        }
+
         // The watch resends if it hears nothing back: answer again, log once.
         if !id.isEmpty, handledWatchLogIDs.contains(id) {
             sendMessage(["ack": id, "ok": true, "text": "Already logged"] as [String: Any], to: app, appName: name)
@@ -1255,12 +1266,14 @@ extension BaseGarminManager {
                 payload: ["size": .string(size), "speed": .string(speed), "source": .string("watch")],
                 at: eventDate
             )
+            WatchLabelStore.shared.add(id: id, date: eventDate, text: "\(size.prefix(1).uppercased()) \(speed)")
             sendMessage(["ack": id, "ok": true, "text": "Logged: ate \(size), \(speed)"] as [String: Any], to: app, appName: name)
 
         case "noteat":
             rememberWatchLog(id)
             debug(.watchManager, "Garmin: Trio Log label did not eat")
             logWatchTelemetry(kind: .watchNotEatLabel, payload: ["source": .string("watch")], at: eventDate)
+            WatchLabelStore.shared.add(id: id, date: eventDate, text: "no food")
             sendMessage(["ack": id, "ok": true, "text": "Logged: didn't eat"] as [String: Any], to: app, appName: name)
 
         default:
@@ -1352,6 +1365,107 @@ extension BaseGarminManager {
             else { return }
             DispatchQueue.main.async {
                 self.sendMessage(json, to: app, appName: BaseGarminManager.companionName)
+            }
+        }
+    }
+}
+
+
+// MARK: - Alert test for the Trio Log watch app
+
+/// Last result of an alert test, shown on the Garmin settings screen.
+final class WatchAlertTestStatus: ObservableObject {
+    static let shared = WatchAlertTestStatus()
+    @Published private(set) var text: String = "No test sent yet"
+
+    func set(_ newText: String) {
+        DispatchQueue.main.async { self.text = newText }
+    }
+
+    static func clock() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
+    }
+}
+
+extension BaseGarminManager {
+    /// Sends a test alert to the Trio Log watch app. Display only: used to find out
+    /// how alerts behave on the watch with the app open and closed.
+    func sendTestAlert(level: Int) {
+        let lvl = min(max(level, 1), 3)
+        let texts = [1: "Test: heads up", 2: "Test: recommend eating", 3: "Test: eat now"]
+        let apps = companionApps
+        guard !apps.isEmpty else {
+            WatchAlertTestStatus.shared.set("No Garmin device registered")
+            return
+        }
+        let msg: [String: Any] = [
+            "type": "alert",
+            "level": lvl,
+            "text": texts[lvl] ?? "Test",
+            "id": UUID().uuidString
+        ]
+        WatchAlertTestStatus.shared.set("Level \(lvl): sending at \(WatchAlertTestStatus.clock())")
+        for app in apps {
+            connectIQ?.sendMessage(
+                msg,
+                to: app,
+                progress: { _, _ in },
+                completion: { result in
+                    switch result {
+                    case .success:
+                        WatchAlertTestStatus.shared
+                            .set("Level \(lvl): delivered to the watch at \(WatchAlertTestStatus.clock())")
+                    default:
+                        WatchAlertTestStatus.shared
+                            .set("Level \(lvl): NOT delivered (code \(result.rawValue)) at \(WatchAlertTestStatus.clock())")
+                    }
+                }
+            )
+        }
+    }
+}
+
+// MARK: - Watch labels shown on the main chart
+
+/// One label logged from the Trio Log watch app.
+struct WatchLabel: Codable, Identifiable, Equatable {
+    let id: String
+    let date: Date
+    /// Short text for the chart, e.g. "S fast", "L slow", "no food".
+    let text: String
+}
+
+/// Keeps the last 48 hours of watch labels for the main chart, saved in
+/// UserDefaults so they survive an app restart. Display only: telemetry
+/// remains the long-term record.
+final class WatchLabelStore: ObservableObject {
+    static let shared = WatchLabelStore()
+
+    @Published private(set) var labels: [WatchLabel] = []
+
+    private let defaultsKey = "WatchLabelStore.labels"
+    private let keepSeconds: TimeInterval = 48 * 3600
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let saved = try? JSONDecoder().decode([WatchLabel].self, from: data)
+        {
+            let cutoff = Date().addingTimeInterval(-keepSeconds)
+            labels = saved.filter { $0.date >= cutoff }
+        }
+    }
+
+    func add(id: String, date: Date, text: String) {
+        let label = WatchLabel(id: id.isEmpty ? UUID().uuidString : id, date: date, text: text)
+        DispatchQueue.main.async {
+            let cutoff = Date().addingTimeInterval(-self.keepSeconds)
+            var updated = self.labels.filter { $0.date >= cutoff && $0.id != label.id }
+            updated.append(label)
+            self.labels = updated
+            if let data = try? JSONEncoder().encode(updated) {
+                UserDefaults.standard.set(data, forKey: self.defaultsKey)
             }
         }
     }

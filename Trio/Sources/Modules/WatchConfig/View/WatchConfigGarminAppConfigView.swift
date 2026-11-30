@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WatchConfigGarminAppConfigView: View {
     @ObservedObject var state: WatchConfig.StateModel
+    @ObservedObject var alertTestStatus = WatchAlertTestStatus.shared
 
     @State private var shouldDisplayHint1: Bool = false
     @State private var shouldDisplayHint2: Bool = false
@@ -193,6 +194,27 @@ struct WatchConfigGarminAppConfigView: View {
                             ).buttonStyle(BorderlessButtonStyle())
                         }.padding(.top)
                     }.padding(.bottom)
+                }
+            ).listRowBackground(Color.chart)
+
+            // MARK: - Trio Log Alert Test Section
+
+            Section(
+                header: Text("Trio Log Watch App: Alert Test"),
+                content: {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(
+                            "Sends a test alert to the Trio Log app on the watch. Try each level with the app open, and again with the app closed."
+                        )
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        HStack {
+                            Button("Level 1") { state.sendTestAlert(level: 1) }.buttonStyle(.bordered)
+                            Button("Level 2") { state.sendTestAlert(level: 2) }.buttonStyle(.bordered)
+                            Button("Level 3") { state.sendTestAlert(level: 3) }.buttonStyle(.bordered)
+                        }
+                        Text(alertTestStatus.text).font(.footnote)
+                    }.padding(.vertical)
                 }
             ).listRowBackground(Color.chart)
         }
