@@ -769,7 +769,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             "high": [
                 "status": highStatus,
                 "until": Int(high.quietUntil > now ? high.quietUntil.timeIntervalSince1970 : 0),
-                "last": high.lastAlertValue
+                "last": high.lastAlertValue,
+                "snoozed": high.snoozeUntil > now
             ] as [String: Any],
             "low": [
                 "status": lowStatus,
