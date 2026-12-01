@@ -7,6 +7,7 @@ enum NotificationCategoryIdentifier: String {
     case trioLowAlert = "Trio.alert.low"
     case trioRiseCheck = "Trio.alert.rise"
     case trioMedReminder = "Trio.reminder.med"
+    case trioOverrideReminder = "Trio.reminder.override"
 }
 
 enum NotificationResponseAction: String, CaseIterable {

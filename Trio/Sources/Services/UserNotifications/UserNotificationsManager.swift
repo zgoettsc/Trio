@@ -161,6 +161,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             categories.update(with: NotificationCategoryFactory.createLowAlertCategory())
             categories.update(with: NotificationCategoryFactory.createRiseCheckCategory())
             categories.update(with: NotificationCategoryFactory.createMedReminderCategory())
+            categories.update(with: NotificationCategoryFactory.createOverrideReminderCategory())
             // UNUserNotificationCenter methods should be called on main thread
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -363,6 +364,8 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 
             remindPodChangeIfNeeded(now: now)
             remindMedicationIfNeeded(now: now)
+            await remindOverrideStillOnIfNeeded(now: now)
+            await checkUnexplainedHigh(now: now, glucose: Int(lastReading))
 
             // High alerts: one alert when a high starts, then again only on a
             // further step up or after the repeat time (each can be switched
@@ -740,6 +743,109 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             "type": .string("podChange"),
             "stage": .double(Double(stage)),
             "hardStop": .double(plan.hardStop.timeIntervalSince1970)
+        ])
+    }
+
+    /// "Still on?": when an override with no end time has run for the hours set, one prompt per
+    /// override, on the watch first and then the phone. The phone notification has a "Turn it off"
+    /// button and the watch asks for its usual 3-second hold; nothing is cancelled unless he does it.
+    private func remindOverrideStillOnIfNeeded(now: Date) async {
+        guard OverrideReminderConfig.enabled, let garmin = serviceResolver?.resolve(GarminManager.self),
+              let running = await garmin.openEndedOverride()
+        else { return }
+        let hours = OverrideReminderConfig.hours
+        guard now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
+        let stamp = running.started.timeIntervalSince1970
+        guard abs(UserDefaults.standard.double(forKey: OverrideReminderConfig.lastStartKey) - stamp) > 1 else { return }
+        UserDefaults.standard.set(stamp, forKey: OverrideReminderConfig.lastStartKey)
+
+        let content = UNMutableNotificationContent()
+        content.title = "\(running.name) still on?"
+        content.body = "This override has run for \(hours) hours and has no end time. Turn it off if you no longer need it."
+        content.sound = .default
+        content.categoryIdentifier = NotificationCategoryIdentifier.trioOverrideReminder.rawValue
+        var trigger: UNNotificationTrigger?
+        if AlertDeliveryConfig.watchFirst {
+            let alertID = UUID().uuidString
+            if garmin.sendAlert(kind: "override", level: 1, text: content.title, id: alertID) {
+                pendingWatchAlertID = alertID
+                pendingWatchAlertIdentifier = Identifier.alertMessageNotification.rawValue + content.body
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
+            }
+        }
+        addRequest(
+            identifier: .alertMessageNotification,
+            content: content,
+            deleteOld: true,
+            trigger: trigger,
+            messageType: .info,
+            messageSubtype: .misc
+        )
+        logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+            "type": .string("overrideStillOn"),
+            "name": .string(running.name),
+            "hours": .double(Double(hours))
+        ])
+    }
+
+    /// Off unless switched on. When glucose has stayed above the line for the minutes set and no
+    /// carbs, "ate" label or rescue were logged in the three hours before now: one question per
+    /// high, asking whether he ate or the pod might be failing. Information only.
+    private func checkUnexplainedHigh(now: Date, glucose: Int) async {
+        let defaults = UserDefaults.standard
+        let stamp = now.timeIntervalSince1970
+        let lastSeen = defaults.double(forKey: UnexplainedHighConfig.lastSeenKey)
+        defaults.set(stamp, forKey: UnexplainedHighConfig.lastSeenKey)
+        // Back in range, switched off, or a gap in readings: the count starts again.
+        guard UnexplainedHighConfig.enabled, glucose > UnexplainedHighConfig.line, stamp - lastSeen < 20 * 60 else {
+            defaults.removeObject(forKey: UnexplainedHighConfig.aboveSinceKey)
+            return
+        }
+        var since = defaults.double(forKey: UnexplainedHighConfig.aboveSinceKey)
+        if since <= 0 {
+            since = stamp
+            defaults.set(since, forKey: UnexplainedHighConfig.aboveSinceKey)
+        }
+        guard stamp - since >= Double(UnexplainedHighConfig.minutes * 60),
+              abs(defaults.double(forKey: UnexplainedHighConfig.askedForKey) - since) > 1
+        else { return }
+
+        let cutoff = now.addingTimeInterval(-UnexplainedHighConfig.carbWindow)
+        if WatchLabelStore.shared.labels.contains(where: { $0.date >= cutoff && $0.text != "no food" }) { return }
+        let context = backgroundContext
+        let carbsLogged: Bool = await context.perform {
+            let request = CarbEntryStored.fetchRequest()
+            request.predicate = NSPredicate(format: "date >= %@ AND isFPU == NO", cutoff as NSDate)
+            return ((try? context.fetch(request)) ?? []).contains { $0.carbs > 0 }
+        }
+        if carbsLogged { return }
+        defaults.set(since, forKey: UnexplainedHighConfig.askedForKey)
+
+        let content = UNMutableNotificationContent()
+        content.title = "High with no carbs logged"
+        content.body = "Above \(UnexplainedHighConfig.line) for \(UnexplainedHighConfig.minutes) minutes and nothing logged in the last 3 hours. Did you eat, or could the pod or site be failing?"
+        content.sound = .default
+        var trigger: UNNotificationTrigger?
+        if AlertDeliveryConfig.watchFirst, let garmin = serviceResolver?.resolve(GarminManager.self) {
+            let alertID = UUID().uuidString
+            if garmin.sendAlert(kind: "check", level: 1, text: "High, no carbs logged. Ate? Pod OK?", id: alertID) {
+                pendingWatchAlertID = alertID
+                pendingWatchAlertIdentifier = Identifier.alertMessageNotification.rawValue + content.body
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
+            }
+        }
+        addRequest(
+            identifier: .alertMessageNotification,
+            content: content,
+            deleteOld: true,
+            trigger: trigger,
+            messageType: .info,
+            messageSubtype: .misc
+        )
+        logAlertTelemetry(kind: .glucoseAlertSent, payload: [
+            "type": .string("unexplainedHigh"),
+            "bg": .double(Double(glucose)),
+            "minutes": .double((stamp - since) / 60)
         ])
     }
 
@@ -1307,6 +1413,16 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
         let actionID = response.actionIdentifier
         let userInfo = response.notification.request.content.userInfo
         let alertKind = userInfo[HighAlertPolicy.kindKey] as? String
+
+        // "Still on?": turn the running override off, at his press. This ends the override,
+        // exactly as cancelling it in the app or on the watch does.
+        if actionID == OverrideReminderConfig.offAction {
+            Task { @MainActor [weak self] in
+                _ = await self?.serviceResolver?.resolve(GarminManager.self)?.cancelActiveOverride()
+                completionHandler()
+            }
+            return
+        }
 
         // Medication reminder: "Took it" logs today's dose. A record only.
         if actionID == HealthLogConfig.tookAction {
@@ -2494,7 +2610,40 @@ enum HealthLogConfig {
     }
 }
 
+/// "Still on?" for an override that has no end time.
+enum OverrideReminderConfig {
+    static let enabledKey = "OverrideReminder.enabled"
+    static let hoursKey = "OverrideReminder.hours"
+    static let lastStartKey = "OverrideReminder.lastStart"
+    static let offAction = "Trio.override.off"
+
+    static var enabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
+    static var hours: Int { min(max((UserDefaults.standard.object(forKey: hoursKey) as? Int) ?? 4, 1), 24) }
+}
+
+/// A question, not an alarm, when a long high has nothing logged that would explain it. Off by default.
+enum UnexplainedHighConfig {
+    static let enabledKey = "UnexplainedHigh.enabled"
+    static let aboveSinceKey = "UnexplainedHigh.aboveSince"
+    static let askedForKey = "UnexplainedHigh.askedFor"
+    static let lastSeenKey = "UnexplainedHigh.lastSeen"
+    static let line = 200
+    static let minutes = 90
+    static let carbWindow: TimeInterval = 3 * 3600
+
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+}
+
 extension NotificationCategoryFactory {
+    static func createOverrideReminderCategory() -> UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: NotificationCategoryIdentifier.trioOverrideReminder.rawValue,
+            actions: [UNNotificationAction(identifier: OverrideReminderConfig.offAction, title: "Turn it off", options: [])],
+            intentIdentifiers: [],
+            options: []
+        )
+    }
+
     static func createMedReminderCategory() -> UNNotificationCategory {
         UNNotificationCategory(
             identifier: NotificationCategoryIdentifier.trioMedReminder.rawValue,

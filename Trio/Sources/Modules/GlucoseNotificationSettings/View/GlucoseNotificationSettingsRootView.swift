@@ -33,6 +33,9 @@ extension GlucoseNotificationSettings {
         @AppStorage(RiseCheckConfig.enabledKey) private var riseCheckEnabled: Bool = true
         @AppStorage(RiseCheckConfig.sensitivityKey) private var riseCheckSensitivity: Int = 0
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
+        @AppStorage(OverrideReminderConfig.enabledKey) private var overrideReminderEnabled: Bool = true
+        @AppStorage(OverrideReminderConfig.hoursKey) private var overrideReminderHours: Int = 4
+        @AppStorage(UnexplainedHighConfig.enabledKey) private var unexplainedHighEnabled: Bool = false
         @AppStorage(HealthLogConfig.itemsKey) private var healthLogItems: String = HealthLogConfig.defaultItems
         @AppStorage(HealthLogConfig.medNameKey) private var healthLogMedName: String = ""
         @AppStorage(HealthLogConfig.medEnabledKey) private var healthLogMedReminder: Bool = false
@@ -470,6 +473,19 @@ extension GlucoseNotificationSettings {
                     .lineLimit(nil)
                     .font(.footnote)
                     .foregroundColor(.secondary)
+
+                    Group {
+                        Text("Check-ins").font(.headline).padding(.top)
+                        Toggle("Ask if an override with no end time is still needed", isOn: $overrideReminderEnabled)
+                        Stepper("After \(overrideReminderHours) hours", value: $overrideReminderHours, in: 1 ... 24)
+                        Toggle("Ask about a long high with nothing logged", isOn: $unexplainedHighEnabled)
+                        Text(
+                            "Still on: one prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. Long high: one question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. Both are questions; neither changes anything by itself."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
 
                     Group {
                         Text("Health log on the watch").font(.headline).padding(.top)

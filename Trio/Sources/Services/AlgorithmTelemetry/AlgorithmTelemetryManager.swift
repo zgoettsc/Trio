@@ -1239,7 +1239,8 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         "AlertNight.enabled", "AlertNight.startHour", "AlertNight.endHour",
         "RiseCheck.enabled", "RiseCheck.sensitivity",
         "AlertDelivery.watchFirst", "AlertSounds.enabled", "PodChange.remindersEnabled",
-        "HealthLog.medReminderEnabled", "HealthLog.medReminderHour"
+        "HealthLog.medReminderEnabled", "HealthLog.medReminderHour",
+        "OverrideReminder.enabled", "OverrideReminder.hours", "UnexplainedHigh.enabled"
     ]
 
     /// One line per setting ("algorithm.max_iob" -> "10"), for comparing with the last time.

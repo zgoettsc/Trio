@@ -38,6 +38,12 @@ protocol GarminManager {
     /// Records a health log entry (alcohol, feeling ill, a medication dose). A record only.
     func logHealth(name: String, source: String, at date: Date)
 
+    /// The running override when it has no end time: its name and when it started.
+    func openEndedOverride() async -> (name: String, started: Date)?
+
+    /// Stops the running override, as cancelling it in the app does.
+    func cancelActiveOverride() async -> (Bool, String)
+
     /// Records an "ate" label (size and speed, optionally backdated). A label only: no carbs
     /// are entered and nothing is dosed. Returns the text shown as confirmation.
     @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String
@@ -1763,6 +1769,21 @@ extension BaseGarminManager {
             guard let active = try? context.existingObject(with: activeID) as? OverrideStored, active.enabled else { return "" }
             let name = (active.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return name.isEmpty ? "Override" : name
+        }
+    }
+
+    /// The running override when it has no end time: its name and when it started.
+    func openEndedOverride() async -> (name: String, started: Date)? {
+        guard let storage = serviceResolver.resolve(OverrideStorage.self),
+              let activeID = (try? await storage.fetchLatestActiveOverride()) ?? nil
+        else { return nil }
+        let context = CoreDataStack.shared.newTaskContext()
+        return await context.perform {
+            guard let active = try? context.existingObject(with: activeID) as? OverrideStored,
+                  active.enabled, active.indefinite, let started = active.date
+            else { return nil }
+            let name = (active.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (name: name.isEmpty ? "Override" : name, started: started)
         }
     }
 
