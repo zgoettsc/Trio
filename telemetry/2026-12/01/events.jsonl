@@ -344,3 +344,4 @@
 {"kind":"smbDelivered","payload":{"bg":170,"floorActivated":false,"insulinReq":1.3,"iob":2.915,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-12-01T21:27:00.863Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.0446903983833336,"rate":0},"timestamp":"2026-12-01T21:21:58.657Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.6},"timestamp":"2026-12-01T21:27:01.339Z"}
+{"kind":"glucoseAlertSent","payload":{"bg":190,"quietUntil":1796167915.9997559,"reason":"crossed","type":"high"},"timestamp":"2026-12-01T21:31:56.028Z"}
