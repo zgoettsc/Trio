@@ -190,3 +190,4 @@
 {"kind":"overrideCancelled","payload":{"overrideId":"C87BC11C-74C3-4935-95C2-C1793E1FBCF5"},"timestamp":"2026-12-01T14:17:00.177Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.989500049750001,"rate":0},"timestamp":"2026-12-01T14:11:59.636Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.15},"timestamp":"2026-12-01T14:21:59.009Z"}
+{"kind":"smbDelivered","payload":{"bg":161,"floorActivated":false,"insulinReq":0.22000000000000003,"iob":1.719,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-12-01T14:26:58.116Z"}
