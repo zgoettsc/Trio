@@ -186,3 +186,4 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-01T14:06:58.075Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.025990384816667,"rate":0},"timestamp":"2026-12-01T14:06:58.075Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-01T14:11:59.636Z"}
+{"kind":"watchOverrideRequest","payload":{"action":"cancel","name":"","source":"watch"},"timestamp":"2026-12-01T14:13:27.030Z"}
