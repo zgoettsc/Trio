@@ -15,6 +15,7 @@ final class AlgorithmTelemetryLogger {
         case settings // not JSONL — daily JSON snapshot, one object per file
         case meals    // daily meals.jsonl, one row per closed SavedMealInstance
         case garmin   // daily garmin.jsonl, one row per successful fetch
+        case settingsFull = "settings-full" // not JSONL — every setting in the app, one object per file
     }
 
     private let queue = DispatchQueue(label: "AlgorithmTelemetryLogger.queue", qos: .utility)
@@ -116,6 +117,19 @@ final class AlgorithmTelemetryLogger {
                 try data.write(to: url, options: .atomic)
             } catch {
                 debug(.service, "[Telemetry] settings snapshot write failed: \(error)")
+            }
+        }
+    }
+
+    /// The full settings snapshot for a day: already-encoded JSON, overwritten in place.
+    func writeFullSettings(_ data: Data, on date: Date) {
+        queue.sync {
+            do {
+                let url = filePath(kind: .settingsFull, on: date)
+                try ensureDirectory(for: url)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                debug(.service, "[Telemetry] full settings write failed: \(error)")
             }
         }
     }
@@ -234,7 +248,7 @@ final class AlgorithmTelemetryLogger {
         let comps = calendar.dateComponents([.year, .month, .day], from: date)
         let yearMonth = String(format: "%04d-%02d", comps.year ?? 1970, comps.month ?? 1)
         let day = String(format: "%02d", comps.day ?? 1)
-        let ext = kind == .settings ? "json" : "jsonl"
+        let ext = (kind == .settings || kind == .settingsFull) ? "json" : "jsonl"
         return rootDir
             .appendingPathComponent(yearMonth, isDirectory: true)
             .appendingPathComponent(day, isDirectory: true)

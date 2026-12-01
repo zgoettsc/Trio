@@ -1056,7 +1056,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         )
         logger.writeSettingsSnapshot(snapshot)
         detectAndEmitTuningTransitions()
-        journalSettingsChanges(preferences: p, basal: basal, isf: isf, carbRatio: cr, targets: targets)
+        recordFullSettings(basal: basal, isf: isf, carbRatio: cr, targets: targets)
 
         // v3 — write a daily Garmin snapshot row to garmin.jsonl.
         // Gated by telemetryIncludeGarmin (privacy switch). Fire-and-
@@ -1089,6 +1089,219 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
     // Track each tuning field's last-known value to emit transition events on change.
     private var lastTuningSnapshot: [String: String] = [:]
     private let tuningAuditQueue = DispatchQueue(label: "AlgorithmTelemetry.tuningAudit")
+
+    // MARK: - Every setting, and what changed
+
+    /// Fields of the app settings that are not settings but running state (the open meal
+    /// window, classifier progress, upload status). Left out so they do not look like changes.
+    private static let runningStateKeys: Set<String> = [
+        "id", "toughMealActivationDate", "mealWindowActivationDate", "mealWindowEstimatedCarbs",
+        "mealWindowCarbsConfirmed", "mealWindowId", "mealCurrentClassification", "mealClassifierUpgradedAt",
+        "mealClassifierActivationBG", "mealClassifierPhase1ConfirmedAt", "mealClassifierPhase1Trough",
+        "mealClassifierPhase2ConfirmedAt", "mealWindowSavedMealId", "mealWindowSavedMealInstanceId",
+        "lastInstanceTelemetrySweepGeneration", "lastMealWindowOverrideWarningKey",
+        "mealWindowAutoPhantomCOBInjectedGrams", "pendingLiveCarbsSuggestion", "telemetryLastSuccessfulPushDate",
+        "telemetryLastError", "telemetryLastRemoteCleanupDate"
+    ]
+
+    /// Stored switches whose names start like this are settings and are tracked for changes.
+    private static let trackedDefaultPrefixes = [
+        "HighAlert.", "LowAlert.", "AlertNight.", "AlertDelivery.", "AlertSounds.", "RiseCheck.", "PodChange."
+    ]
+
+    private static func looksSecret(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["token", "secret", "password", "apikey", "api_key", "credential", "passcode"].contains { lower.contains($0) }
+    }
+
+    /// Everything that is a setting, gathered into one JSON object: the app settings, the
+    /// algorithm preferences, pump limits, the therapy schedules, the alert switches, the
+    /// override and temp target presets, and which build this is. Nothing secret: credentials
+    /// live in the Keychain and are never read here, and anything named like one is skipped.
+    private func fullSettings(
+        basal: [ScheduledRate]?,
+        isf: [ScheduledRate]?,
+        carbRatio: [ScheduledRate]?,
+        targets: [ScheduledTargetRange]?
+    ) -> [String: Any] {
+        func object(_ json: String) -> [String: Any]? {
+            guard let data = json.data(using: .utf8) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        var full: [String: Any] = [:]
+
+        if let trio = object(settingsManager.settings.rawJSON) {
+            full["trio"] = trio.filter { !Self.runningStateKeys.contains($0.key) && !Self.looksSecret($0.key) }
+        }
+        if let algorithm = object(settingsManager.preferences.rawJSON) {
+            full["algorithm"] = algorithm.filter { !Self.looksSecret($0.key) }
+        }
+        if let pump = fileStorage.retrieve(OpenAPS.Settings.settings, as: PumpSettings.self), let limits = object(pump.rawJSON) {
+            full["pump"] = limits
+        }
+
+        func rows(_ rates: [ScheduledRate]?) -> [[String: Any]] {
+            (rates ?? []).map { ["startMinutes": $0.startMinutes, "value": $0.value] }
+        }
+        let therapy: [String: Any] = [
+            "basal": rows(basal),
+            "isf": rows(isf),
+            "carbRatio": rows(carbRatio),
+            "target": (targets ?? []).map { ["startMinutes": $0.startMinutes, "low": $0.low, "high": $0.high] as [String: Any] }
+        ]
+        full["therapy"] = therapy
+
+        // Switches kept outside the settings file (alert rules and similar). Text and numbers
+        // only; system entries, upload bookkeeping and anything named like a credential are skipped.
+        var switches: [String: Any] = [:]
+        let domain = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+        let skippedPrefixes = [
+            "NS", "Apple", "AK", "WebKit", "com.", "TelemetryFirestore.", "AlgorithmTelemetry.", "INNext", "PK",
+            "firebase", "FIR", "GUL", "google", "Google"
+        ]
+        for (name, value) in domain {
+            if Self.looksSecret(name) || skippedPrefixes.contains(where: { name.hasPrefix($0) }) { continue }
+            if let text = value as? String {
+                if text.count <= 200 { switches[name] = text }
+            } else if let number = value as? NSNumber, number.doubleValue.isFinite {
+                switches[name] = number
+            }
+        }
+        full["appDefaults"] = switches
+
+        // Override and temp target presets, read by name so a renamed attribute cannot break the build.
+        var overridePresets: [[String: Any]] = []
+        var tempTargetPresets: [[String: Any]] = []
+        let context = CoreDataStack.shared.newTaskContext()
+        context.performAndWait {
+            let overrideRequest = OverrideStored.fetchRequest()
+            overrideRequest.predicate = NSPredicate(format: "isPreset == YES")
+            for preset in (try? context.fetch(overrideRequest)) ?? [] {
+                var entry: [String: Any] = [:]
+                for key in [
+                    "name", "percentage", "target", "duration", "indefinite", "advancedSettings", "isfAndCr", "isf", "cr",
+                    "smbIsOff", "smbIsScheduledOff", "start", "end", "smbMinutes", "uamMinutes"
+                ] {
+                    let value = preset.value(forKey: key)
+                    if let text = value as? String {
+                        entry[key] = text
+                    } else if let number = value as? NSNumber, number.doubleValue.isFinite {
+                        entry[key] = number
+                    }
+                }
+                overridePresets.append(entry)
+            }
+            let targetRequest = TempTargetStored.fetchRequest()
+            targetRequest.predicate = NSPredicate(format: "isPreset == YES")
+            for preset in (try? context.fetch(targetRequest)) ?? [] {
+                var entry: [String: Any] = [:]
+                for key in ["name", "target", "duration", "halfBasalTarget"] {
+                    let value = preset.value(forKey: key)
+                    if let text = value as? String {
+                        entry[key] = text
+                    } else if let number = value as? NSNumber, number.doubleValue.isFinite {
+                        entry[key] = number
+                    }
+                }
+                tempTargetPresets.append(entry)
+            }
+        }
+        let byName: ([String: Any], [String: Any]) -> Bool = { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+        full["overridePresets"] = overridePresets.sorted(by: byName)
+        full["tempTargetPresets"] = tempTargetPresets.sorted(by: byName)
+
+        let app: [String: Any] = [
+            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "",
+            "branch": BuildDetails.shared.branchAndSha
+        ]
+        full["app"] = app
+        return full
+    }
+
+    /// One line per setting ("algorithm.max_iob" -> "10"), for comparing with the last time.
+    private static func flatten(_ value: Any, path: String, into result: inout [String: String]) {
+        if let map = value as? [String: Any] {
+            for (key, inner) in map {
+                flatten(inner, path: path.isEmpty ? key : "\(path).\(key)", into: &result)
+            }
+        } else if let list = value as? [Any] {
+            let data = JSONSerialization.isValidJSONObject(list)
+                ? (try? JSONSerialization.data(withJSONObject: list, options: [.sortedKeys])) : nil
+            result[path] = String((data.flatMap { String(data: $0, encoding: .utf8) } ?? "\(list.count) items").prefix(400))
+        } else if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+            result[path] = number.boolValue ? "on" : "off"
+        } else if value is NSNull {
+            result[path] = "none"
+        } else {
+            result[path] = String("\(value)".prefix(400))
+        }
+    }
+
+    /// Writes today's full settings file when anything changed (or once per day), and logs a
+    /// `settingsChanged` event listing every setting that differs from the last run, with old
+    /// and new value. The first run only records the starting point.
+    private func recordFullSettings(
+        basal: [ScheduledRate]?,
+        isf: [ScheduledRate]?,
+        carbRatio: [ScheduledRate]?,
+        targets: [ScheduledTargetRange]?
+    ) {
+        var full = fullSettings(basal: basal, isf: isf, carbRatio: carbRatio, targets: targets)
+
+        var flat: [String: String] = [:]
+        Self.flatten(full, path: "", into: &flat)
+        // The build and the untracked switches are shown in the snapshot but are not "settings changes".
+        let current = flat.filter { entry in
+            if entry.key.hasPrefix("app.") { return false }
+            if entry.key.hasPrefix("appDefaults.") {
+                let name = String(entry.key.dropFirst("appDefaults.".count))
+                return Self.trackedDefaultPrefixes.contains { name.hasPrefix($0) }
+            }
+            return true
+        }
+
+        let journalKey = "AlgorithmTelemetry.settingsJournalFull"
+        let dayKey = "AlgorithmTelemetry.fullSettingsDay"
+        let previous = UserDefaults.standard.dictionary(forKey: journalKey) as? [String: String]
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let today = formatter.string(from: Date())
+        let changed = previous != current
+        guard changed || UserDefaults.standard.string(forKey: dayKey) != today else { return }
+
+        full["capturedAt"] = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+        full["timeZone"] = TimeZone.current.identifier
+        // isValidJSONObject first: JSONSerialization raises an exception, not an error, on a bad value.
+        if JSONSerialization.isValidJSONObject(full),
+           let data = try? JSONSerialization.data(withJSONObject: full, options: [.sortedKeys])
+        {
+            logger.writeFullSettings(data, on: Date())
+            UserDefaults.standard.set(today, forKey: dayKey)
+        }
+
+        guard changed else { return }
+        UserDefaults.standard.set(current, forKey: journalKey)
+        guard let previous else { return }
+        var changes: [String] = []
+        for name in Set(current.keys).union(previous.keys).sorted() {
+            let old = previous[name] ?? "(not set)"
+            let new = current[name] ?? "(not set)"
+            if old != new {
+                changes.append("\(name): \(old) -> \(new)")
+            }
+        }
+        guard !changes.isEmpty else { return }
+        logEvent(AlgorithmTelemetryEvent(
+            kind: .settingsChanged,
+            timestamp: Date(),
+            windowId: nil,
+            payload: [
+                "count": .double(Double(changes.count)),
+                "changes": .string(changes.joined(separator: "; "))
+            ]
+        ))
+    }
 
     /// Settings journal: writes a `settingsChanged` event whenever a dosing-relevant setting is
     /// different from the last time this ran, with the old and new value of each. Covers every
