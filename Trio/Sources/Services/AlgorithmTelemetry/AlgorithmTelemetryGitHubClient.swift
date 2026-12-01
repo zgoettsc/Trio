@@ -412,6 +412,9 @@ final class AlgorithmTelemetryGitHubClient {
 //   events/{id}, summary/{id}, meals/{id}, garmin/{id}   one record per line of the daily file
 //   loop/{yyyy-MM-dd-HH}                                 one record per hour, samples in a list
 //   settings/{yyyy-MM-dd}                                the daily settings snapshot
+//   daily/{yyyy-MM-dd}                                   one small summary per day: every glucose
+//                                                        value by hour, carbs, insulin and alert
+//                                                        counts, so a year can be read in 365 records
 //   meta/mealDefinitions, meta/connectionTest
 //
 // Record ids are built from the line itself (time plus a hash), so sending a line twice
@@ -575,7 +578,11 @@ final class AlgorithmTelemetryFirestoreUploader {
         var cursors = (defaults.dictionary(forKey: Keys.cursors) as? [String: String]) ?? [:]
         // Drop progress notes for files that are no longer on the phone.
         let present = Set(files.map { $0.repoPath })
-        cursors = cursors.filter { present.contains($0.key) }
+        let presentDays = Set(files.compactMap { Self.day(ofPath: $0.repoPath) })
+        cursors = cursors.filter { entry in
+            if entry.key.hasPrefix("daily/") { return presentDays.contains(String(entry.key.dropFirst(6))) }
+            return present.contains(entry.key)
+        }
 
         var user: SignedIn?
         var budget = Self.recordsPerRun
@@ -719,6 +726,35 @@ final class AlgorithmTelemetryFirestoreUploader {
             defaults.set(cursors, forKey: Keys.cursors)
             sent += writes.count
             budget -= writes.count
+        }
+
+        // Daily summaries: rebuilt for any day whose loop or events file has grown. Newest first,
+        // a limited number per run so a backlog cannot hold up fresh data.
+        var summariesLeft = 40
+        for day in presentDays.sorted(by: >) {
+            let loopFile = files.first { $0.repoPath.hasSuffix("/loop.jsonl") && Self.day(ofPath: $0.repoPath) == day }
+            let eventsFile = files.first { $0.repoPath.hasSuffix("/events.jsonl") && Self.day(ofPath: $0.repoPath) == day }
+            guard let loopFile else { continue }
+            let stamp = "\(Self.fileSize(loopFile.localURL)):\(eventsFile.map { Self.fileSize($0.localURL) } ?? 0)"
+            if cursors["daily/\(day)"] == stamp { continue }
+            if summariesLeft <= 0 {
+                more = true
+                break
+            }
+            guard let loopData = try? Data(contentsOf: loopFile.localURL) else { continue }
+            let eventsData = eventsFile.flatMap { try? Data(contentsOf: $0.localURL) }
+            if user == nil {
+                user = try await signedIn(keychain: keychain, forcePassword: false)
+            }
+            guard let account = user else { break }
+            let summary = Self.dailySummary(day: day, loop: loopData, events: eventsData)
+            let write = Self.write(
+                projectId: projectId, uid: account.uid, collection: "daily", id: day, fields: Self.fields(from: summary)
+            )
+            try await commit(projectId: projectId, idToken: account.idToken, writes: [write])
+            cursors["daily/\(day)"] = stamp
+            sent += 1
+            summariesLeft -= 1
         }
 
         defaults.set(cursors, forKey: Keys.cursors)
@@ -909,6 +945,114 @@ final class AlgorithmTelemetryFirestoreUploader {
         let stamp = String(time.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
         let hash = Insecure.SHA1.hash(data: line).map { String(format: "%02x", $0) }.joined()
         return "\(stamp)-\(hash.prefix(10))"
+    }
+
+    /// "2026-11-30" for "telemetry/2026-11/30/loop.jsonl"; nil for files that are not in a day folder.
+    private static func day(ofPath path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard parts.count == 4, parts[1].count == 7, parts[2].count == 2 else { return nil }
+        return "\(parts[1])-\(parts[2])"
+    }
+
+    private static func fileSize(_ url: URL) -> Int {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.size] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// One day in a few kilobytes: every glucose value counted by hour of the day (so time in
+    /// range for any limits, and percentiles by hour, can be worked out exactly), plus carbs,
+    /// insulin and alert totals from the day's events.
+    private static func dailySummary(day: String, loop: Data, events: Data?) -> [String: Any] {
+        var byHour: [String: [String: Int]] = [:]
+        var sampleTimes: [Double] = []
+        var sampleCarbs: [Double] = []
+        var readings = 0
+        for line in completeLines(in: loop, from: 0, limit: Int.max).lines {
+            guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                  let text = object["timestamp"] as? String,
+                  let date = AlgorithmTelemetryCoding.dateFormatter.date(from: text)
+            else { continue }
+            sampleTimes.append(date.timeIntervalSince1970)
+            sampleCarbs.append((object["cob"] as? NSNumber)?.doubleValue ?? 0)
+            guard let glucose = (object["bg"] as? NSNumber)?.doubleValue, glucose > 0 else { continue }
+            let hour = String(format: "%02d", Calendar.current.component(.hour, from: date))
+            let value = String(Int(glucose.rounded()))
+            var counts = byHour[hour] ?? [:]
+            counts[value] = (counts[value] ?? 0) + 1
+            byHour[hour] = counts
+            readings += 1
+        }
+
+        var mealCarbs = 0.0, rescueCarbs = 0.0
+        var manual = 0.0, autoCarbs = 0.0, autoNoCarbs = 0.0, tempBasalDelivered = 0.0
+        var lowAlerts: [String: Int] = ["1": 0, "2": 0, "3": 0]
+        var highAlerts = 0
+        if let events {
+            for line in completeLines(in: events, from: 0, limit: Int.max).lines {
+                guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                      let kind = object["kind"] as? String
+                else { continue }
+                let payload = (object["payload"] as? [String: Any]) ?? [:]
+                let units = (payload["units"] as? NSNumber)?.doubleValue ?? 0
+                switch kind {
+                case "carbEntry":
+                    let isFatProtein = (payload["isFPU"] as? NSNumber)?.boolValue ?? false
+                    let isRescue = (payload["enteredBy"] as? String) == "Trio-RescueCarbs"
+                    if !isFatProtein, !isRescue {
+                        mealCarbs += (payload["carbs"] as? NSNumber)?.doubleValue ?? 0
+                    }
+                case "rescueCarbsLogged":
+                    rescueCarbs += (payload["carbs"] as? NSNumber)?.doubleValue ?? 0
+                case "userBolus", "externalBolus":
+                    manual += units
+                case "smbDelivered":
+                    // Split by whether carbs were on board at the nearest loop sample.
+                    var carbsOnBoard = 0.0
+                    if let text = object["timestamp"] as? String,
+                       let date = AlgorithmTelemetryCoding.dateFormatter.date(from: text)
+                    {
+                        let time = date.timeIntervalSince1970
+                        var best = Double.greatestFiniteMagnitude
+                        for (index, sampleTime) in sampleTimes.enumerated() where abs(sampleTime - time) < best {
+                            best = abs(sampleTime - time)
+                            carbsOnBoard = sampleCarbs[index]
+                        }
+                    }
+                    if carbsOnBoard > 0 { autoCarbs += units } else { autoNoCarbs += units }
+                case "pumpTempBasal":
+                    if (payload["finished"] as? NSNumber)?.boolValue ?? false {
+                        tempBasalDelivered += (payload["deliveredUnits"] as? NSNumber)?.doubleValue ?? 0
+                    }
+                case "glucoseAlertSent":
+                    let type = payload["type"] as? String
+                    if type == "low" {
+                        let level = String((payload["level"] as? NSNumber)?.intValue ?? 1)
+                        lowAlerts[level] = (lowAlerts[level] ?? 0) + 1
+                    } else if type == "high" {
+                        highAlerts += 1
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        let carbs: [String: Any] = ["meal": mealCarbs, "rescue": rescueCarbs]
+        let insulin: [String: Any] = [
+            "manual": manual, "autoCarbs": autoCarbs, "autoNoCarbs": autoNoCarbs, "tempBasalDelivered": tempBasalDelivered
+        ]
+        let alerts: [String: Any] = ["low": lowAlerts, "high": highAlerts]
+        return [
+            "day": day,
+            "schema": 1,
+            "readings": readings,
+            "bg": byHour,
+            "carbs": carbs,
+            "insulin": insulin,
+            "alerts": alerts,
+            "timeZone": TimeZone.current.identifier,
+            "updated": AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+        ]
     }
 
     /// Complete lines (ending in a line break) starting at `offset`, at most `limit` of them.

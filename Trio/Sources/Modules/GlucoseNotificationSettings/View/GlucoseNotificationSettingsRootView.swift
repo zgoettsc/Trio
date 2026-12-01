@@ -245,7 +245,7 @@ extension GlucoseNotificationSettings {
 
                 if state.glucoseNotificationsOption != GlucoseNotificationsOption.disabled {
                     Section {
-                        NavigationLink(destination: AlertHistoryView()) {
+                        NavigationLink(destination: AlertHistoryView(background: appState.trioBackgroundColor(for: colorScheme))) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Alert History")
                                 Text("What alerted, why, and how it was answered")
@@ -594,6 +594,9 @@ extension GlucoseNotificationSettings {
 
 /// The last alerts and how they were answered, newest first.
 struct AlertHistoryView: View {
+    /// The app's page background, handed in by the settings page that opens this one.
+    let background: LinearGradient
+
     @ObservedObject private var store = AlertHistoryStore.shared
 
     private static let formatter: DateFormatter = {
@@ -607,6 +610,7 @@ struct AlertHistoryView: View {
             if store.entries.isEmpty {
                 Text("No alerts yet.")
                     .foregroundColor(.secondary)
+                    .listRowBackground(Color.chart)
             }
             ForEach(store.entries) { entry in
                 VStack(alignment: .leading, spacing: 3) {
@@ -622,8 +626,11 @@ struct AlertHistoryView: View {
                     .foregroundColor(.secondary)
                 }
                 .padding(.vertical, 2)
+                .listRowBackground(Color.chart)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(background)
         .navigationTitle("Alert History")
         .navigationBarTitleDisplayMode(.inline)
     }

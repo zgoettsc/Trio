@@ -26,6 +26,9 @@ final class BasePumpHistoryStorage: PumpHistoryStorage, Injectable {
     @Injected() private var settings: SettingsManager!
     @Injected() private var algorithmTelemetryManager: AlgorithmTelemetryManager!
 
+    /// Temp basal end reports already written to telemetry (the pump can report one more than once).
+    private var loggedTempBasalReports = Set<String>()
+
     private let updateSubject = PassthroughSubject<Void, Never>()
 
     var updatePublisher: AnyPublisher<Void, Never> {
@@ -107,6 +110,28 @@ final class BasePumpHistoryStorage: PumpHistoryStorage, Injectable {
                 case .tempBasal:
                     guard let dose = event.dose else { continue }
 
+                    // Telemetry: when a temp basal ends or is cancelled the pump reports the units
+                    // it really delivered. Logged once per report, so basal can be totalled
+                    // exactly instead of estimated. Logging only; nothing here affects dosing.
+                    if let deliveredUnits = dose.deliveredUnits {
+                        let reportKey = "\(event.date.timeIntervalSince1970)|\(deliveredUnits)"
+                        if !self.loggedTempBasalReports.contains(reportKey) {
+                            if self.loggedTempBasalReports.count > 400 { self.loggedTempBasalReports.removeAll() }
+                            self.loggedTempBasalReports.insert(reportKey)
+                            self.algorithmTelemetryManager?.logEvent(AlgorithmTelemetryEvent(
+                                kind: .pumpTempBasal,
+                                timestamp: event.date,
+                                windowId: nil,
+                                payload: [
+                                    "rate": .double(dose.unitsPerHour),
+                                    "minutes": .double((dose.endDate - dose.startDate).timeInterval / 60),
+                                    "deliveredUnits": .double(deliveredUnits),
+                                    "finished": .bool(true)
+                                ]
+                            ))
+                        }
+                    }
+
                     guard existingEvents.isEmpty else {
                         // Duplicate found, do not store the event
                         debug(.coreData, "Duplicate event found with timestamp: \(event.date)")
@@ -135,6 +160,18 @@ final class BasePumpHistoryStorage: PumpHistoryStorage, Injectable {
                     newTempBasal.rate = rate as NSDecimalNumber
                     newTempBasal.tempType = TempType.absolute.rawValue
 
+                    // Telemetry: the temp basal as it starts (rate and planned length).
+                    self.algorithmTelemetryManager?.logEvent(AlgorithmTelemetryEvent(
+                        kind: .pumpTempBasal,
+                        timestamp: date,
+                        windowId: nil,
+                        payload: [
+                            "rate": .double(dose.unitsPerHour),
+                            "minutes": .double(minutes),
+                            "finished": .bool(false)
+                        ]
+                    ))
+
                 case .suspend:
                     guard existingEvents.isEmpty else {
                         // Duplicate found, do not store the event
@@ -148,6 +185,9 @@ final class BasePumpHistoryStorage: PumpHistoryStorage, Injectable {
                     newPumpEvent.isUploadedToNS = false
                     newPumpEvent.isUploadedToHealth = false
                     newPumpEvent.isUploadedToTidepool = false
+                    self.algorithmTelemetryManager?.logEvent(AlgorithmTelemetryEvent(
+                        kind: .pumpSuspended, timestamp: event.date, windowId: nil, payload: [:]
+                    ))
 
                 case .resume:
                     guard existingEvents.isEmpty else {
@@ -162,6 +202,9 @@ final class BasePumpHistoryStorage: PumpHistoryStorage, Injectable {
                     newPumpEvent.isUploadedToNS = false
                     newPumpEvent.isUploadedToHealth = false
                     newPumpEvent.isUploadedToTidepool = false
+                    self.algorithmTelemetryManager?.logEvent(AlgorithmTelemetryEvent(
+                        kind: .pumpResumed, timestamp: event.date, windowId: nil, payload: [:]
+                    ))
 
                 case .rewind:
                     guard existingEvents.isEmpty else {
