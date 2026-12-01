@@ -144,3 +144,5 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":3},"timestamp":"2026-12-01T12:26:58.819Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.25,"finished":true,"minutes":5.066359398766666,"rate":3},"timestamp":"2026-12-01T12:26:58.819Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0},"timestamp":"2026-12-01T12:32:02.802Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.932758049166667,"rate":0},"timestamp":"2026-12-01T12:32:02.802Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.15},"timestamp":"2026-12-01T12:41:58.769Z"}
