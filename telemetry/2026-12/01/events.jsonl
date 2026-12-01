@@ -322,3 +322,5 @@
 {"kind":"watchAteLabel","payload":{"bgAtLog":100,"minutesAgo":0,"size":"medium","source":"watch","speed":"fast"},"timestamp":"2026-12-01T20:44:59.245Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":5.037936399383333,"rate":1.05},"timestamp":"2026-12-01T20:41:57.903Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.55},"timestamp":"2026-12-01T20:47:00.180Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.9579879840166665,"rate":0.55},"timestamp":"2026-12-01T20:47:00.180Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.2},"timestamp":"2026-12-01T20:51:57.660Z"}
