@@ -170,3 +170,8 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.079904617866666,"rate":0},"timestamp":"2026-12-01T13:16:58.621Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.85},"timestamp":"2026-12-01T13:22:03.418Z"}
 {"kind":"watchOverrideRequest","payload":{"action":"start","name":"Running","source":"watch"},"timestamp":"2026-12-01T13:26:32.633Z"}
+{"kind":"overrideStarted","payload":{"durationMinutes":0,"name":"Running","overrideId":"C87BC11C-74C3-4935-95C2-C1793E1FBCF5","percentage":75,"targetMgdL":160},"timestamp":"2026-12-01T13:26:58.818Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":4.932904948783333,"rate":0.85},"timestamp":"2026-12-01T13:22:03.418Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-01T13:26:59.394Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.994739266233334,"rate":0},"timestamp":"2026-12-01T13:26:59.394Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.8},"timestamp":"2026-12-01T13:31:59.079Z"}
