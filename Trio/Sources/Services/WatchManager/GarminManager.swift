@@ -35,8 +35,14 @@ protocol GarminManager {
     /// Saves rescue carbs exactly as the phone's Rescue sheet does (never counted, never dosed for).
     func storeRescueCarbs(grams: Int, at date: Date, source: String) async -> Bool
 
-    /// Records a health log entry (alcohol, feeling ill, a medication dose). A record only.
+    /// Records a health log entry (alcohol, feeling ill). A record only.
     func logHealth(name: String, source: String, at date: Date)
+
+    /// Records doses of items in the medication plan, one entry each. A record only.
+    func logMeds(items: [String], source: String, at date: Date)
+
+    /// Offers a medication reminder to the Trio Log watch app. Returns false when no watch is registered.
+    func sendMedsPrompt(group: MedPlanGroup, remaining: [MedPlanItem], id: String) -> Bool
 
     /// The running override when it has no end time: its name and when it started.
     func openEndedOverride() async -> (name: String, started: Date)?
@@ -1344,9 +1350,26 @@ extension BaseGarminManager {
             return
         }
 
-        // Health log on the watch: the list of buttons. Nothing here doses.
-        if type == "logItems" {
-            sendMessage(["logItems": HealthLogConfig.buttons] as [String: Any], to: app, appName: name)
+        // Health log on the watch: today's medications and the other buttons. Nothing here doses.
+        if type == "logItems" || type == "meds" {
+            let reply: [String: Any] = ["meds": MedStore.watchPayload(now: Date()), "logItems": HealthLogConfig.buttons]
+            sendMessage(reply, to: app, appName: name)
+            return
+        }
+
+        // Snooze a medication reminder to an hour chosen on the watch (a later hour today).
+        if type == "medSnooze" {
+            let group = (dict["group"] as? String) ?? ""
+            let hour = (dict["hour"] as? NSNumber)?.intValue ?? -1
+            let now = Date()
+            if !group.isEmpty, MedStore.snoozeHours(now: now).contains(hour),
+               let until = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: now)
+            {
+                MedStore.snooze(group, until: until, now: now)
+                sendMessage(["ack": id, "ok": true, "text": "Snoozed to \(MedStore.hourText(hour))"] as [String: Any], to: app, appName: name)
+            } else {
+                sendMessage(["ack": id, "ok": false, "text": "Could not snooze"] as [String: Any], to: app, appName: name)
+            }
             return
         }
 
@@ -1399,9 +1422,7 @@ extension BaseGarminManager {
             sendMessage(["ack": id, "ok": true, "text": text] as [String: Any], to: app, appName: name)
 
         case "healthLog":
-            // From the menu the watch names the button; from the medication prompt it sends med = true.
-            let fromPrompt = (dict["med"] as? NSNumber)?.boolValue ?? false
-            let wanted = fromPrompt ? (HealthLogConfig.medLabel ?? "") : ((dict["name"] as? String) ?? "")
+            let wanted = (dict["name"] as? String) ?? ""
             guard !wanted.isEmpty, HealthLogConfig.buttons.contains(wanted) else {
                 sendMessage(["ack": id, "ok": false, "text": "Not in Trio's list"] as [String: Any], to: app, appName: name)
                 return
@@ -1409,6 +1430,21 @@ extension BaseGarminManager {
             rememberWatchLog(id)
             logHealth(name: wanted, source: "watch", at: eventDate)
             sendMessage(["ack": id, "ok": true, "text": "Logged: \(wanted)"] as [String: Any], to: app, appName: name)
+
+        case "medLog":
+            // Doses from the watch: only items that are in the plan count.
+            let known = Set((MedStore.plan?.items ?? []).map(\.id))
+            let wanted = ((dict["items"] as? [Any]) ?? []).compactMap { $0 as? String }.filter { known.contains($0) }
+            guard !wanted.isEmpty else {
+                sendMessage(["ack": id, "ok": false, "text": "Nothing to log"] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            logMeds(items: wanted, source: "watch", at: eventDate)
+            if let group = dict["group"] as? String, !group.isEmpty {
+                MedStore.noteAnswered(group, now: Date())
+            }
+            sendMessage(["ack": id, "ok": true, "text": "Logged \(wanted.count)"] as [String: Any], to: app, appName: name)
 
         case "noteat":
             rememberWatchLog(id)
@@ -1420,17 +1456,53 @@ extension BaseGarminManager {
         }
     }
 
-    /// A health log entry: one telemetry event, and for the named medication, today marked as taken
-    /// so the reminder stays quiet. A record only.
+    /// A health log entry: one telemetry event. A record only.
     func logHealth(name: String, source: String, at date: Date) {
-        if name == HealthLogConfig.medLabel {
-            HealthLogConfig.markTaken(date)
-        }
         logWatchTelemetry(kind: .healthLog, payload: ["name": .string(name), "source": .string(source)], at: date)
         if source == "watch" {
             AlertStatusStore.shared.noteActivity("Watch: \(name)")
         }
         debug(.watchManager, "Garmin: health log \(name) (\(source))")
+    }
+
+    /// Doses of items in the medication plan: remembered for today (so the reminder for them
+    /// stays quiet) and written as one telemetry event each, which is how Z-Score learns of them.
+    func logMeds(items: [String], source: String, at date: Date) {
+        guard let plan = MedStore.plan else { return }
+        let fresh = items.filter { MedStore.takenAt($0, on: date) == nil }
+        MedStore.log(items: fresh, at: date)
+        for id in fresh {
+            guard let item = plan.items.first(where: { $0.id == id }) else { continue }
+            logWatchTelemetry(
+                kind: .healthLog,
+                payload: ["name": .string("Took \(item.name)"), "item": .string(id), "source": .string(source)],
+                at: date
+            )
+        }
+        if source == "watch", !fresh.isEmpty {
+            AlertStatusStore.shared.noteActivity("Watch: logged \(fresh.count) medication\(fresh.count == 1 ? "" : "s")")
+        }
+    }
+
+    /// The medication reminder for the watch: the group, and the items still to take.
+    func sendMedsPrompt(group: MedPlanGroup, remaining: [MedPlanItem], id: String) -> Bool {
+        let apps = companionApps
+        guard !apps.isEmpty else { return false }
+        let msg: [String: Any] = [
+            "type": "alert",
+            "kind": "meds",
+            "level": 1,
+            "text": group.name,
+            "id": id,
+            "ts": Int(Date().timeIntervalSince1970),
+            "group": group.id,
+            "items": remaining.map { ["id": $0.id, "name": $0.name, "dose": $0.dose ?? ""] },
+            "hours": MedStore.snoozeHours(now: Date())
+        ]
+        for app in apps {
+            connectIQ?.sendMessage(msg, to: app, progress: { _, _ in }, completion: { _ in })
+        }
+        return true
     }
 
     private func rememberWatchLog(_ id: String) {

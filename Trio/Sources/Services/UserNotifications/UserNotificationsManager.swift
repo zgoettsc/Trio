@@ -160,7 +160,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             categories.update(with: NotificationCategoryFactory.createHighAlertCategory())
             categories.update(with: NotificationCategoryFactory.createLowAlertCategory())
             categories.update(with: NotificationCategoryFactory.createRiseCheckCategory())
-            categories.update(with: NotificationCategoryFactory.createMedReminderCategory())
+            categories.update(with: NotificationCategoryFactory.createMedsCategory())
             categories.update(with: NotificationCategoryFactory.createOverrideReminderCategory())
             // UNUserNotificationCenter methods should be called on main thread
             Task { @MainActor [weak self] in
@@ -363,7 +363,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             let night = NightConfig.current.isNight(now)
 
             remindPodChangeIfNeeded(now: now)
-            remindMedicationIfNeeded(now: now)
+            remindMedicationsIfNeeded(now: now)
             await remindOverrideStillOnIfNeeded(now: now)
             await checkUnexplainedHigh(now: now, glucose: Int(lastReading))
 
@@ -849,22 +849,24 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         ])
     }
 
-    /// Once a day, at the hour set, if today's dose of the named medication has not been logged:
-    /// a prompt on the watch with one press to log it, then the phone notification with a
-    /// "Took it" button if the watch does not show it. A record only; nothing is dosed.
-    private func remindMedicationIfNeeded(now: Date) {
-        guard HealthLogConfig.reminderDue(now: now), let label = HealthLogConfig.medLabel else { return }
-        UserDefaults.standard.set(HealthLogConfig.dayKey(now), forKey: HealthLogConfig.lastRemindedKey)
+    /// Medication reminders from the plan set up in Z-Score: at a group's time, if any of its
+    /// items is not logged today, the watch asks (START = took all), then the phone if the watch
+    /// does not show it. Not answered: asked once more after 30 minutes. A record only.
+    private func remindMedicationsIfNeeded(now: Date) {
+        guard let due = MedStore.nextPrompt(now: now) else { return }
+        MedStore.notePrompted(due.group.id, now: now, again: due.again)
 
+        let names = due.remaining.map(\.name).joined(separator: ", ")
         let content = UNMutableNotificationContent()
-        content.title = "\(label)?"
-        content.body = "Press Took it to log today's dose."
+        content.title = due.group.name
+        content.body = due.remaining.count == 1 && names == due.group.name ? "Time to take it." : names
         content.sound = .default
         content.categoryIdentifier = NotificationCategoryIdentifier.trioMedReminder.rawValue
+        content.userInfo[MedStore.groupInfoKey] = due.group.id
         var trigger: UNNotificationTrigger?
         if AlertDeliveryConfig.watchFirst, let garmin = serviceResolver?.resolve(GarminManager.self) {
             let alertID = UUID().uuidString
-            if garmin.sendAlert(kind: "med", level: 1, text: content.title, id: alertID) {
+            if garmin.sendMedsPrompt(group: due.group, remaining: due.remaining, id: alertID) {
                 pendingWatchAlertID = alertID
                 pendingWatchAlertIdentifier = Identifier.alertMessageNotification.rawValue + content.body
                 trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
@@ -1424,10 +1426,27 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
             return
         }
 
-        // Medication reminder: "Took it" logs today's dose. A record only.
-        if actionID == HealthLogConfig.tookAction {
-            if let label = HealthLogConfig.medLabel {
-                serviceResolver?.resolve(GarminManager.self)?.logHealth(name: label, source: "phone", at: Date())
+        // Medication reminder. "Took all" logs every item of the group not yet logged today;
+        // "Snooze 1 hour" asks again in an hour; a tap opens today's list. Records only.
+        if let groupID = userInfo[MedStore.groupInfoKey] as? String {
+            let now = Date()
+            if actionID == MedStore.tookAllAction {
+                if let group = MedStore.plan?.groups.first(where: { $0.id == groupID }) {
+                    let left = MedStore.remaining(group, now: now).map(\.id)
+                    serviceResolver?.resolve(GarminManager.self)?.logMeds(items: left, source: "phone", at: now)
+                }
+                MedStore.noteAnswered(groupID, now: now)
+            } else if actionID == MedStore.snoozeAction {
+                MedStore.snooze(groupID, until: now.addingTimeInterval(3600), now: now)
+            } else {
+                MedStore.noteAnswered(groupID, now: now)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let router = self.router
+                    router?.mainSecondaryModalView.send(AnyView(NavigationStack {
+                        MedicationsTodayView(onDone: { router?.mainSecondaryModalView.send(nil) })
+                    }))
+                }
             }
             completionHandler()
             return
@@ -2554,36 +2573,84 @@ enum PodAlertInfo {
     }
 }
 
-// MARK: - Health log and the medication reminder
+// MARK: - Health log and medications
 
-/// Things logged from the watch that are not about glucose (alcohol, feeling ill, a dose of a
-/// medication taken irregularly). A log is a record only: it changes nothing in dosing.
+/// Things logged from the watch that are not about glucose (alcohol, feeling ill). A log is a
+/// record only: it changes nothing in dosing.
 enum HealthLogConfig {
     static let itemsKey = "HealthLog.items"
-    static let medNameKey = "HealthLog.medName"
-    static let medEnabledKey = "HealthLog.medReminderEnabled"
-    static let medHourKey = "HealthLog.medReminderHour"
-    static let lastTakenKey = "HealthLog.lastTakenDay"
-    static let lastRemindedKey = "HealthLog.lastRemindedDay"
     static let defaultItems = "Alcohol, Feeling ill"
-    static let tookAction = "Trio.med.took"
 
-    static var medName: String {
-        (UserDefaults.standard.string(forKey: medNameKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// The label a dose is logged under, or nil when no medication is named.
-    static var medLabel: String? {
-        let name = medName
-        return name.isEmpty ? nil : "Took \(name)"
-    }
-
-    /// The buttons the watch shows, the medication first.
+    /// The buttons the watch shows under the medications.
     static var buttons: [String] {
         let text = UserDefaults.standard.string(forKey: itemsKey) ?? defaultItems
-        var list = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if let med = medLabel, !list.contains(med) { list.insert(med, at: 0) }
+        let list = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return Array(list.prefix(12))
+    }
+}
+
+struct MedPlanItem: Codable {
+    let id: String
+    let name: String
+    let dose: String?
+}
+
+struct MedPlanRepeat: Codable {
+    /// "daily", "weekdays" (with `days`, 0 = Sunday) or "every" (with `every` days and an `anchor` day).
+    let kind: String
+    let days: [Int]?
+    let every: Int?
+    let anchor: String?
+}
+
+struct MedPlanGroup: Codable {
+    let id: String
+    let name: String
+    let items: [String]
+    let hour: Int
+    let minute: Int
+    let remind: Bool
+    let repeats: MedPlanRepeat
+}
+
+/// The medication plan as Z-Score hands it over: what he takes, the groups and their reminder
+/// times, and the doses logged on the dashboard in the last few days.
+struct MedPlan: Codable {
+    let items: [MedPlanItem]
+    let groups: [MedPlanGroup]
+    let taken: [String: [String: Double]]?
+    /// Doses undone on the dashboard: day, item, and when it was undone.
+    let undone: [String: [String: Double]]?
+    let updated: String?
+}
+
+/// Medications are set up in Z-Score, which stays the one source. Trio keeps the last copy of
+/// the plan, shows today's list on the phone and the watch, fires the reminders and records each
+/// dose. Nothing here touches insulin dosing.
+enum MedStore {
+    static let planKey = "MedPlan.json"
+    static let fetchedKey = "MedPlan.fetchedAt"
+    static let statusKey = "MedPlan.status"
+    static let takenKey = "MedPlan.taken"
+    static let stateKey = "MedPlan.state"
+    static let enabledKey = "MedPlan.remindersEnabled"
+    static let tookAllAction = "Trio.meds.all"
+    static let snoozeAction = "Trio.meds.snooze60"
+    static let groupInfoKey = "medGroup"
+    static let repeatAfter: TimeInterval = 30 * 60
+
+    static var remindersEnabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
+
+    static var plan: MedPlan? {
+        guard let text = UserDefaults.standard.string(forKey: planKey), let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(MedPlan.self, from: data)
+    }
+
+    /// Keeps a fresh copy of the plan. Text that does not read as a plan is ignored.
+    static func save(json: String) {
+        guard let data = json.data(using: .utf8), (try? JSONDecoder().decode(MedPlan.self, from: data)) != nil else { return }
+        UserDefaults.standard.set(json, forKey: planKey)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: fetchedKey)
     }
 
     static func dayKey(_ date: Date) -> String {
@@ -2593,20 +2660,183 @@ enum HealthLogConfig {
         return formatter.string(from: date)
     }
 
-    static func markTaken(_ date: Date) {
-        UserDefaults.standard.set(dayKey(date), forKey: lastTakenKey)
+    private static var localTaken: [String: [String: Double]] {
+        (UserDefaults.standard.dictionary(forKey: takenKey) as? [String: [String: Double]]) ?? [:]
     }
 
-    /// True when today's reminder is due: switched on, a medication named, the hour reached
-    /// (and not more than three hours past), no dose logged today and not yet reminded today.
-    static func reminderDue(now: Date) -> Bool {
-        let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: medEnabledKey), medLabel != nil else { return false }
-        let hour = (defaults.object(forKey: medHourKey) as? Int) ?? 21
-        let current = Calendar.current.component(.hour, from: now)
-        guard current >= hour, current < hour + 3 else { return false }
-        let today = dayKey(now)
-        return defaults.string(forKey: lastTakenKey) != today && defaults.string(forKey: lastRemindedKey) != today
+    /// When an item was logged on the day of `date`, here or on the dashboard; nil if it was not.
+    static func takenAt(_ item: String, on date: Date) -> Date? {
+        let day = dayKey(date)
+        // A dose undone on the dashboard cancels a log made here before the undo.
+        let undoneAt = plan?.undone?[day]?[item] ?? 0
+        let here = localTaken[day]?[item].flatMap { $0 > undoneAt ? $0 : nil }
+        let there = plan?.taken?[day]?[item]
+        guard let stamp = [here, there].compactMap({ $0 }).min() else { return nil }
+        return Date(timeIntervalSince1970: stamp)
+    }
+
+    /// Records doses taken now. Days older than four are dropped.
+    static func log(items: [String], at date: Date) {
+        var all = localTaken
+        let day = dayKey(date)
+        var today = all[day] ?? [:]
+        for item in items where today[item] == nil {
+            today[item] = date.timeIntervalSince1970
+        }
+        all[day] = today
+        let oldest = dayKey(date.addingTimeInterval(-4 * 86400))
+        all = all.filter { $0.key >= oldest }
+        UserDefaults.standard.set(all, forKey: takenKey)
+    }
+
+    static func isDue(_ group: MedPlanGroup, on date: Date) -> Bool {
+        let calendar = Calendar.current
+        switch group.repeats.kind {
+        case "weekdays":
+            return (group.repeats.days ?? []).contains(calendar.component(.weekday, from: date) - 1)
+        case "every":
+            let step = max(group.repeats.every ?? 1, 1)
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.dateFormat = "yyyy-MM-dd"
+            guard let anchor = formatter.date(from: group.repeats.anchor ?? "") else { return true }
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: anchor), to: calendar.startOfDay(for: date)).day ?? 0
+            return ((days % step) + step) % step == 0
+        default:
+            return true
+        }
+    }
+
+    /// The items of a group that have not been logged today.
+    static func remaining(_ group: MedPlanGroup, now: Date) -> [MedPlanItem] {
+        guard let plan else { return [] }
+        return group.items.compactMap { id in plan.items.first { $0.id == id } }.filter { takenAt($0.id, on: now) == nil }
+    }
+
+    // Per group and day: when it was last asked, whether it was asked a second time, whether
+    // it was answered, and a snooze time if one was chosen.
+    private static func state(_ group: String, now: Date) -> [String: Double] {
+        let all = (UserDefaults.standard.dictionary(forKey: stateKey) as? [String: [String: Double]]) ?? [:]
+        let today = Double(dayKey(now).replacingOccurrences(of: "-", with: "")) ?? 0
+        guard let saved = all[group], saved["day"] == today else { return ["day": today] }
+        return saved
+    }
+
+    private static func setState(_ group: String, _ value: [String: Double]) {
+        var all = (UserDefaults.standard.dictionary(forKey: stateKey) as? [String: [String: Double]]) ?? [:]
+        all[group] = value
+        UserDefaults.standard.set(all, forKey: stateKey)
+    }
+
+    /// When the group asks today: its set time, or the snooze time if one was chosen.
+    static func dueTime(_ group: MedPlanGroup, now: Date) -> Date {
+        let snoozed = state(group.id, now: now)["snoozedUntil"] ?? 0
+        if snoozed > 0 { return Date(timeIntervalSince1970: snoozed) }
+        return Calendar.current.date(bySettingHour: group.hour, minute: group.minute, second: 0, of: now) ?? now
+    }
+
+    /// The reminder to send now, if any: a group that is due today, has items not yet logged, has
+    /// reached its time, and has either not been asked yet or was asked 30 minutes ago and not
+    /// answered (asked again once, then left alone).
+    static func nextPrompt(now: Date) -> (group: MedPlanGroup, remaining: [MedPlanItem], again: Bool)? {
+        guard remindersEnabled, let plan else { return nil }
+        let due = plan.groups.filter { $0.remind && isDue($0, on: now) }.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
+        for group in due {
+            let left = remaining(group, now: now)
+            guard !left.isEmpty else { continue }
+            let at = dueTime(group, now: now)
+            guard now >= at else { continue }
+            let saved = state(group.id, now: now)
+            let asked = saved["promptedAt"] ?? 0
+            if asked < at.timeIntervalSince1970 {
+                return (group, left, false)
+            }
+            if (saved["answered"] ?? 0) == 0, (saved["again"] ?? 0) == 0, now.timeIntervalSince1970 - asked >= repeatAfter {
+                return (group, left, true)
+            }
+        }
+        return nil
+    }
+
+    static func notePrompted(_ group: String, now: Date, again: Bool) {
+        var saved = state(group, now: now)
+        saved["promptedAt"] = now.timeIntervalSince1970
+        if again { saved["again"] = 1 }
+        setState(group, saved)
+    }
+
+    /// He answered the reminder (took some or all, or opened the list): it does not ask again today.
+    static func noteAnswered(_ group: String, now: Date) {
+        var saved = state(group, now: now)
+        saved["answered"] = 1
+        setState(group, saved)
+    }
+
+    /// Ask again at `date` instead (a later time today).
+    static func snooze(_ group: String, until date: Date, now: Date) {
+        var saved = state(group, now: now)
+        saved["snoozedUntil"] = date.timeIntervalSince1970
+        saved["answered"] = 0
+        saved["again"] = 0
+        setState(group, saved)
+    }
+
+    /// The on-the-hour times left today, for the snooze picker (at most 12).
+    static func snoozeHours(now: Date) -> [Int] {
+        let hour = Calendar.current.component(.hour, from: now)
+        guard hour < 23 else { return [] }
+        return Array(((hour + 1) ... 23).prefix(12))
+    }
+
+    static func hourText(_ hour: Int) -> String {
+        "\(hour % 12 == 0 ? 12 : hour % 12) \(hour < 12 ? "am" : "pm")"
+    }
+
+    static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+
+    /// Today's list for the watch: groups due today (with a time), then single items.
+    static func watchPayload(now: Date) -> [String: Any] {
+        guard let plan else { return ["groups": [], "singles": []] }
+        func row(_ item: MedPlanItem) -> [String: Any] {
+            var entry: [String: Any] = ["id": item.id, "name": item.name, "dose": item.dose ?? ""]
+            if let at = takenAt(item.id, on: now) { entry["taken"] = timeText(at) }
+            return entry
+        }
+        var groups: [[String: Any]] = []
+        var grouped = Set<String>()
+        for group in plan.groups {
+            grouped.formUnion(group.items)
+            guard isDue(group, on: now) else { continue }
+            let items = group.items.compactMap { id in plan.items.first { $0.id == id } }
+            guard !items.isEmpty else { continue }
+            groups.append([
+                "id": group.id,
+                "name": group.name,
+                "time": group.remind ? timeText(dueTime(group, now: now)) : "",
+                "left": remaining(group, now: now).count,
+                "items": items.map(row)
+            ])
+        }
+        // Everything can also be logged on its own.
+        return ["groups": groups, "singles": plan.items.prefix(16).map(row), "hours": snoozeHours(now: now)]
+    }
+}
+
+extension NotificationCategoryFactory {
+    static func createMedsCategory() -> UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: NotificationCategoryIdentifier.trioMedReminder.rawValue,
+            actions: [
+                UNNotificationAction(identifier: MedStore.tookAllAction, title: "Took all", options: []),
+                UNNotificationAction(identifier: MedStore.snoozeAction, title: "Snooze 1 hour", options: [])
+            ],
+            intentIdentifiers: [],
+            options: []
+        )
     }
 }
 
@@ -2644,14 +2874,6 @@ extension NotificationCategoryFactory {
         )
     }
 
-    static func createMedReminderCategory() -> UNNotificationCategory {
-        UNNotificationCategory(
-            identifier: NotificationCategoryIdentifier.trioMedReminder.rawValue,
-            actions: [UNNotificationAction(identifier: HealthLogConfig.tookAction, title: "Took it", options: [])],
-            intentIdentifiers: [],
-            options: []
-        )
-    }
 }
 
 // MARK: - Alert sounds

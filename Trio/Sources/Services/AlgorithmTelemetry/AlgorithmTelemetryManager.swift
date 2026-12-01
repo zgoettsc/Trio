@@ -1239,7 +1239,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         "AlertNight.enabled", "AlertNight.startHour", "AlertNight.endHour",
         "RiseCheck.enabled", "RiseCheck.sensitivity",
         "AlertDelivery.watchFirst", "AlertSounds.enabled", "PodChange.remindersEnabled",
-        "HealthLog.medReminderEnabled", "HealthLog.medReminderHour",
+        "MedPlan.remindersEnabled",
         "OverrideReminder.enabled", "OverrideReminder.hours", "UnexplainedHigh.enabled"
     ]
 
