@@ -393,3 +393,4 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.965209100649998,"rate":0},"timestamp":"2026-12-01T23:37:02.447Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-01T23:47:00.361Z"}
 {"kind":"settingsChanged","payload":{"changes":"appDefaults.PodChange.lastReminder: 1796210266-1 -> 1796210270-1","count":1},"timestamp":"2026-12-01T23:51:27.080Z"}
+{"kind":"smbDelivered","payload":{"bg":121,"floorActivated":false,"insulinReq":0.25,"iob":3.623,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-12-01T23:57:00.171Z"}
