@@ -149,6 +149,90 @@ struct TelemetryConfigView: View {
             }
             .listRowBackground(Color.chart)
 
+            // MARK: Firestore
+            Section(
+                header: Text("Firestore Upload"),
+                footer: Text(
+                    "Sends the same data to a Firestore database as small, frequent uploads. Runs alongside the GitHub push. Needs Enable Telemetry on. The password is stored in the iOS Keychain."
+                )
+            ) {
+                Toggle("Upload to Firestore", isOn: $vm.fsEnabled)
+                    .onChange(of: vm.fsEnabled) { _, new in vm.saveFirestoreEnabled(new) }
+                HStack {
+                    Text("Project ID")
+                    Spacer()
+                    TextField("my-project-id", text: $vm.fsProjectId)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                HStack {
+                    Text("Web API Key")
+                    Spacer()
+                    TextField("AIza...", text: $vm.fsApiKey)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                HStack {
+                    Text("Email")
+                    Spacer()
+                    TextField("name@example.com", text: $vm.fsEmail)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.emailAddress)
+                }
+                HStack {
+                    Text("Password")
+                    Spacer()
+                    SecureField(vm.fsPasswordStored ? "Saved" : "Password", text: $vm.fsPassword)
+                        .multilineTextAlignment(.trailing)
+                }
+                Button(action: { vm.saveAndTestFirestore() }) {
+                    HStack {
+                        if vm.fsTesting {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Image(systemName: "checkmark.circle")
+                        }
+                        Text(vm.fsTesting ? "Testing..." : "Save and Test Connection")
+                    }
+                }
+                .disabled(vm.fsTesting)
+                if let result = vm.fsTestResult {
+                    Text(result).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .listRowBackground(Color.chart)
+
+            Section(header: Text("Firestore Status")) {
+                HStack {
+                    Text("Last Successful Upload")
+                    Spacer()
+                    Text(vm.fsLastUploadString).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text("Records Sent")
+                    Spacer()
+                    Text("\(vm.fsTotalRecords)").foregroundStyle(.secondary)
+                }
+                if let err = vm.fsLastError {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Last Error").foregroundStyle(.red)
+                        Text(err).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Button(action: { vm.resendFirestore() }) {
+                    HStack {
+                        Image(systemName: "arrow.clockwise")
+                        Text("Send Everything Again")
+                    }
+                }
+                .disabled(!vm.fsEnabled)
+            }
+            .listRowBackground(Color.chart)
+
             // MARK: Reset
             Section(footer: Text("Wipes all on-device telemetry files and clears push status. Does NOT touch the remote branch.")) {
                 Button(role: .destructive) {
@@ -192,6 +276,19 @@ private final class ViewModel: ObservableObject {
     @Published var lastError: String?
     @Published var includeGarmin: Bool = true
 
+    // Firestore
+    @Published var fsEnabled: Bool = false
+    @Published var fsProjectId: String = ""
+    @Published var fsApiKey: String = ""
+    @Published var fsEmail: String = ""
+    @Published var fsPassword: String = ""
+    @Published var fsPasswordStored: Bool = false
+    @Published var fsTesting: Bool = false
+    @Published var fsTestResult: String?
+    @Published var fsLastUploadString: String = "—"
+    @Published var fsLastError: String?
+    @Published var fsTotalRecords: Int = 0
+
     private let resolver: Resolver = TrioApp.resolver
     private lazy var settingsManager: SettingsManager? = resolver.resolve(SettingsManager.self)
     private lazy var keychain: Keychain? = resolver.resolve(Keychain.self)
@@ -213,6 +310,75 @@ private final class ViewModel: ObservableObject {
             lastPushString = "—"
         }
         isTokenConfigured = hasStoredToken()
+        reloadFirestore(includingFields: true)
+    }
+
+    private func reloadFirestore(includingFields: Bool) {
+        let defaults = UserDefaults.standard
+        let keys = AlgorithmTelemetryFirestoreUploader.Keys.self
+        if includingFields {
+            fsEnabled = defaults.bool(forKey: keys.enabled)
+            fsProjectId = AlgorithmTelemetryFirestoreUploader.projectId
+            fsApiKey = AlgorithmTelemetryFirestoreUploader.apiKey
+            fsEmail = AlgorithmTelemetryFirestoreUploader.email
+        }
+        let storedPassword: String? = keychain?.getValue(String.self, forKey: keys.password)
+        fsPasswordStored = storedPassword?.isEmpty == false
+        fsLastError = defaults.string(forKey: keys.lastError)
+        fsTotalRecords = defaults.integer(forKey: keys.totalRecords)
+        if let date = defaults.object(forKey: keys.lastUpload) as? Date {
+            let f = DateFormatter()
+            f.dateStyle = .short
+            f.timeStyle = .short
+            fsLastUploadString = f.string(from: date)
+        } else {
+            fsLastUploadString = "—"
+        }
+    }
+
+    func saveFirestoreEnabled(_ value: Bool) {
+        UserDefaults.standard.set(value, forKey: AlgorithmTelemetryFirestoreUploader.Keys.enabled)
+        if value {
+            Task {
+                await telemetry?.pushNow()
+            }
+        }
+    }
+
+    func saveAndTestFirestore() {
+        let defaults = UserDefaults.standard
+        let keys = AlgorithmTelemetryFirestoreUploader.Keys.self
+        fsProjectId = fsProjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        fsApiKey = fsApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        fsEmail = fsEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaults.set(fsProjectId, forKey: keys.projectId)
+        defaults.set(fsApiKey, forKey: keys.apiKey)
+        defaults.set(fsEmail, forKey: keys.email)
+        if !fsPassword.isEmpty {
+            keychain?.setValue(fsPassword, forKey: keys.password)
+            fsPassword = ""
+        }
+        guard let keychain else {
+            fsTestResult = "Keychain not available."
+            return
+        }
+        fsTesting = true
+        fsTestResult = nil
+        Task {
+            let result = await AlgorithmTelemetryFirestoreUploader.shared.testConnection(keychain: keychain)
+            fsTestResult = result
+            fsTesting = false
+            reloadFirestore(includingFields: false)
+        }
+    }
+
+    func resendFirestore() {
+        AlgorithmTelemetryFirestoreUploader.shared.resetProgress()
+        fsTestResult = "Sending everything on the phone again. This takes a few minutes."
+        Task {
+            await telemetry?.pushNow()
+            reloadFirestore(includingFields: false)
+        }
     }
 
     func saveToken() {
@@ -268,6 +434,9 @@ private final class ViewModel: ObservableObject {
             await telemetry?.pushNow()
             isPushing = false
             reload()
+            // The Firestore upload starts a few seconds after the trigger; show its result.
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            reloadFirestore(includingFields: false)
         }
     }
 
