@@ -227,3 +227,5 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.15,"finished":true,"minutes":14.9881888171,"rate":0.7},"timestamp":"2026-12-01T15:56:58.634Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0},"timestamp":"2026-12-01T16:11:57.927Z"}
 {"kind":"settingsChanged","payload":{"changes":"algorithm.autosens_max: 1.4 -> 1.2; therapy.isf: [{\"startMinutes\":0,\"value\":77},{\"startMinutes\":360,\"value\":70},{\"startMinutes\":570,\"value\":85},{\"startMinutes\":960,\"value\":70}] -> [{\"startMinutes\":0,\"value\":77},{\"startMinutes\":360,\"value\":70},{\"startMinutes\":570,\"value\":85},{\"startMinutes\":960,\"value\":77}]","count":2},"timestamp":"2026-12-01T16:16:01.309Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.0104672670333334,"rate":0},"timestamp":"2026-12-01T16:11:57.927Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.75},"timestamp":"2026-12-01T16:16:58.556Z"}
