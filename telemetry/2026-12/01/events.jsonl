@@ -388,3 +388,7 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.0120598336,"rate":0},"timestamp":"2026-12-01T23:27:01.720Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-01T23:37:02.447Z"}
 {"kind":"glucoseAlertSent","payload":{"hardStop":1796210270.24291,"stage":1,"type":"podChange"},"timestamp":"2026-12-01T23:41:57.338Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"E3DAC2FD-278F-4C4A-8738-4C959B9DE295","type":"watchSeen"},"timestamp":"2026-12-01T23:42:06.493Z"}
+{"kind":"smbDelivered","payload":{"bg":120,"floorActivated":false,"insulinReq":0.12,"iob":3.9510000000000005,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-12-01T23:46:59.976Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.965209100649998,"rate":0},"timestamp":"2026-12-01T23:37:02.447Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-01T23:47:00.361Z"}
