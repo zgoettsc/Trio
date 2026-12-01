@@ -520,6 +520,15 @@ extension BaseDeviceDataManager: PumpManagerDelegate {
                 $0.pumpReservoirDidChange(Decimal(reservoir))
             }
 
+            // The pod's own alert settings and reservoir, for the watch's POD marker and the
+            // dashboard upload. Read from the saved state; display only.
+            let podRaw = omni.rawState
+            PodAlertInfo.note(
+                reminderOffset: omni.state.podState == nil ? nil : podRaw["scheduledExpirationReminderOffset"] as? TimeInterval,
+                lowReservoir: podRaw["lowReservoirReminderValue"] as? Double,
+                reservoir: Decimal(reservoirVal) > 50.0 ? nil : Double(reservoirVal)
+            )
+
             // manual temp basal on
             if let tempBasal = omni.state.podState?.unfinalizedTempBasal, !tempBasal.isFinished(),
                !tempBasal.automatic

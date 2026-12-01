@@ -33,6 +33,13 @@ extension GlucoseNotificationSettings {
         @AppStorage(RiseCheckConfig.enabledKey) private var riseCheckEnabled: Bool = true
         @AppStorage(RiseCheckConfig.sensitivityKey) private var riseCheckSensitivity: Int = 0
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
+        @AppStorage(OverrideReminderConfig.enabledKey) private var overrideReminderEnabled: Bool = true
+        @AppStorage(OverrideReminderConfig.hoursKey) private var overrideReminderHours: Int = 4
+        @AppStorage(UnexplainedHighConfig.enabledKey) private var unexplainedHighEnabled: Bool = false
+        @AppStorage(HealthLogConfig.itemsKey) private var healthLogItems: String = HealthLogConfig.defaultItems
+        @AppStorage(MedStore.enabledKey) private var medRemindersEnabled: Bool = true
+        @AppStorage(MedStore.statusKey) private var medPlanStatus: String = ""
+        @AppStorage(MedStore.fetchedKey) private var medPlanFetched: Double = 0
 
         private var glucoseFormatter: NumberFormatter {
             let formatter = NumberFormatter()
@@ -466,6 +473,39 @@ extension GlucoseNotificationSettings {
                     .lineLimit(nil)
                     .font(.footnote)
                     .foregroundColor(.secondary)
+
+                    Group {
+                        Text("Check-ins").font(.headline).padding(.top)
+                        Toggle("Ask if an override with no end time is still needed", isOn: $overrideReminderEnabled)
+                        Stepper("After \(overrideReminderHours) hours", value: $overrideReminderHours, in: 1 ... 24)
+                        Toggle("Ask about a long high with nothing logged", isOn: $unexplainedHighEnabled)
+                        Text(
+                            "Still on: one prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. Long high: one question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. Both are questions; neither changes anything by itself."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
+
+                    Group {
+                        Text("Medications and health log").font(.headline).padding(.top)
+                        Toggle("Medication reminders", isOn: $medRemindersEnabled)
+                        NavigationLink("Medications today") { MedicationsTodayView() }
+                        Text(
+                            medPlanStatus.isEmpty
+                                ? (medPlanFetched > 0 ? "Plan copied from Z-Score at \(MedStore.timeText(Date(timeIntervalSince1970: medPlanFetched)))." : "No plan copied from Z-Score yet.")
+                                : medPlanStatus
+                        )
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        TextField("Other watch buttons, separated by commas", text: $healthLogItems)
+                        Text(
+                            "Your medications, groups and reminder times are set up in Z-Score and copied here; if the phone is offline the last copy is used. A reminder goes to the watch first, then the phone; if it is not answered it asks once more after 30 minutes. Every press is a record only and changes nothing in dosing."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
                 }
                 .padding(.vertical)
             }.listRowBackground(Color.chart)
@@ -636,3 +676,117 @@ struct AlertHistoryView: View {
     }
 }
 
+// MARK: - Medications today
+
+/// Today's medications from the plan set up in Z-Score: tap a circle to log a dose, "Took all"
+/// for a group, and a snooze to a later hour. A record only; nothing here changes dosing.
+struct MedicationsTodayView: View {
+    var onDone: (() -> Void)?
+    @State private var refresh = 0
+
+    private func log(_ items: [String], group: String?) {
+        let now = Date()
+        TrioApp.resolver.resolve(GarminManager.self)?.logMeds(items: items, source: "phone", at: now)
+        if let group { MedStore.noteAnswered(group, now: now) }
+        refresh += 1
+    }
+
+    private func detail(_ item: MedPlanItem, taken: Date?) -> String {
+        let dose = item.dose ?? ""
+        guard let taken else { return dose.isEmpty ? "tap to log" : dose }
+        let when = "taken " + MedStore.timeText(taken)
+        return dose.isEmpty ? when : dose + " · " + when
+    }
+
+    private func tookLabel(left: Int, of total: Int) -> String {
+        left == total ? "Took all" : "Took the other \(left)"
+    }
+
+    private func items(of group: MedPlanGroup) -> [MedPlanItem] {
+        let all = MedStore.plan?.items ?? []
+        return group.items.compactMap { id in all.first { $0.id == id } }
+    }
+
+    @ViewBuilder private func row(_ item: MedPlanItem, group: String?) -> some View {
+        let taken = MedStore.takenAt(item.id, on: Date())
+        Button {
+            if taken == nil { log([item.id], group: group) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: taken == nil ? "circle" : "checkmark.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(taken == nil ? .secondary : .green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).foregroundColor(.primary)
+                    Text(detail(item, taken: taken))
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let now = Date()
+        let plan = MedStore.plan
+        let groups = (plan?.groups ?? []).filter { MedStore.isDue($0, on: now) }
+        let grouped = Set((plan?.groups ?? []).flatMap(\.items))
+        let loose = (plan?.items ?? []).filter { !grouped.contains($0.id) }
+        List {
+            if plan == nil {
+                Text("No medication plan has been copied from Z-Score yet. Set up your medications there (Log > Medications).")
+                    .foregroundColor(.secondary)
+            }
+            ForEach(groups, id: \.id) { group in
+                let left = MedStore.remaining(group, now: now)
+                Section {
+                    ForEach(items(of: group), id: \.id) { item in
+                        row(item, group: group.id)
+                    }
+                    if !left.isEmpty {
+                        Button(tookLabel(left: left.count, of: group.items.count)) {
+                            log(left.map(\.id), group: group.id)
+                        }
+                        if group.remind, !MedStore.snoozeHours(now: now).isEmpty {
+                            Menu("Snooze the reminder until…") {
+                                ForEach(MedStore.snoozeHours(now: now), id: \.self) { hour in
+                                    Button(MedStore.hourText(hour)) {
+                                        if let until = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) {
+                                            MedStore.snooze(group.id, until: until, now: Date())
+                                            refresh += 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text(group.remind ? "\(group.name) · \(MedStore.timeText(MedStore.dueTime(group, now: now)))" : group.name)
+                }
+            }
+            if !loose.isEmpty {
+                Section {
+                    ForEach(loose, id: \.id) { item in
+                        row(item, group: nil)
+                    }
+                } header: {
+                    Text("No reminder")
+                }
+            }
+            Section {
+                Text("Set up in Z-Score. To undo a dose, use Z-Score. Nothing here changes dosing.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .id(refresh)
+        .navigationTitle("Medications")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if let onDone {
+                    Button("Done") { onDone() }
+                }
+            }
+        }
+    }
+}

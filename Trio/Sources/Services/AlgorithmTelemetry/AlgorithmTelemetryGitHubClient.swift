@@ -514,6 +514,9 @@ final class AlgorithmTelemetryFirestoreUploader {
 
         var more = false
         var failed = false
+        // The medication plan set up in Z-Score is read back on the same occasion. Its own
+        // failure never stops the upload.
+        await fetchMedPlan(keychain: keychain)
         do {
             more = try await run(files: files, keychain: keychain)
             UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
@@ -529,6 +532,49 @@ final class AlgorithmTelemetryFirestoreUploader {
         }
         if failed { return false }
         return more || again
+    }
+
+    /// Reads `users/{uid}/meta/medPlan`, which Z-Score writes: one text field holding the plan.
+    /// At most once every two minutes. What happened is kept as a short line for the settings page.
+    func fetchMedPlan(keychain: Keychain) async {
+        let defaults = UserDefaults.standard
+        let lastTry = defaults.double(forKey: "MedPlan.lastTry")
+        guard Date().timeIntervalSince1970 - lastTry > 120 else { return }
+        defaults.set(Date().timeIntervalSince1970, forKey: "MedPlan.lastTry")
+        do {
+            let projectId = Self.projectId
+            guard !projectId.isEmpty else { return }
+            let user = try await signedIn(keychain: keychain, forcePassword: false)
+            guard let url = URL(
+                string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/users/\(user.uid)/meta/medPlan"
+            ) else { return }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            request.setValue("Bearer \(user.idToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 {
+                defaults.set("No plan yet: set up medications in Z-Score", forKey: MedStore.statusKey)
+                return
+            }
+            guard status == 200 else {
+                defaults.set(status == 403 ? "Not allowed to read the plan (database rules)" : "Could not read the plan (\(status))", forKey: MedStore.statusKey)
+                return
+            }
+            guard let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let fields = document["fields"] as? [String: Any],
+                  let holder = fields["json"] as? [String: Any],
+                  let json = holder["stringValue"] as? String
+            else {
+                defaults.set("The plan could not be read", forKey: MedStore.statusKey)
+                return
+            }
+            MedStore.save(json: json)
+            defaults.removeObject(forKey: MedStore.statusKey)
+        } catch {
+            defaults.set("Could not reach the database", forKey: MedStore.statusKey)
+        }
     }
 
     /// Signs in fresh with the stored email and password and writes one test record, which
