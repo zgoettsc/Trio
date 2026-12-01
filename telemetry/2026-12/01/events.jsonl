@@ -155,3 +155,5 @@
 {"kind":"watchAteLabel","payload":{"bgAtLog":120,"minutesAgo":0,"size":"small","source":"watch","speed":"normal"},"timestamp":"2026-12-01T12:59:48.008Z"}
 {"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-01T12:59:57.558Z"}
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":1.75},"timestamp":"2026-12-01T13:00:21.389Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":4.940685949716666,"rate":0.65},"timestamp":"2026-12-01T12:57:00.528Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-01T13:01:56.970Z"}
