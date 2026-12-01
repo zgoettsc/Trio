@@ -1216,8 +1216,31 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
             "branch": BuildDetails.shared.branchAndSha
         ]
         full["app"] = app
+
+        // The pod's own alert settings, and the alert switches, so the dashboard shows the same warnings.
+        var pod: [String: Any] = [:]
+        if let offset = PodAlertInfo.reminderOffset { pod["expirationReminderHours"] = (offset / 3600).rounded() }
+        if let limit = PodAlertInfo.lowReservoirUnits { pod["lowReservoirUnits"] = limit }
+        if !pod.isEmpty { full["pod"] = pod }
+        var alerts: [String: Any] = [:]
+        for key in Self.alertSwitchKeys {
+            if let value = UserDefaults.standard.object(forKey: key), value is NSNumber || value is String {
+                alerts[key.replacingOccurrences(of: ".", with: "_")] = value
+            }
+        }
+        if !alerts.isEmpty { full["alerts"] = alerts }
         return full
     }
+
+    /// The alert switches and limits kept in user defaults.
+    private static let alertSwitchKeys = [
+        "HighAlert.stepEnabled", "HighAlert.stepSize", "HighAlert.timeEnabled", "HighAlert.repeatHours",
+        "LowAlert.levelsEnabled", "LowAlert.step", "LowAlert.holdMinutes",
+        "AlertNight.enabled", "AlertNight.startHour", "AlertNight.endHour",
+        "RiseCheck.enabled", "RiseCheck.sensitivity",
+        "AlertDelivery.watchFirst", "AlertSounds.enabled", "PodChange.remindersEnabled",
+        "HealthLog.medReminderEnabled", "HealthLog.medReminderHour"
+    ]
 
     /// One line per setting ("algorithm.max_iob" -> "10"), for comparing with the last time.
     private static func flatten(_ value: Any, path: String, into result: inout [String: String]) {
@@ -1332,14 +1355,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         // Alert limits and the alert switches, so it is known which rules were in force.
         current["alert.lowLimit"] = "\(settingsManager.settings.lowGlucose)"
         current["alert.highLimit"] = "\(settingsManager.settings.highGlucose)"
-        let alertKeys = [
-            "HighAlert.stepEnabled", "HighAlert.stepSize", "HighAlert.timeEnabled", "HighAlert.repeatHours",
-            "LowAlert.levelsEnabled", "LowAlert.step", "LowAlert.holdMinutes",
-            "AlertNight.enabled", "AlertNight.startHour", "AlertNight.endHour",
-            "RiseCheck.enabled", "RiseCheck.sensitivity",
-            "AlertDelivery.watchFirst", "AlertSounds.enabled", "PodChange.remindersEnabled"
-        ]
-        for key in alertKeys {
+        for key in Self.alertSwitchKeys {
             if let value = UserDefaults.standard.object(forKey: key) {
                 current["alert.\(key)"] = "\(value)"
             } else {

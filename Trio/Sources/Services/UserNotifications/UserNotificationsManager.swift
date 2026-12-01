@@ -160,6 +160,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             categories.update(with: NotificationCategoryFactory.createHighAlertCategory())
             categories.update(with: NotificationCategoryFactory.createLowAlertCategory())
             categories.update(with: NotificationCategoryFactory.createRiseCheckCategory())
+            categories.update(with: NotificationCategoryFactory.createMedReminderCategory())
             // UNUserNotificationCenter methods should be called on main thread
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -361,6 +362,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             let night = NightConfig.current.isNight(now)
 
             remindPodChangeIfNeeded(now: now)
+            remindMedicationIfNeeded(now: now)
 
             // High alerts: one alert when a high starts, then again only on a
             // further step up or after the repeat time (each can be switched
@@ -739,6 +741,37 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             "stage": .double(Double(stage)),
             "hardStop": .double(plan.hardStop.timeIntervalSince1970)
         ])
+    }
+
+    /// Once a day, at the hour set, if today's dose of the named medication has not been logged:
+    /// a prompt on the watch with one press to log it, then the phone notification with a
+    /// "Took it" button if the watch does not show it. A record only; nothing is dosed.
+    private func remindMedicationIfNeeded(now: Date) {
+        guard HealthLogConfig.reminderDue(now: now), let label = HealthLogConfig.medLabel else { return }
+        UserDefaults.standard.set(HealthLogConfig.dayKey(now), forKey: HealthLogConfig.lastRemindedKey)
+
+        let content = UNMutableNotificationContent()
+        content.title = "\(label)?"
+        content.body = "Press Took it to log today's dose."
+        content.sound = .default
+        content.categoryIdentifier = NotificationCategoryIdentifier.trioMedReminder.rawValue
+        var trigger: UNNotificationTrigger?
+        if AlertDeliveryConfig.watchFirst, let garmin = serviceResolver?.resolve(GarminManager.self) {
+            let alertID = UUID().uuidString
+            if garmin.sendAlert(kind: "med", level: 1, text: content.title, id: alertID) {
+                pendingWatchAlertID = alertID
+                pendingWatchAlertIdentifier = Identifier.alertMessageNotification.rawValue + content.body
+                trigger = UNTimeIntervalNotificationTrigger(timeInterval: AlertDeliveryConfig.watchWait, repeats: false)
+            }
+        }
+        addRequest(
+            identifier: .alertMessageNotification,
+            content: content,
+            deleteOld: true,
+            trigger: trigger,
+            messageType: .info,
+            messageSubtype: .misc
+        )
     }
 
     /// The most recent rescue or "ate" label inside the last `withinMinutes`, if any.
@@ -1274,6 +1307,15 @@ extension BaseUserNotificationsManager: UNUserNotificationCenterDelegate {
         let actionID = response.actionIdentifier
         let userInfo = response.notification.request.content.userInfo
         let alertKind = userInfo[HighAlertPolicy.kindKey] as? String
+
+        // Medication reminder: "Took it" logs today's dose. A record only.
+        if actionID == HealthLogConfig.tookAction {
+            if let label = HealthLogConfig.medLabel {
+                serviceResolver?.resolve(GarminManager.self)?.logHealth(name: label, source: "phone", at: Date())
+            }
+            completionHandler()
+            return
+        }
 
         // Low alert buttons: "Got it" and the rescue amounts.
         if let lowAction = LowAlertAction(rawValue: actionID) {
@@ -2335,6 +2377,131 @@ enum PodChangePolicy {
             noon = previous
         }
         return Plan(hardStop: hardStop, showFrom: noon, nightStart: nightStart)
+    }
+}
+
+// MARK: - The pod's own alerts
+
+/// What the pod's own alerts are set to and what its reservoir last read, kept where the watch,
+/// the dashboard upload and the reminders can read them without touching the pump manager.
+/// Written by the device manager each time the pod reports its state. Display and upload only.
+enum PodAlertInfo {
+    static let reminderOffsetKey = "PodAlert.expirationReminderOffset"
+    static let lowReservoirKey = "PodAlert.lowReservoirUnits"
+    static let reservoirKey = "PodAlert.reservoirUnits"
+
+    /// `reservoir` is nil while the pod holds more than 50 U (it reports no number above that).
+    static func note(reminderOffset: TimeInterval?, lowReservoir: Double?, reservoir: Double?) {
+        let defaults = UserDefaults.standard
+        let offset = reminderOffset ?? 0
+        if defaults.double(forKey: reminderOffsetKey) != offset { defaults.set(offset, forKey: reminderOffsetKey) }
+        let limit = lowReservoir ?? 0
+        if defaults.double(forKey: lowReservoirKey) != limit { defaults.set(limit, forKey: lowReservoirKey) }
+        let level = reservoir ?? -1
+        if (defaults.object(forKey: reservoirKey) as? Double) != level { defaults.set(level, forKey: reservoirKey) }
+    }
+
+    /// Seconds before expiry at which the pod starts its reminder beeps; nil when none is set.
+    static var reminderOffset: TimeInterval? {
+        let value = UserDefaults.standard.double(forKey: reminderOffsetKey)
+        return value > 0 ? value : nil
+    }
+
+    /// The reservoir level at which the pod starts its low-reservoir beeps; nil when unknown.
+    static var lowReservoirUnits: Double? {
+        let value = UserDefaults.standard.double(forKey: lowReservoirKey)
+        return value > 0 ? value : nil
+    }
+
+    /// Units left, when the pod reports a number (50 U or less).
+    static var reservoirUnits: Double? {
+        guard let value = UserDefaults.standard.object(forKey: reservoirKey) as? Double, value >= 0 else { return nil }
+        return value
+    }
+
+    /// True when the pod has reported that it holds more than 50 U.
+    static var reservoirOver50: Bool {
+        guard let value = UserDefaults.standard.object(forKey: reservoirKey) as? Double else { return false }
+        return value < 0
+    }
+
+    /// True once the pod's own beeps have started: its expiry reminder time has passed, or
+    /// the reservoir is at or under its low-reservoir limit.
+    static func podBeeping(expiresAt: Date?, now: Date = Date()) -> Bool {
+        if let expiresAt, let offset = reminderOffset, now >= expiresAt.addingTimeInterval(-offset) {
+            return true
+        }
+        if let level = reservoirUnits, let limit = lowReservoirUnits, level <= limit {
+            return true
+        }
+        return false
+    }
+}
+
+// MARK: - Health log and the medication reminder
+
+/// Things logged from the watch that are not about glucose (alcohol, feeling ill, a dose of a
+/// medication taken irregularly). A log is a record only: it changes nothing in dosing.
+enum HealthLogConfig {
+    static let itemsKey = "HealthLog.items"
+    static let medNameKey = "HealthLog.medName"
+    static let medEnabledKey = "HealthLog.medReminderEnabled"
+    static let medHourKey = "HealthLog.medReminderHour"
+    static let lastTakenKey = "HealthLog.lastTakenDay"
+    static let lastRemindedKey = "HealthLog.lastRemindedDay"
+    static let defaultItems = "Alcohol, Feeling ill"
+    static let tookAction = "Trio.med.took"
+
+    static var medName: String {
+        (UserDefaults.standard.string(forKey: medNameKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The label a dose is logged under, or nil when no medication is named.
+    static var medLabel: String? {
+        let name = medName
+        return name.isEmpty ? nil : "Took \(name)"
+    }
+
+    /// The buttons the watch shows, the medication first.
+    static var buttons: [String] {
+        let text = UserDefaults.standard.string(forKey: itemsKey) ?? defaultItems
+        var list = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if let med = medLabel, !list.contains(med) { list.insert(med, at: 0) }
+        return Array(list.prefix(12))
+    }
+
+    static func dayKey(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    static func markTaken(_ date: Date) {
+        UserDefaults.standard.set(dayKey(date), forKey: lastTakenKey)
+    }
+
+    /// True when today's reminder is due: switched on, a medication named, the hour reached
+    /// (and not more than three hours past), no dose logged today and not yet reminded today.
+    static func reminderDue(now: Date) -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: medEnabledKey), medLabel != nil else { return false }
+        let hour = (defaults.object(forKey: medHourKey) as? Int) ?? 21
+        let current = Calendar.current.component(.hour, from: now)
+        guard current >= hour, current < hour + 3 else { return false }
+        let today = dayKey(now)
+        return defaults.string(forKey: lastTakenKey) != today && defaults.string(forKey: lastRemindedKey) != today
+    }
+}
+
+extension NotificationCategoryFactory {
+    static func createMedReminderCategory() -> UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: NotificationCategoryIdentifier.trioMedReminder.rawValue,
+            actions: [UNNotificationAction(identifier: HealthLogConfig.tookAction, title: "Took it", options: [])],
+            intentIdentifiers: [],
+            options: []
+        )
     }
 }
 

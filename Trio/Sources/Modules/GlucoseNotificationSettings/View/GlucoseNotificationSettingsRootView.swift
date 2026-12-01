@@ -33,6 +33,10 @@ extension GlucoseNotificationSettings {
         @AppStorage(RiseCheckConfig.enabledKey) private var riseCheckEnabled: Bool = true
         @AppStorage(RiseCheckConfig.sensitivityKey) private var riseCheckSensitivity: Int = 0
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
+        @AppStorage(HealthLogConfig.itemsKey) private var healthLogItems: String = HealthLogConfig.defaultItems
+        @AppStorage(HealthLogConfig.medNameKey) private var healthLogMedName: String = ""
+        @AppStorage(HealthLogConfig.medEnabledKey) private var healthLogMedReminder: Bool = false
+        @AppStorage(HealthLogConfig.medHourKey) private var healthLogMedHour: Int = 21
 
         private var glucoseFormatter: NumberFormatter {
             let formatter = NumberFormatter()
@@ -466,6 +470,24 @@ extension GlucoseNotificationSettings {
                     .lineLimit(nil)
                     .font(.footnote)
                     .foregroundColor(.secondary)
+
+                    Group {
+                        Text("Health log on the watch").font(.headline).padding(.top)
+                        TextField("Buttons, separated by commas", text: $healthLogItems)
+                        TextField("Medication to log (optional)", text: $healthLogMedName)
+                        Toggle("Remind me if it is not logged", isOn: $healthLogMedReminder)
+                        Stepper(
+                            "Remind at \(healthLogMedHour == 0 ? 12 : (healthLogMedHour > 12 ? healthLogMedHour - 12 : healthLogMedHour)) \(healthLogMedHour < 12 ? "am" : "pm")",
+                            value: $healthLogMedHour,
+                            in: 0 ... 23
+                        )
+                        Text(
+                            "The Trio Log watch app gets a Health log menu with these buttons. A press is a record only: it is uploaded for the dashboard and changes nothing in dosing. If a medication is named and the reminder is on, the watch asks once a day at that hour unless today's dose is already logged."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
                 }
                 .padding(.vertical)
             }.listRowBackground(Color.chart)

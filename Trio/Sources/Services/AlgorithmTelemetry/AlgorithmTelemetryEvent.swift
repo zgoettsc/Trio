@@ -43,6 +43,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case watchNotEatLabel // "Didn't eat" tapped on the Trio Log watch app: label only
     case glucoseAlertSent // a high or low glucose alert was posted; payload has type, reason and glucose
     case glucoseAlertSnoozed // alerts were snoozed (type "high" or "general"); payload has minutes and until
+    case healthLog // a health log entry from the watch or a reminder ("Alcohol", "Took Atorvastatin"); a record only, nothing dosed
     case settingsChanged // a dosing-relevant setting changed; payload lists each as "name: old -> new"
     case pumpTempBasal // a temp basal as the pump reports it: at start (rate, minutes, finished false) and at its end (also deliveredUnits, finished true)
     case pumpSuspended // insulin delivery suspended
@@ -187,6 +188,11 @@ struct AlgorithmTelemetryLoopSample: Codable {
 
     // Full oref reason string — invaluable for debugging
     let reason: String?
+
+    // The pod's reservoir as it last reported it: units when 50 U or less, otherwise only the
+    // "over 50" flag. Filled in by itself when a sample is made; nil for other pumps.
+    var podReservoirUnits: Double? = PodAlertInfo.reservoirUnits
+    var podReservoirOver50: Bool? = PodAlertInfo.reservoirOver50 ? true : nil
 }
 
 /// Per-meal-window outcome rollup. Written at +6h after the window closed so we

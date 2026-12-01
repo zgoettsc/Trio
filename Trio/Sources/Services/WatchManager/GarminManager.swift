@@ -35,6 +35,9 @@ protocol GarminManager {
     /// Saves rescue carbs exactly as the phone's Rescue sheet does (never counted, never dosed for).
     func storeRescueCarbs(grams: Int, at date: Date, source: String) async -> Bool
 
+    /// Records a health log entry (alcohol, feeling ill, a medication dose). A record only.
+    func logHealth(name: String, source: String, at date: Date)
+
     /// Records an "ate" label (size and speed, optionally backdated). A label only: no carbs
     /// are entered and nothing is dosed. Returns the text shown as confirmation.
     @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String
@@ -1335,6 +1338,12 @@ extension BaseGarminManager {
             return
         }
 
+        // Health log on the watch: the list of buttons. Nothing here doses.
+        if type == "logItems" {
+            sendMessage(["logItems": HealthLogConfig.buttons] as [String: Any], to: app, appName: name)
+            return
+        }
+
         // The watch resends if it hears nothing back: answer again, log once.
         if !id.isEmpty, handledWatchLogIDs.contains(id) {
             sendMessage(["ack": id, "ok": true, "text": "Already logged"] as [String: Any], to: app, appName: name)
@@ -1383,6 +1392,18 @@ extension BaseGarminManager {
             let text = logMealLabel(size: size, speed: speed, minutesAgo: minutesAgo, source: "watch", id: id)
             sendMessage(["ack": id, "ok": true, "text": text] as [String: Any], to: app, appName: name)
 
+        case "healthLog":
+            // From the menu the watch names the button; from the medication prompt it sends med = true.
+            let fromPrompt = (dict["med"] as? NSNumber)?.boolValue ?? false
+            let wanted = fromPrompt ? (HealthLogConfig.medLabel ?? "") : ((dict["name"] as? String) ?? "")
+            guard !wanted.isEmpty, HealthLogConfig.buttons.contains(wanted) else {
+                sendMessage(["ack": id, "ok": false, "text": "Not in Trio's list"] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            logHealth(name: wanted, source: "watch", at: eventDate)
+            sendMessage(["ack": id, "ok": true, "text": "Logged: \(wanted)"] as [String: Any], to: app, appName: name)
+
         case "noteat":
             rememberWatchLog(id)
             logDidNotEat(source: "watch", id: id)
@@ -1391,6 +1412,19 @@ extension BaseGarminManager {
         default:
             sendMessage(["ack": id, "ok": false, "text": "Not understood"] as [String: Any], to: app, appName: name)
         }
+    }
+
+    /// A health log entry: one telemetry event, and for the named medication, today marked as taken
+    /// so the reminder stays quiet. A record only.
+    func logHealth(name: String, source: String, at date: Date) {
+        if name == HealthLogConfig.medLabel {
+            HealthLogConfig.markTaken(date)
+        }
+        logWatchTelemetry(kind: .healthLog, payload: ["name": .string(name), "source": .string(source)], at: date)
+        if source == "watch" {
+            AlertStatusStore.shared.noteActivity("Watch: \(name)")
+        }
+        debug(.watchManager, "Garmin: health log \(name) (\(source))")
     }
 
     private func rememberWatchLog(_ id: String) {
@@ -1661,8 +1695,10 @@ final class WatchLabelStore: ObservableObject {
 // MARK: - Extras for the Trio Log watch app: overrides, pod flag, glucose history
 
 extension BaseGarminManager {
-    /// True from noon before a night in which the pod reaches its hard stop.
+    /// True from the moment the pod's own beeps start (its expiry reminder, or a low reservoir),
+    /// and from noon before a night in which the pod reaches its hard stop.
     func podChangeDue() -> Bool {
+        if PodAlertInfo.podBeeping(expiresAt: apsManager.pumpExpiresAtDate.value) { return true }
         guard let plan = PodChangePolicy.plan(expiresAt: apsManager.pumpExpiresAtDate.value, night: NightConfig.current)
         else { return false }
         return plan.isDue(at: Date())
