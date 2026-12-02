@@ -417,7 +417,7 @@ enum MealPlanConfig {
     static let gramsMediumDefault = 45
     static let gramsLargeDefault = 75
     static let slowNowPercentDefault = 40
-    static let slowExtraPercentDefault = 0
+    static let slowExtraPercentDefault = 50
     static let portionsDefault = 3
     static let portionMinutesDefault = 45
     static let releaseAtDefault = 100
