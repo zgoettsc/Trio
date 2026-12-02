@@ -12,6 +12,8 @@ struct DevicesView: BaseView {
     let resolver: Resolver
 
     @ObservedObject var state: Settings.StateModel
+    /// The watch pages are opened from here directly, so their model is kept here.
+    @StateObject private var watchState = WatchConfig.StateModel()
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(AppState.self) var appState
@@ -23,14 +25,22 @@ struct DevicesView: BaseView {
                 content: {
                     Text("Insulin Pump").navigationLink(to: .pumpConfig, from: self)
                     Text("Continuous Glucose Monitor").navigationLink(to: .cgm, from: self)
-                    SettingsMenuRow(title: "Smart Watch", mark: .some)
-                        .navigationLink(to: .watch, from: self)
+                    NavigationLink(destination: WatchConfigGarminView(state: watchState)) {
+                        SettingsMenuRow(title: "Garmin Watch", mark: .some)
+                    }
+                    NavigationLink("Apple Watch", destination: WatchConfigAppleWatchView(resolver: resolver, state: watchState))
                 }
             )
             .listRowBackground(Color.chart)
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))
+        .onAppear {
+            if watchState.isInitial {
+                watchState.resolver = resolver
+                watchState.isInitial = false
+            }
+        }
         .navigationTitle("Devices")
         .navigationBarTitleDisplayMode(.automatic)
     }

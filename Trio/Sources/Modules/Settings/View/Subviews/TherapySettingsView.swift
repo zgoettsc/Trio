@@ -41,8 +41,12 @@ struct TherapySettingsView: BaseView {
             Section(
                 header: Text("Limits and Units"),
                 content: {
-                    SettingsMenuRow(title: "Safety Limits and Units", detail: "Max IOB, bolus, basal, COB, safety threshold")
-                        .navigationLink(to: .unitsAndLimits, from: self)
+                    NavigationLink(destination: UnitsLimitsSettings.RootView(resolver: resolver, showUnits: false)) {
+                        SettingsMenuRow(title: "Safety Limits", detail: "Max IOB, bolus, basal, COB, safety threshold")
+                    }
+                    NavigationLink(destination: UnitsLimitsSettings.RootView(resolver: resolver, showLimits: false)) {
+                        SettingsMenuRow(title: "Glucose Units", detail: "mg/dL or mmol/L")
+                    }
                 }
             )
             .listRowBackground(Color.chart)

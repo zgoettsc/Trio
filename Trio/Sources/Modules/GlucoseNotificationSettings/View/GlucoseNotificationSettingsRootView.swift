@@ -43,6 +43,7 @@ extension GlucoseNotificationSettings {
         @State private var displayPickerLowGlucose: Bool = false
         @State private var displayPickerHighGlucose: Bool = false
         // Repeated high alerts (read by HighAlertConfig in UserNotificationsManager).
+        @ObservedObject private var watchAlertTest = WatchAlertTestStatus.shared
         @AppStorage(WatchVibeConfig.countKey) private var vibeCount: Int = WatchVibeConfig.countDefault
         @AppStorage(WatchVibeConfig.strengthKey) private var vibeStrength: Int = WatchVibeConfig.strengthDefault
         @AppStorage(WatchVibeConfig.shortKey) private var vibeShort: Int = WatchVibeConfig.shortDefault
@@ -582,6 +583,17 @@ extension GlucoseNotificationSettings {
                     Stepper(value: $vibeLong, in: 100 ... 1500, step: 100) {
                         MineLabel("Long buzz: \(String(format: "%.1f", Double(vibeLong) / 1000)) s")
                     }
+                    HStack {
+                        Text("Try it on the watch")
+                        Spacer()
+                        Button("Short") { TrioApp.resolver.resolve(GarminManager.self)?.sendTestAlert(level: 1) }
+                            .buttonStyle(.bordered)
+                        Button("Medium") { TrioApp.resolver.resolve(GarminManager.self)?.sendTestAlert(level: 2) }
+                            .buttonStyle(.bordered)
+                        Button("Long") { TrioApp.resolver.resolve(GarminManager.self)?.sendTestAlert(level: 3) }
+                            .buttonStyle(.bordered)
+                    }
+                    Text(watchAlertTest.text).font(.footnote).foregroundColor(.secondary)
                     Text(
                         "Every alert on the Trio Log watch app buzzes the same number of times at the same strength; only the length of each buzz changes. Short: first high alert and its repeats, level 1 lows, reminders. Medium: a high that has stepped up, level 2 lows. Long: level 3 lows. Takes effect with the next alert; needs the watch app from pull request 39 or later."
                     )

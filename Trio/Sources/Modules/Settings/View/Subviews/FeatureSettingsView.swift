@@ -57,6 +57,28 @@ struct AboutHelpView: BaseView {
     var body: some View {
         Form {
             Section(
+                header: Text("This Build"),
+                content: {
+                    LabeledContent(
+                        "Version",
+                        value: "\(Bundle.main.appDevVersion ?? "unknown") (\(Bundle.main.buildVersionNumber ?? "unknown"))"
+                    )
+                    LabeledContent("Branch", value: BuildDetails.shared.trioBranch)
+                    LabeledContent("Commit", value: BuildDetails.shared.trioCommitSHA)
+                    if let built = BuildDetails.shared.buildDateString {
+                        LabeledContent("Built", value: built)
+                    }
+                    if let expires = BuildDetails.shared.calculateExpirationDate() {
+                        LabeledContent(
+                            BuildDetails.shared.expirationHeaderString,
+                            value: DateFormatter.localizedString(from: expires, dateStyle: .medium, timeStyle: .none)
+                        )
+                    }
+                }
+            )
+            .listRowBackground(Color.chart)
+
+            Section(
                 header: Text("Help and Community"),
                 content: {
                     Button {

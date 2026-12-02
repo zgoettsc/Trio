@@ -52,6 +52,8 @@ struct MealsRescueView: BaseView {
     let resolver: Resolver
 
     @ObservedObject var state: Settings.StateModel
+    /// The photo carb settings page is opened from here directly, so its model is kept here.
+    @StateObject private var photoState = AIInsightsConfig.StateModel()
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(AppState.self) var appState
@@ -65,6 +67,9 @@ struct MealsRescueView: BaseView {
                         .navigationLink(to: .bolusCalculatorConfig, from: self)
                     SettingsMenuRow(title: "Meal Entry", detail: "Limits per entry, fat and protein")
                         .navigationLink(to: .mealSettings, from: self)
+                    NavigationLink(destination: AIInsightsConfig.PhotoCarbSettingsView(state: photoState)) {
+                        SettingsMenuRow(title: "Photo Carb Estimates", detail: "Default portion and the instructions used", mark: .mine)
+                    }
                 }
             )
             .listRowBackground(Color.chart)
@@ -99,6 +104,12 @@ struct MealsRescueView: BaseView {
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))
+        .onAppear {
+            if photoState.isInitial {
+                photoState.resolver = resolver
+                photoState.isInitial = false
+            }
+        }
         .navigationTitle("Meals and Rescue")
         .navigationBarTitleDisplayMode(.automatic)
     }

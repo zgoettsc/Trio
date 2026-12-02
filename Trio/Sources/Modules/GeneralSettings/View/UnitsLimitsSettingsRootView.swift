@@ -4,6 +4,9 @@ import Swinject
 extension UnitsLimitsSettings {
     struct RootView: BaseView {
         let resolver: Resolver
+        /// The page can be opened for the units alone or the safety limits alone.
+        var showUnits = true
+        var showLimits = true
         @StateObject var state = StateModel()
         @State private var shouldDisplayHint: Bool = false
         @State var hintDetent = PresentationDetent.large
@@ -18,6 +21,7 @@ extension UnitsLimitsSettings {
 
         var body: some View {
             List {
+                if showUnits {
                 Section(
                     header: Text("Trio Core Setup"),
                     content: {
@@ -27,7 +31,9 @@ extension UnitsLimitsSettings {
                         }
                     }
                 ).listRowBackground(Color.chart)
+                }
 
+                if showLimits {
                 SettingInputSection(
                     decimalValue: $state.maxIOB,
                     booleanValue: $booleanPlaceholder,
@@ -206,6 +212,7 @@ extension UnitsLimitsSettings {
                         }
                     }
                 )
+                }
             }
             .listSectionSpacing(sectionSpacing)
             .sheet(isPresented: $shouldDisplayHint) {
@@ -219,7 +226,7 @@ extension UnitsLimitsSettings {
             }
             .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme))
             .onAppear(perform: configureView)
-            .navigationTitle("Units and Limits")
+            .navigationTitle(showUnits && showLimits ? "Units and Limits" : (showLimits ? "Safety Limits" : "Glucose Units"))
             .navigationBarTitleDisplayMode(.automatic)
             .onDisappear {
                 state.saveIfChanged()
