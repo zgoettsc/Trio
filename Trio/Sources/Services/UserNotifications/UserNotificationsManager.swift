@@ -1930,6 +1930,8 @@ struct LowAlertDecision {
     let reason: LowAlertReason
     /// For `.carbsOnBoard`: when those carbs were logged.
     var carbsAt: Date?
+    /// For `.stillFalling`: rescue carbs were logged for this low and it kept falling anyway.
+    var afterCarbs = false
 
     var title: String {
         switch reason {
@@ -1944,7 +1946,7 @@ struct LowAlertDecision {
         case .repeatUnacknowledged:
             return level >= 3 ? "Level 3: dropping fast, eat now" : "Level 2: low, eat"
         case .stillFalling:
-            return "Level \(level): still falling"
+            return afterCarbs ? "Level \(level): still falling after carbs" : "Level \(level): still falling"
         case .notRecovering:
             return "Level \(level): still low, not rising"
         case .carbsOnBoard:
@@ -1965,7 +1967,9 @@ struct LowAlertDecision {
         case .repeatUnacknowledged:
             return "Not acknowledged yet."
         case .stillFalling:
-            return "Down \(config.step) or more since you acknowledged."
+            return afterCarbs
+                ? "Lower than when you logged rescue carbs. Consider more."
+                : "Down \(config.step) or more since you acknowledged."
         case .notRecovering:
             return "Still low after the hold-off and not rising."
         case .carbsOnBoard:
@@ -2146,7 +2150,9 @@ enum LowAlertPolicy {
             state.acknowledged = false
             state.level = max(state.level, current.level, 2)
             state.lastAlertToken = token
-            return LowAlertDecision(level: state.level, reason: .stillFalling)
+            var decision = LowAlertDecision(level: state.level, reason: .stillFalling)
+            decision.afterCarbs = state.carbsHold ?? false
+            return decision
         }
 
         var notRising = true
@@ -2717,7 +2723,7 @@ enum MedStore {
         // A dose undone on the dashboard cancels a log made here before the undo.
         let undoneAt = plan?.undone?[day]?[item] ?? 0
         let here = localTaken[day]?[item].flatMap { $0 > undoneAt ? $0 : nil }
-        let there = plan?.taken?[day]?[item]
+        let there = plan?.taken?[day]?[item].flatMap { $0 > undoneAt ? $0 : nil }
         guard let stamp = [here, there].compactMap({ $0 }).min() else { return nil }
         return Date(timeIntervalSince1970: stamp)
     }
@@ -2733,6 +2739,14 @@ enum MedStore {
         all[day] = today
         let oldest = dayKey(date.addingTimeInterval(-4 * 86400))
         all = all.filter { $0.key >= oldest }
+        UserDefaults.standard.set(all, forKey: takenKey)
+    }
+
+    /// Removes this phone's log of a dose on the day of `date`.
+    static func unlog(item: String, on date: Date) {
+        var all = localTaken
+        let day = dayKey(date)
+        all[day]?[item] = nil
         UserDefaults.standard.set(all, forKey: takenKey)
     }
 
@@ -2920,6 +2934,9 @@ enum MedStore {
 struct MedBookDoc: Codable {
     var groups: [MedPlanGroup]
     var buttons: [String]?
+    /// Doses undone, by day and item, with when (seconds). Z-Score keeps its own undos here;
+    /// it has to survive a save from Trio.
+    var undone: [String: [String: Double]]?
 }
 
 /// One line of the Health record, for lists.
@@ -3113,7 +3130,7 @@ enum HealthShared {
         {
             return doc
         }
-        return MedBookDoc(groups: MedStore.plan?.groups ?? [], buttons: nil)
+        return MedBookDoc(groups: MedStore.plan?.groups ?? [], buttons: nil, undone: nil)
     }
 
     static func saveBook(_ book: MedBookDoc) {
@@ -3142,8 +3159,39 @@ enum HealthShared {
     // MARK: The plan the reminders use
 
     private struct LoggedDoc: Codable {
-        let taken: [String: [String: Double]]?
-        let undone: [String: [String: Double]]?
+        var taken: [String: [String: Double]]?
+        var undone: [String: [String: Double]]?
+    }
+
+    /// Undoes a dose logged today, here and in Z-Score: the undo is written where Z-Score keeps
+    /// its own undos, and the local log of the dose is removed.
+    static func undoDose(_ item: String, now: Date = Date()) {
+        guard hasRecord else { return }
+        let day = MedStore.dayKey(now)
+        let stamp = now.timeIntervalSince1970.rounded(.up)
+        MedStore.unlog(item: item, on: now)
+
+        var logged = LoggedDoc(taken: nil, undone: nil)
+        if let text = UserDefaults.standard.string(forKey: key("logged")), let data = text.data(using: .utf8),
+           let saved = try? JSONDecoder().decode(LoggedDoc.self, from: data)
+        {
+            logged = saved
+        }
+        var taken = logged.taken ?? [:]
+        taken[day]?[item] = nil
+        logged.taken = taken
+        var undone = logged.undone ?? [:]
+        undone[day, default: [:]][item] = stamp
+        logged.undone = undone
+        if let data = try? JSONEncoder().encode(logged), let text = String(data: data, encoding: .utf8) {
+            store("logged", text)
+        }
+
+        var doc = book()
+        var bookUndone = doc.undone ?? [:]
+        bookUndone[day, default: [:]][item] = stamp
+        doc.undone = bookUndone
+        saveBook(doc)
     }
 
     /// Builds the plan from the shared parts: what he takes now, the groups that still have

@@ -814,7 +814,7 @@ struct MedicationsTodayView: View {
     private func detail(_ item: MedPlanItem, taken: Date?) -> String {
         let dose = item.dose ?? ""
         guard let taken else { return dose.isEmpty ? "tap to log" : dose }
-        let when = "taken " + MedStore.timeText(taken)
+        let when = "taken " + MedStore.timeText(taken) + " · swipe to undo"
         return dose.isEmpty ? when : dose + " · " + when
     }
 
@@ -841,6 +841,14 @@ struct MedicationsTodayView: View {
                     Text(detail(item, taken: taken))
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if taken != nil {
+                Button("Undo", role: .destructive) {
+                    HealthShared.undoDose(item.id)
+                    refresh += 1
                 }
             }
         }
