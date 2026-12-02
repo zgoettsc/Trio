@@ -293,3 +293,11 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.9854866008,"rate":0},"timestamp":"2026-12-02T21:42:03.587Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-02T21:52:02.718Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":76,"level":2,"night":false,"reason":"likelyLow","type":"low"},"timestamp":"2026-12-02T22:31:58.376Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":39.962370034066666,"rate":0},"timestamp":"2026-12-02T21:52:02.718Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-02T22:32:00.462Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"36B90F52-8B09-4ACD-A04D-DF90A4023D84","type":"watchSeen"},"timestamp":"2026-12-02T22:32:07.374Z"}
+{"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-02T22:32:19.000Z"}
+{"kind":"rescueCarbsLogged","payload":{"bgAtLog":76,"carbs":15,"custom":true,"presetName":null,"source":"watch"},"timestamp":"2026-12-02T22:32:19.000Z"}
+{"kind":"glucoseAlertSnoozed","payload":{"bg":76,"minutes":20,"source":"rescue","type":"low","until":1796251940.3444982},"timestamp":"2026-12-02T22:32:20.347Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.998034834866667,"rate":0},"timestamp":"2026-12-02T22:32:00.462Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-02T22:42:00.344Z"}
