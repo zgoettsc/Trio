@@ -43,6 +43,11 @@ extension GlucoseNotificationSettings {
         @State private var displayPickerLowGlucose: Bool = false
         @State private var displayPickerHighGlucose: Bool = false
         // Repeated high alerts (read by HighAlertConfig in UserNotificationsManager).
+        @AppStorage(WatchVibeConfig.countKey) private var vibeCount: Int = WatchVibeConfig.countDefault
+        @AppStorage(WatchVibeConfig.strengthKey) private var vibeStrength: Int = WatchVibeConfig.strengthDefault
+        @AppStorage(WatchVibeConfig.shortKey) private var vibeShort: Int = WatchVibeConfig.shortDefault
+        @AppStorage(WatchVibeConfig.mediumKey) private var vibeMedium: Int = WatchVibeConfig.mediumDefault
+        @AppStorage(WatchVibeConfig.longKey) private var vibeLong: Int = WatchVibeConfig.longDefault
         @AppStorage(HighAlertConfig.stepEnabledKey) private var highStepEnabled: Bool = true
         @AppStorage(HighAlertConfig.stepSizeKey) private var highStepSize: Int = 50
         @AppStorage(HighAlertConfig.timeEnabledKey) private var highTimeEnabled: Bool = true
@@ -152,6 +157,7 @@ extension GlucoseNotificationSettings {
             }
             if shows(.delivery) {
                 self.watchFirstSection
+                self.watchVibeSection
                 addSourceSection
             }
         }
@@ -550,6 +556,34 @@ extension GlucoseNotificationSettings {
                     Toggle(isOn: $alertSoundsEnabled) { MineLabel("Own sound per alert level") }
                     Text(
                         "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual. Sounds: level 2 lows, level 3 lows and highs each have their own."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// How the watch app buzzes for an alert.
+        var watchVibeSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Watch Buzz").font(.headline)
+
+                    Stepper(value: $vibeCount, in: 1 ... 10) { MineLabel("Buzzes per alert: \(vibeCount)") }
+                    Stepper(value: $vibeStrength, in: 10 ... 100, step: 10) { MineLabel("Strength: \(vibeStrength)%") }
+                    Stepper(value: $vibeShort, in: 100 ... 1500, step: 100) {
+                        MineLabel("Short buzz: \(String(format: "%.1f", Double(vibeShort) / 1000)) s")
+                    }
+                    Stepper(value: $vibeMedium, in: 100 ... 1500, step: 100) {
+                        MineLabel("Medium buzz: \(String(format: "%.1f", Double(vibeMedium) / 1000)) s")
+                    }
+                    Stepper(value: $vibeLong, in: 100 ... 1500, step: 100) {
+                        MineLabel("Long buzz: \(String(format: "%.1f", Double(vibeLong) / 1000)) s")
+                    }
+                    Text(
+                        "Every alert on the Trio Log watch app buzzes the same number of times at the same strength; only the length of each buzz changes. Short: first high alert and its repeats, level 1 lows, reminders. Medium: a high that has stepped up, level 2 lows. Long: level 3 lows. Takes effect with the next alert; needs the watch app from pull request 39 or later."
                     )
                     .lineLimit(nil)
                     .font(.footnote)

@@ -1503,6 +1503,7 @@ extension BaseGarminManager {
             "type": "alert",
             "kind": "meds",
             "level": 1,
+            "vibe": WatchVibeConfig.pattern(level: 1),
             "text": group.name,
             "id": id,
             "ts": Int(Date().timeIntervalSince1970),
@@ -1629,6 +1630,38 @@ final class WatchAlertTestStatus: ObservableObject {
     }
 }
 
+/// How the Trio Log watch app buzzes for an alert: the same number of buzzes at one strength
+/// for every level, each buzz longer as the level goes up. Sent with each alert; a watch app
+/// that does not know the field uses its own pattern.
+enum WatchVibeConfig {
+    static let countKey = "WatchVibe.count"
+    static let strengthKey = "WatchVibe.strength"
+    static let shortKey = "WatchVibe.shortMs"
+    static let mediumKey = "WatchVibe.mediumMs"
+    static let longKey = "WatchVibe.longMs"
+
+    static let countDefault = 5
+    static let strengthDefault = 100
+    static let shortDefault = 200
+    static let mediumDefault = 500
+    static let longDefault = 900
+
+    private static func read(_ key: String, _ fallback: Int, _ low: Int, _ high: Int) -> Int {
+        min(max(UserDefaults.standard.object(forKey: key) as? Int ?? fallback, low), high)
+    }
+
+    /// [buzzes, strength in percent, milliseconds per buzz]
+    static func pattern(level: Int) -> [Int] {
+        let length: Int
+        switch level {
+        case ...1: length = read(shortKey, shortDefault, 100, 1500)
+        case 2: length = read(mediumKey, mediumDefault, 100, 1500)
+        default: length = read(longKey, longDefault, 100, 1500)
+        }
+        return [read(countKey, countDefault, 1, 10), read(strengthKey, strengthDefault, 10, 100), length]
+    }
+}
+
 extension BaseGarminManager {
     /// Sends a test alert to the Trio Log watch app. Display only: used to find out
     /// how alerts behave on the watch with the app open and closed.
@@ -1684,6 +1717,7 @@ extension BaseGarminManager {
             "type": "alert",
             "kind": kind,
             "level": min(max(level, 1), 3),
+            "vibe": WatchVibeConfig.pattern(level: level),
             "text": text,
             "id": id,
             "ts": Int(Date().timeIntervalSince1970)
@@ -1713,6 +1747,7 @@ extension BaseGarminManager {
         let msg: [String: Any] = [
             "type": "alert",
             "level": lvl,
+            "vibe": WatchVibeConfig.pattern(level: lvl),
             "text": texts[lvl] ?? "Test",
             "id": UUID().uuidString
         ]
