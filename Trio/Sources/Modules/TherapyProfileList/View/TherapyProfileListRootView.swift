@@ -19,6 +19,7 @@ extension TherapyProfileList {
                 }
             }
             .listStyle(.insetGrouped)
+            .trioSettingsBackground()
             .navigationTitle("Therapy Profiles")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {

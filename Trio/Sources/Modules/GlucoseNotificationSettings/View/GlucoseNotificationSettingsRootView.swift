@@ -819,6 +819,7 @@ struct MedicationsTodayView: View {
         let grouped = Set((plan?.groups ?? []).flatMap(\.items))
         let loose = (plan?.items ?? []).filter { !grouped.contains($0.id) }
         List {
+            Group {
             if plan == nil {
                 Text("No medications yet. Add what you take under Settings > Medications and Log, or in Z-Score.")
                     .foregroundColor(.secondary)
@@ -864,7 +865,10 @@ struct MedicationsTodayView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .id(refresh)
         .onAppear { HealthShared.sync(force: true) }
         .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
@@ -932,6 +936,7 @@ struct MedicationsHubView: View {
         let kinds = HealthShared.orderedKinds(taken)
         let buttons = HealthLogConfig.buttons
         List {
+            Group {
             Section {
                 NavigationLink {
                     MedicationsTodayView()
@@ -1014,7 +1019,10 @@ struct MedicationsHubView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         // `version` is read here so the page redraws when the shared data changes.
         .tag(version)
         .navigationTitle("Medications and Log")
@@ -1123,6 +1131,7 @@ struct MedGroupEditorView: View {
     var body: some View {
         let items = MedStore.plan?.items ?? []
         Form {
+            Group {
             Section(header: Text("What it is for"), footer: Text("Tick one item for a schedule of its own, or several for a group. A group needs a name.")) {
                 if items.isEmpty {
                     Text("Add what you take first.")
@@ -1170,7 +1179,10 @@ struct MedGroupEditorView: View {
                     Button("Remove this schedule", role: .destructive) { remove() }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .navigationTitle(group == nil ? "New Schedule" : "Edit Schedule")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1193,6 +1205,7 @@ struct HealthRecordListView: View {
         let items = HealthShared.recordItems()
         let kinds = HealthShared.orderedKinds(items)
         List {
+            Group {
             if !ready {
                 Text("Nothing has been copied from Z-Score yet. Open Z-Score once (Log > Health record) so the record is shared; after that it can be edited here too.")
                     .foregroundColor(.secondary)
@@ -1216,7 +1229,10 @@ struct HealthRecordListView: View {
                     }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .tag(version)
         .navigationTitle("Health Record")
         .navigationBarTitleDisplayMode(.inline)
@@ -1311,6 +1327,7 @@ struct HealthRecordItemEditorView: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 Picker("Kind", selection: $kind) {
                     ForEach(kindChoices, id: \.self) { choice in
@@ -1347,7 +1364,10 @@ struct HealthRecordItemEditorView: View {
                     Button("Remove from the record", role: .destructive) { remove() }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .navigationTitle(itemID == nil ? "New Entry" : "Edit Entry")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

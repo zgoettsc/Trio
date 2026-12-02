@@ -145,6 +145,7 @@ struct GarminFirestoreStatusView: View {
                 configInfoRow("Auth Email", value: maskedValue(GarminFirebaseConstants.authEmail))
             }
         }
+        .trioSettingsBackground()
         .navigationTitle("Garmin Health Data")
         .navigationBarTitleDisplayMode(.automatic)
         .onAppear {

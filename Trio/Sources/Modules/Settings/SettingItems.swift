@@ -94,6 +94,24 @@ struct SettingsMenuRow: View {
     }
 }
 
+/// The gradient page background every settings page has, for pages that are plain views.
+struct TrioSettingsBackground: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppState.self) private var appState
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(appState.trioBackgroundColor(for: colorScheme))
+    }
+}
+
+extension View {
+    func trioSettingsBackground() -> some View {
+        modifier(TrioSettingsBackground())
+    }
+}
+
 /// One group of rows on the first screen of Settings.
 struct SettingsMenuGroup: Identifiable {
     let id = UUID()

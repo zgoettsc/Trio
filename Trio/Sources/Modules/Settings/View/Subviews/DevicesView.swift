@@ -23,7 +23,8 @@ struct DevicesView: BaseView {
                 content: {
                     Text("Insulin Pump").navigationLink(to: .pumpConfig, from: self)
                     Text("Continuous Glucose Monitor").navigationLink(to: .cgm, from: self)
-                    Text("Smart Watch").navigationLink(to: .watch, from: self)
+                    SettingsMenuRow(title: "Smart Watch", mark: .some)
+                        .navigationLink(to: .watch, from: self)
                 }
             )
             .listRowBackground(Color.chart)
