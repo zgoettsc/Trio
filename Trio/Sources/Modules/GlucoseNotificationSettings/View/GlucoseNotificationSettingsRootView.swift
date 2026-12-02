@@ -941,7 +941,7 @@ struct MedicationsHubView: View {
     }
 
     var body: some View {
-        let _ = refresh
+        let version = refresh
         let ready = HealthShared.hasRecord
         let groups = HealthShared.book().groups
         let taken = HealthShared.recordItems().filter { HealthShared.isTaken(kind: HealthShared.field($0, "kind")) }
@@ -1031,6 +1031,8 @@ struct MedicationsHubView: View {
                     .foregroundColor(.secondary)
             }
         }
+        // `version` is read here so the page redraws when the shared data changes.
+        .tag(version)
         .navigationTitle("Medications and Log")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { HealthShared.sync(force: true) }
@@ -1202,7 +1204,7 @@ struct HealthRecordListView: View {
     @State private var refresh = 0
 
     var body: some View {
-        let _ = refresh
+        let version = refresh
         let ready = HealthShared.hasRecord
         let items = HealthShared.recordItems()
         let kinds = HealthShared.orderedKinds(items)
@@ -1231,6 +1233,7 @@ struct HealthRecordListView: View {
                 }
             }
         }
+        .tag(version)
         .navigationTitle("Health Record")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
