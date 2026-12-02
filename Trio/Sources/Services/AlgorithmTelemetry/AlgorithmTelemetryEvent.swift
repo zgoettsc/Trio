@@ -528,6 +528,11 @@ enum MealPlanPolicy {
         case "large": counted = Double(v.gramsLarge)
         default: counted = Double(v.gramsMedium)
         }
+        return split(counted: counted, speed: speed, v)
+    }
+
+    /// The same split for a known amount of carbs (typed on the phone) instead of a size.
+    static func split(counted: Double, speed: String, _ v: MealPlanConfig.Values) -> Split {
         guard speed == "slow", v.slowNowPercent < 100 else {
             return Split(counted: counted, now: counted, later: [])
         }
@@ -637,7 +642,13 @@ final class MealPlanShadow {
                   case let .string(speed)? = event.payload["speed"]
             else { return [] }
             let v = MealPlanConfig.current
-            let split = MealPlanPolicy.split(size: size, speed: speed, v)
+            // Carbs typed on the phone take the place of the size's grams.
+            var split = MealPlanPolicy.split(size: size, speed: speed, v)
+            var typed = false
+            if let grams = number(event.payload["carbs"]), grams > 0 {
+                split = MealPlanPolicy.split(counted: grams, speed: speed, v)
+                typed = true
+            }
             var id = UUID().uuidString
             if case let .string(given)? = event.payload["planId"], !given.isEmpty { id = given }
             let portions = split.later.map {
@@ -652,6 +663,7 @@ final class MealPlanShadow {
                 "recordOnly": .bool(true),
                 "size": .string(size),
                 "speed": .string(speed),
+                "carbsTyped": .bool(typed),
                 "carbsCounted": .double(split.counted),
                 "carbsNow": .double(split.now),
                 "carbsLater": .double(split.later.reduce(0) { $0 + $1.grams }),

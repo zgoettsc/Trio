@@ -473,6 +473,24 @@ extension Treatments {
             toughMealHighIOBWarning = useToughMeal && iob > 1.5
         }
 
+        // MARK: Slow meals (stage 3)
+
+        /// With "Enter later portions as carbs" on and the meal labelled slow (a size chosen too),
+        /// only part of the typed carbs counts now; the rest is entered later by the meal plan.
+        /// Nil when that does not apply, and everything counts now as before.
+        var slowMealSplit: MealPlanPolicy.Split? {
+            guard MealPlanConfig.autoEnabled, ateSize != nil, ateSpeed == "slow", carbs > 0 else { return nil }
+            let split = MealPlanPolicy.split(
+                counted: Double(truncating: min(carbs, maxCarbs) as NSNumber), speed: "slow", MealPlanConfig.current
+            )
+            return split.later.isEmpty ? nil : split
+        }
+
+        /// The carbs the calculator doses for and the carb entry holds.
+        var carbsCountedNow: Decimal {
+            slowMealSplit.map { Decimal($0.now) } ?? carbs
+        }
+
         // MARK: CALCULATIONS FOR THE BOLUS CALCULATOR
 
         /// Calculate insulin recommendation
@@ -495,7 +513,7 @@ extension Treatments {
             let isBackdated = abs(date.timeIntervalSince(defaultDate)) > 1.0
 
             let result = await bolusCalculationManager.handleBolusCalculation(
-                carbs: carbs,
+                carbs: carbsCountedNow,
                 useFattyMealCorrection: useFattyMealCorrectionFactor,
                 useSuperBolus: useSuperBolus,
                 lastLoopDate: apsManager.lastLoopDate,
@@ -532,7 +550,15 @@ extension Treatments {
                 // "Ate" label: recorded at the entry's time, whatever else is entered. A size is
                 // needed; the speed is "normal" unless one was chosen.
                 if let size = ateSize {
-                    garminManager.logMealLabel(size: size, speed: ateSpeed ?? "normal", date: date, source: "phone", id: "")
+                    // A slow meal with stage 3 on: the plan is made from the typed carbs and its
+                    // later portions are real (the carbs entry below holds only the share counted now).
+                    let split = slowMealSplit
+                    let planId = UUID().uuidString
+                    garminManager.logMealLabel(
+                        size: size, speed: ateSpeed ?? "normal", date: date, source: "phone", id: "",
+                        planId: planId, carbs: split != nil ? Double(truncating: carbs as NSNumber) : nil
+                    )
+                    if split != nil { MealPlanShadow.shared.markLive(planId) }
                 }
 
                 // Activate tough meal mode if toggled on
@@ -794,7 +820,7 @@ extension Treatments {
                     id: id_,
                     createdAt: now,
                     actualDate: date,
-                    carbs: carbs,
+                    carbs: carbsCountedNow,
                     fat: fat,
                     protein: protein,
                     note: note,
@@ -1289,7 +1315,7 @@ extension Treatments.StateModel {
             simulatedDetermination = await Task { [self] in
                 debug(.bolusState, "calling simulateDetermineBasal to get forecast data")
                 return await apsManager.simulateDetermineBasal(
-                    simulatedCarbsAmount: carbs,
+                    simulatedCarbsAmount: carbsCountedNow,
                     simulatedBolusAmount: amount,
                     simulatedCarbsDate: date
                 )

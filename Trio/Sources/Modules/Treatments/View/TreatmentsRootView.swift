@@ -950,12 +950,29 @@ extension Treatments {
                     ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
                 }
                 .padding(.vertical, 4)
+                // A slow label can change how many carbs count now, so the recommendation is redone.
+                .onChange(of: state.ateSpeed) { _, _ in
+                    Task {
+                        await state.updateForecasts()
+                        state.insulinCalculated = await state.calculateInsulin()
+                    }
+                }
+                .onChange(of: state.ateSize) { _, _ in
+                    Task {
+                        await state.updateForecasts()
+                        state.insulinCalculated = await state.calculateInsulin()
+                    }
+                }
             }
             .listRowBackground(Color.chart)
         }
 
         private var ateSummary: String {
             if let size = state.ateSize {
+                if let split = state.slowMealSplit {
+                    let later = Int(split.later.reduce(0.0) { $0 + $1.grams }.rounded())
+                    return "slow: \(Int(split.now)) g now, \(later) g entered later"
+                }
                 return "label: \(size), \(state.ateSpeed ?? "normal")"
             }
             return state.ateSpeed != nil ? "pick a size too" : "label only, no dose"

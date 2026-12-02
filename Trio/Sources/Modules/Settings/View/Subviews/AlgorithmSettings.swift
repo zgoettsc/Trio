@@ -183,7 +183,7 @@ struct MealPlanSettingsView: View {
                     Stepper(value: $capLater, in: 5 ... 150, step: 5) { MineLabel("At most later per meal: \(capLater) g") }
                     Toggle(isOn: $rescueCancels) { MineLabel("Rescue carbs cancel what is still to come") }
                     note(
-                        "Needs stage 2. On: when you confirm a slow meal on the watch, its later portions are entered as real carbs when the release rule below lets them go, with nobody confirming, and the loop doses for them as for any carbs. Each one is announced on the watch and phone. Never entered: on a reading older than 10 minutes, with the loop open, while a meal window is active, or within 30 minutes of the portion before. Rescue carbs hold what is left (or cancel it, with the switch above)."
+                        "Needs stage 2. On: when you confirm a slow meal on the watch, its later portions are entered as real carbs when the release rule below lets them go, with nobody confirming, and the loop doses for them as for any carbs. Each one is announced on the watch and phone. Never entered: on a reading older than 10 minutes, with the loop open, while a meal window is active, or within 30 minutes of the portion before. Rescue carbs hold what is left (or cancel it, with the switch above). On the phone: a meal entered on the bolus screen with a size and Slow chosen is split the same way from the carbs you type; the screen shows how much counts now."
                     )
                     note("While portions are still to come, the main screen shows a banner with a Cancel button.")
                     if !pendingText.isEmpty {

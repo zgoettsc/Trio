@@ -54,11 +54,28 @@ protocol GarminManager {
     /// are entered and nothing is dosed. Returns the text shown as confirmation.
     @discardableResult func logMealLabel(size: String, speed: String, minutesAgo: Int, source: String, id: String) -> String
 
-    /// The same label at an explicit time (the treatment screen's entry time).
-    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String
+    /// The same label at an explicit time (the treatment screen's entry time). `planId` names
+    /// the meal plan made for it; `carbs` are carbs typed for the meal, used in place of the
+    /// size's grams.
+    @discardableResult func logMealLabel(
+        size: String,
+        speed: String,
+        date: Date,
+        source: String,
+        id: String,
+        planId: String?,
+        carbs: Double?
+    ) -> String
 
     /// Records a "didn't eat" label.
     func logDidNotEat(source: String, id: String)
+}
+
+extension GarminManager {
+    /// A label with no plan id and no typed carbs.
+    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String {
+        logMealLabel(size: size, speed: speed, date: date, source: source, id: id, planId: nil, carbs: nil)
+    }
 }
 
 // MARK: - BaseGarminManager
@@ -1439,7 +1456,7 @@ extension BaseGarminManager {
             let text = logMealLabel(
                 size: size, speed: speed,
                 date: Date().addingTimeInterval(TimeInterval(-minutesAgo * 60)),
-                source: "watch", id: id, planId: planId
+                source: "watch", id: id, planId: planId, carbs: nil
             )
             // Stage 2 (off unless switched on): also offer the carbs and the bolus calculator's
             // amount. Nothing is entered or dosed until the watch confirms.
@@ -1919,7 +1936,8 @@ extension BaseGarminManager {
         date: Date,
         source: String,
         id: String,
-        planId: String? = nil
+        planId: String?,
+        carbs: Double?
     ) -> String {
         let minutesAgo = max(0, Int((Date().timeIntervalSince(date) / 60).rounded()))
         debug(.watchManager, "Garmin: label ate \(size) \(speed), \(minutesAgo) min ago (\(source))")
@@ -1930,6 +1948,7 @@ extension BaseGarminManager {
             "source": .string(source)
         ]
         if let planId { labelPayload["planId"] = .string(planId) }
+        if let carbs, carbs > 0 { labelPayload["carbs"] = .double(carbs) }
         logWatchTelemetry(kind: .watchAteLabel, payload: labelPayload, at: date)
         WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)")
         if source == "watch" {
