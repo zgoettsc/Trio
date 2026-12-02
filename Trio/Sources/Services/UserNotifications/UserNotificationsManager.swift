@@ -2912,7 +2912,7 @@ enum HealthShared {
 
     private static func announce() {
         DispatchQueue.main.async {
-            NotificationCenter.default.post(name: changed, object: nil)
+            Foundation.NotificationCenter.default.post(name: changed, object: nil)
         }
     }
 

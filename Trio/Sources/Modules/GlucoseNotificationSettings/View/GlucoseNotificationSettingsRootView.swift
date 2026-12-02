@@ -1,5 +1,6 @@
 import ActivityKit
 import Combine
+import Foundation
 import SwiftUI
 import Swinject
 
@@ -882,7 +883,7 @@ struct MedicationsTodayView: View {
         }
         .id(refresh)
         .onAppear { HealthShared.sync(force: true) }
-        .onReceive(NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
         .navigationTitle("Medications")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -1033,7 +1034,7 @@ struct MedicationsHubView: View {
         .navigationTitle("Medications and Log")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { HealthShared.sync(force: true) }
-        .onReceive(NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
     }
 }
 
@@ -1243,7 +1244,7 @@ struct HealthRecordListView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
     }
 }
 
