@@ -479,3 +479,5 @@
 {"kind":"healthLog","payload":{"bgAtLog":123,"item":"mx5gnky8-dzw62e","name":"Took Krill Oil","source":"watch"},"timestamp":"2026-12-02T02:25:01.000Z"}
 {"kind":"healthLog","payload":{"bgAtLog":123,"item":"mx5gofr6-8y7fc8","name":"Took Vitamin D","source":"watch"},"timestamp":"2026-12-02T02:25:01.000Z"}
 {"kind":"healthLog","payload":{"bgAtLog":123,"item":"mx5gpvkb-pjj0nk","name":"Took 10x Health Multivitamin","source":"watch"},"timestamp":"2026-12-02T02:25:01.000Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.3,"finished":true,"minutes":9.9831986328,"rate":1.85},"timestamp":"2026-12-02T02:17:00.310Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-02T02:26:59.305Z"}
