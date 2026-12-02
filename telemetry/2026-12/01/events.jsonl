@@ -506,3 +506,5 @@
 {"kind":"pumpResumed","payload":{},"timestamp":"2026-12-02T03:21:20.182Z"}
 {"kind":"podChanged","payload":{"source":"podActivation"},"timestamp":"2026-12-02T03:20:00.726Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0},"timestamp":"2026-12-02T03:21:57.215Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.053497717783333,"rate":0},"timestamp":"2026-12-02T03:21:57.215Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0},"timestamp":"2026-12-02T03:32:00.426Z"}
