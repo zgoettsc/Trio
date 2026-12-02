@@ -473,3 +473,4 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.85},"timestamp":"2026-12-02T02:17:00.310Z"}
 {"kind":"glucoseAlertSent","payload":{"id":"D70E4B0A-F082-4110-B352-EA9236BFE76C","type":"watchSeen"},"timestamp":"2026-12-02T02:17:08.079Z"}
 {"kind":"settingsChanged","payload":{"changes":"appDefaults.PodChange.lastReminder: 1796210321-2 -> 1796210292-3","count":1},"timestamp":"2026-12-02T02:18:07.626Z"}
+{"kind":"smbDelivered","payload":{"bg":123,"floorActivated":false,"insulinReq":0.39,"iob":0.772,"minutesSinceWindowOpen":null,"units":0.15},"timestamp":"2026-12-02T02:21:58.735Z"}
