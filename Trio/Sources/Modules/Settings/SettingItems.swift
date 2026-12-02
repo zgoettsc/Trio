@@ -28,6 +28,23 @@ struct SettingItem: Identifiable {
     }
 }
 
+/// A menu row with a second line saying what is inside or what is set now.
+struct SettingsMenuRow: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
 struct FilteredSettingItem: Identifiable {
     let id = UUID()
     let settingItem: SettingItem
@@ -40,29 +57,61 @@ struct FilteredSettingItem: Identifiable {
 }
 
 enum SettingItems {
+    /// The first screen of Settings: seven rows by what he came to do.
     static let trioConfig = [
-        SettingItem(title: String(localized: "Devices", comment: "Devices menu item in the Settings main view."), view: .devices),
         SettingItem(
             title: String(localized: "Therapy", comment: "Therapy menu item in the Settings main view."),
             view: .therapySettings
+        ),
+        SettingItem(title: String(localized: "Alerts", comment: "Alerts menu item in the Settings main view."), view: .notificationSettings),
+        SettingItem(
+            title: String(localized: "Medications and Log", comment: "Medications menu item in the Settings main view."),
+            view: .medications
+        ),
+        SettingItem(title: String(localized: "Devices", comment: "Devices menu item in the Settings main view."), view: .devices),
+        SettingItem(
+            title: String(localized: "Data and Services", comment: "Services menu item in the Settings main view."),
+            view: .serviceSettings
         ),
         SettingItem(
             title: String(localized: "Algorithm", comment: "Algorithm menu item in the Settings main view."),
             view: .algorithmSettings
         ),
-        SettingItem(
-            title: String(localized: "Features", comment: "Features menu item in the Settings main view."),
-            view: .featureSettings
-        ),
-        SettingItem(
-            title: String(localized: "Notifications", comment: "Notifications menu item in the Settings main view."),
-            view: .notificationSettings
-        ),
-        SettingItem(
-            title: String(localized: "Services", comment: "Services menu item in the Settings main view."),
-            view: .serviceSettings
-        )
+        SettingItem(title: String(localized: "App", comment: "App menu item in the Settings main view."), view: .featureSettings)
     ]
+
+    /// The line under each row of the first screen: what is inside, or what is set now.
+    static func detail(for screen: Screen) -> String {
+        let defaults = UserDefaults.standard
+        switch screen {
+        case .therapySettings:
+            return "Profiles, basal, ratios, sensitivity, targets, limits"
+        case .notificationSettings:
+            let levels = (defaults.object(forKey: LowAlertConfig.levelsEnabledKey) as? Bool) ?? true
+            let nightOn = (defaults.object(forKey: NightConfig.enabledKey) as? Bool) ?? true
+            let start = (defaults.object(forKey: NightConfig.startHourKey) as? Int) ?? 21
+            let end = (defaults.object(forKey: NightConfig.endHourKey) as? Int) ?? 7
+            let lows = levels ? "3 low levels" : "1 low level"
+            let night = nightOn ? "night \(MedStore.hourText(start)) to \(MedStore.hourText(end))" : "night hours off"
+            return lows + " · " + night
+        case .medications:
+            let items = MedStore.plan?.items ?? []
+            guard !items.isEmpty else { return "Groups, reminders, health record" }
+            let now = Date()
+            let taken = items.filter { MedStore.takenAt($0.id, on: now) != nil }.count
+            return "\(taken) of \(items.count) logged today"
+        case .devices:
+            return "Pump, CGM, watch"
+        case .serviceSettings:
+            return "Z-Score upload, Nightscout, Apple Health, AI"
+        case .algorithmSettings:
+            return "SMB, autosens, dynamic, Smart Sense, meals"
+        case .featureSettings:
+            return "Look, icon, shortcuts, remote control, export, help"
+        default:
+            return ""
+        }
+    }
 
     static let devicesItems = [
         SettingItem(title: "Insulin Pump", view: .pumpConfig, path: ["Devices"]),
@@ -234,7 +283,7 @@ enum SettingItems {
                 "Enable Super Bolus": "Enable Super Bolus Option",
                 "Super Bolus Factor": "Enable Super Bolus Option"
             ],
-            path: ["Features", "Bolus Calculator"]
+            path: ["Algorithm", "Bolus Calculator"]
         ),
         SettingItem(
             title: "Meal Settings",
@@ -258,19 +307,19 @@ enum SettingItems {
                 "Fat and Protein Percentage": "Enable Fat and Protein Entries",
                 "FPU": "Enable Fat and Protein Entries"
             ],
-            path: ["Features", "Meal Settings"]
+            path: ["Algorithm", "Meal Settings"]
         ),
         SettingItem(
             title: "Shortcuts",
             view: .shortcutsConfig,
             searchContents: ["Allow Bolusing with Shortcuts"],
-            path: ["Features", "Shortcuts"]
+            path: ["App", "Shortcuts"]
         ),
         SettingItem(
             title: "Remote Control",
             view: .remoteControlConfig,
             searchContents: ["Remote Control"],
-            path: ["Features", "Remote Control"]
+            path: ["App", "Remote Control"]
         ),
         SettingItem(
             title: "User Interface",
@@ -314,19 +363,19 @@ enum SettingItems {
                 "X-Axis Interval Step": "Show X-Axis Grid Lines",
                 "Carbs Required Threshold": "Show Carbs Required Badge"
             ],
-            path: ["Features", "User Interface"]
+            path: ["App", "User Interface"]
         ),
         SettingItem(
             title: "App Icons",
             view: .iconConfig,
             searchContents: ["Trio Icon"],
-            path: ["Features", "App Icons"]
+            path: ["App", "App Icons"]
         ),
         SettingItem(
             title: "App Diagnostics",
             view: .appDiagnostics,
             searchContents: ["Anonymized Data Sharing"],
-            path: ["Features", "App Diagnostics"]
+            path: ["Data and Services", "App Diagnostics"]
         ),
         SettingItem(
             title: "Physio Testing",
@@ -340,7 +389,7 @@ enum SettingItems {
                 "Pure Carbs",
                 "Mixed Meal"
             ],
-            path: ["Features", "Physio Testing"]
+            path: ["Algorithm", "Physio Testing"]
         ),
         SettingItem(
             title: "Smart Sense",
@@ -358,7 +407,7 @@ enum SettingItems {
                 "Sensitivity Slider",
                 "Factor Weights"
             ],
-            path: ["Features", "Smart Sense"]
+            path: ["Algorithm", "Smart Sense"]
         )
     ]
 
@@ -382,7 +431,7 @@ enum SettingItems {
                 "Low Glucose Alarm Limit": "Glucose Notifications",
                 "High Glucose Alarm Limit": "Glucose Notifications"
             ],
-            path: ["Notifications", "Trio Notifications"] // Glucose
+            path: ["Alerts"] // Glucose
         ),
         SettingItem(
             title: "Live Activity",
@@ -391,7 +440,7 @@ enum SettingItems {
                 "Enable Live Activity",
                 "Lock Screen Widget Style"
             ],
-            path: ["Notifications", "Live Activity"]
+            path: ["Alerts", "How Alerts Arrive", "Live Activity"]
         ),
         SettingItem(
             title: "Calendar Events",
@@ -402,7 +451,7 @@ enum SettingItems {
                 "Display Emojis as Labels",
                 "Display IOB and COB"
             ],
-            path: ["Notifications", "Calendar Events"]
+            path: ["Alerts", "How Alerts Arrive", "Calendar Events"]
         )
     ]
 
@@ -414,7 +463,7 @@ enum SettingItems {
                 "Import Settings",
                 "Backfill Glucose"
             ],
-            path: ["Services", "Nightscout"]
+            path: ["Data and Services", "Nightscout"]
         ),
         SettingItem(
             title: "Nightscout Upload",
@@ -423,7 +472,7 @@ enum SettingItems {
                 "Allow Uploading to Nightscout",
                 "Upload Glucose"
             ],
-            path: ["Services", "Nightscout", "Upload"]
+            path: ["Data and Services", "Nightscout", "Upload"]
         ),
         SettingItem(
             title: "Nightscout Fetch & Remote Control",
@@ -431,10 +480,10 @@ enum SettingItems {
             searchContents: [
                 "Allow Fetching From Nightscout"
             ],
-            path: ["Services", "Nightscout", "Fetch and Remote Control"]
+            path: ["Data and Services", "Nightscout", "Fetch and Remote Control"]
         ),
-        SettingItem(title: "Tidepool", view: .serviceSettings, path: ["Services"]),
-        SettingItem(title: "Apple Health", view: .healthkit, path: ["Services"]),
+        SettingItem(title: "Tidepool", view: .serviceSettings, path: ["Data and Services"]),
+        SettingItem(title: "Apple Health", view: .healthkit, path: ["Data and Services"]),
         SettingItem(
             title: "AI Analysis",
             view: .aiInsightsConfig,
@@ -445,7 +494,7 @@ enum SettingItems {
                 "Weekly Report",
                 "AI Insights"
             ],
-            path: ["Services", "AI Analysis"]
+            path: ["Data and Services", "AI Analysis"]
         )
     ]
 

@@ -2583,6 +2583,10 @@ enum HealthLogConfig {
 
     /// The buttons the watch shows under the medications.
     static var buttons: [String] {
+        // Once the list has been changed in Z-Score or here, that shared list is the one used.
+        if let shared = HealthShared.book().buttons {
+            return Array(shared.prefix(12))
+        }
         let text = UserDefaults.standard.string(forKey: itemsKey) ?? defaultItems
         let list = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return Array(list.prefix(12))
@@ -2823,6 +2827,273 @@ enum MedStore {
         }
         // Everything can also be logged on its own.
         return ["groups": groups, "singles": plan.items.prefix(16).map(row), "hours": snoozeHours(now: now)]
+    }
+}
+
+/// The medication groups and the watch's other buttons, as Z-Score and Trio both store them.
+struct MedBookDoc: Codable {
+    var groups: [MedPlanGroup]
+    var buttons: [String]?
+}
+
+/// One line of the Health record, for lists.
+struct HealthRecordRow: Identifiable {
+    let id: String
+    let name: String
+    let detail: String
+}
+
+/// What Z-Score and Trio both edit: the Health record, the medication groups, the watch's other
+/// buttons. It is one record in the database with a text field per part; whoever saves last wins.
+/// Trio keeps the last copy on the phone, so everything works offline, and sends its own changes
+/// as soon as it can. From these parts it builds the plan that the reminders and the watch use.
+/// Nothing here touches insulin dosing.
+enum HealthShared {
+    static let lastTryKey = "HealthShared.lastTry"
+    static let dirtyKey = "HealthShared.dirty"
+    static let changed = Notification.Name("HealthShared.changed")
+    static let kinds = [
+        "Condition", "Genetic result", "Family history", "Medication", "Supplement", "Diet", "Lifestyle", "Allergy",
+        "Procedure", "Device", "Vaccination", "Note"
+    ]
+
+    private static func key(_ part: String) -> String { "HealthShared." + part }
+
+    private static var dirty: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: dirtyKey) ?? [])
+    }
+
+    /// True once a Health record has been copied from the database. Editing waits for that, so a
+    /// phone that has seen nothing yet cannot replace the record with an empty one.
+    static var hasRecord: Bool {
+        UserDefaults.standard.string(forKey: key("record")) != nil
+    }
+
+    // MARK: Sending and receiving
+
+    /// The parts changed on this phone that have not reached the database yet.
+    static func pendingParts() -> [String: String] {
+        var out: [String: String] = [:]
+        for part in dirty {
+            if let text = UserDefaults.standard.string(forKey: key(part)) {
+                out[part] = text
+            }
+        }
+        return out
+    }
+
+    /// Called after a successful send. A part changed again in the meantime stays waiting.
+    static func noteSent(_ sent: [String: String]) {
+        var left = dirty
+        for (part, text) in sent where UserDefaults.standard.string(forKey: key(part)) == text {
+            left.remove(part)
+        }
+        UserDefaults.standard.set(Array(left), forKey: dirtyKey)
+    }
+
+    /// Takes the copy read from the database. A part with a change still waiting to be sent is
+    /// left alone until that change has gone out.
+    static func apply(record: String?, book: String?, logged: String?) {
+        let defaults = UserDefaults.standard
+        let waiting = dirty
+        let parts: [(String, String?)] = [("record", record), ("book", book), ("logged", logged)]
+        var didChange = false
+        for (part, value) in parts {
+            guard let value, !waiting.contains(part), defaults.string(forKey: key(part)) != value else { continue }
+            defaults.set(value, forKey: key(part))
+            didChange = true
+        }
+        defaults.set(Date().timeIntervalSince1970, forKey: MedStore.fetchedKey)
+        rebuildPlan()
+        if didChange {
+            announce()
+        }
+    }
+
+    private static func announce() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
+    /// Sends anything waiting and reads the latest copy, without holding up the caller.
+    static func sync(force: Bool) {
+        Task {
+            await AlgorithmTelemetryFirestoreUploader.shared.syncHealth(keychain: BaseKeychain(), force: force)
+            announce()
+        }
+    }
+
+    private static func store(_ part: String, _ text: String) {
+        let defaults = UserDefaults.standard
+        defaults.set(text, forKey: key(part))
+        var waiting = dirty
+        waiting.insert(part)
+        defaults.set(Array(waiting), forKey: dirtyKey)
+        rebuildPlan()
+        announce()
+        sync(force: true)
+    }
+
+    // MARK: Health record
+
+    /// The record's entries exactly as stored, so nothing Z-Score added to an entry is lost here.
+    static func recordItems() -> [[String: Any]] {
+        guard let text = UserDefaults.standard.string(forKey: key("record")),
+              let data = text.data(using: .utf8),
+              let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let items = doc["items"] as? [[String: Any]]
+        else { return [] }
+        return items
+    }
+
+    static func saveRecord(_ items: [[String: Any]]) {
+        guard hasRecord,
+              let data = try? JSONSerialization.data(withJSONObject: ["items": items]),
+              let text = String(data: data, encoding: .utf8)
+        else { return }
+        store("record", text)
+    }
+
+    static func field(_ item: [String: Any], _ name: String) -> String {
+        (item[name] as? String) ?? ""
+    }
+
+    static func isTaken(kind: String) -> Bool {
+        let plain = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return plain == "medication" || plain == "supplement"
+    }
+
+    /// Whether an entry applies on a day ("yyyy-MM-dd"); an empty start or end means open.
+    static func isCurrent(_ item: [String: Any], on day: String) -> Bool {
+        let from = field(item, "from")
+        let to = field(item, "to")
+        return (from.isEmpty || from <= day) && (to.isEmpty || to >= day)
+    }
+
+    /// The kinds present in the record, in the usual order, with any of his own at the end.
+    static func orderedKinds(_ items: [[String: Any]]) -> [String] {
+        var present: [String] = []
+        for item in items {
+            let kind = field(item, "kind")
+            if !kind.isEmpty, !present.contains(kind) {
+                present.append(kind)
+            }
+        }
+        let known = kinds.filter { present.contains($0) }
+        return known + present.filter { !kinds.contains($0) }
+    }
+
+    static func rows(_ items: [[String: Any]], kind: String) -> [HealthRecordRow] {
+        let today = MedStore.dayKey(Date())
+        var out: [HealthRecordRow] = []
+        for item in items where field(item, "kind") == kind {
+            let id = field(item, "id")
+            guard !id.isEmpty else { continue }
+            var parts: [String] = []
+            let dose = field(item, "dose")
+            if !dose.isEmpty { parts.append(dose) }
+            let from = field(item, "from")
+            let to = field(item, "to")
+            if !from.isEmpty || !to.isEmpty {
+                parts.append((from.isEmpty ? "start unknown" : from) + " to " + (to.isEmpty ? "now" : to))
+            }
+            if !isCurrent(item, on: today) { parts.append("ended") }
+            out.append(HealthRecordRow(id: id, name: field(item, "name"), detail: parts.joined(separator: " · ")))
+        }
+        return out
+    }
+
+    static func newID() -> String {
+        let stamp = String(Int(Date().timeIntervalSince1970 * 1000), radix: 36)
+        let tail = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(6))
+        return stamp + "-" + tail
+    }
+
+    static func date(from day: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: day)
+    }
+
+    // MARK: Groups and buttons
+
+    /// The groups and buttons. Until the shared copy has arrived, the groups of the last plan.
+    static func book() -> MedBookDoc {
+        if let text = UserDefaults.standard.string(forKey: key("book")),
+           let data = text.data(using: .utf8),
+           let doc = try? JSONDecoder().decode(MedBookDoc.self, from: data)
+        {
+            return doc
+        }
+        return MedBookDoc(groups: MedStore.plan?.groups ?? [], buttons: nil)
+    }
+
+    static func saveBook(_ book: MedBookDoc) {
+        guard hasRecord,
+              let data = try? JSONEncoder().encode(book),
+              let text = String(data: data, encoding: .utf8)
+        else { return }
+        store("book", text)
+    }
+
+    static func describe(_ group: MedPlanGroup) -> String {
+        var when = "Every day"
+        if group.repeats.kind == "weekdays" {
+            let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            let days = (group.repeats.days ?? []).sorted().filter { $0 >= 0 && $0 < 7 }.map { names[$0] }
+            when = days.isEmpty ? "No days chosen" : days.joined(separator: ", ")
+        } else if group.repeats.kind == "every" {
+            when = "Every \(max(group.repeats.every ?? 1, 1)) days"
+        }
+        guard group.remind,
+              let at = Calendar.current.date(bySettingHour: group.hour, minute: group.minute, second: 0, of: Date())
+        else { return when + " · no reminder" }
+        return when + " · " + MedStore.timeText(at)
+    }
+
+    // MARK: The plan the reminders use
+
+    private struct LoggedDoc: Codable {
+        let taken: [String: [String: Double]]?
+        let undone: [String: [String: Double]]?
+    }
+
+    /// Builds the plan from the shared parts: what he takes now, the groups that still have
+    /// items, and the doses logged or undone on the dashboard.
+    static func rebuildPlan() {
+        guard hasRecord else { return }
+        let today = MedStore.dayKey(Date())
+        var items: [MedPlanItem] = []
+        for raw in recordItems() {
+            let id = field(raw, "id")
+            let name = field(raw, "name")
+            guard !id.isEmpty, !name.isEmpty, isTaken(kind: field(raw, "kind")), isCurrent(raw, on: today) else { continue }
+            items.append(MedPlanItem(id: id, name: name, dose: raw["dose"] as? String))
+        }
+        let ids = Set(items.map(\.id))
+        var groups: [MedPlanGroup] = []
+        for group in book().groups {
+            let kept = group.items.filter { ids.contains($0) }
+            guard !kept.isEmpty else { continue }
+            groups.append(MedPlanGroup(
+                id: group.id,
+                name: group.name,
+                items: kept,
+                hour: group.hour,
+                minute: group.minute,
+                remind: group.remind,
+                repeats: group.repeats
+            ))
+        }
+        var logged: LoggedDoc?
+        if let text = UserDefaults.standard.string(forKey: key("logged")), let data = text.data(using: .utf8) {
+            logged = try? JSONDecoder().decode(LoggedDoc.self, from: data)
+        }
+        let plan = MedPlan(items: items, groups: groups, taken: logged?.taken, undone: logged?.undone, updated: nil)
+        guard let data = try? JSONEncoder().encode(plan), let text = String(data: data, encoding: .utf8) else { return }
+        UserDefaults.standard.set(text, forKey: MedStore.planKey)
     }
 }
 

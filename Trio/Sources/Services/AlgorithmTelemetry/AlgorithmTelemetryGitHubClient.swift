@@ -516,7 +516,7 @@ final class AlgorithmTelemetryFirestoreUploader {
         var failed = false
         // The medication plan set up in Z-Score is read back on the same occasion. Its own
         // failure never stops the upload.
-        await fetchMedPlan(keychain: keychain)
+        await syncHealth(keychain: keychain, force: false)
         do {
             more = try await run(files: files, keychain: keychain)
             UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
@@ -574,6 +574,80 @@ final class AlgorithmTelemetryFirestoreUploader {
             defaults.removeObject(forKey: MedStore.statusKey)
         } catch {
             defaults.set("Could not reach the database", forKey: MedStore.statusKey)
+        }
+    }
+
+    /// The record Z-Score and Trio both edit, `users/{uid}/meta/health`: the Health record, the
+    /// medication groups and the doses logged on the dashboard, each a text field of its own.
+    /// Changes made on this phone are sent first, then the latest copy is read back. At most once
+    /// every two minutes unless `force` is set (a page that shows the data was opened, or
+    /// something was just changed). If the record does not exist yet, the older plan is read.
+    func syncHealth(keychain: Keychain, force: Bool) async {
+        let defaults = UserDefaults.standard
+        let lastTry = defaults.double(forKey: HealthShared.lastTryKey)
+        guard force || Date().timeIntervalSince1970 - lastTry > 120 else { return }
+        defaults.set(Date().timeIntervalSince1970, forKey: HealthShared.lastTryKey)
+        do {
+            let projectId = Self.projectId
+            guard !projectId.isEmpty else { return }
+            let user = try await signedIn(keychain: keychain, forcePassword: false)
+            let name = "projects/\(projectId)/databases/(default)/documents/users/\(user.uid)/meta/health"
+
+            // 1. Send what was changed here. Only the changed parts are written.
+            let pending = HealthShared.pendingParts()
+            if !pending.isEmpty {
+                let stamp = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+                var fields: [String: Any] = [:]
+                var paths: [String] = []
+                for (part, text) in pending {
+                    fields[part] = ["stringValue": text]
+                    fields[part + "Updated"] = ["stringValue": stamp]
+                    paths.append(part)
+                    paths.append(part + "Updated")
+                }
+                let document: [String: Any] = ["name": name, "fields": fields]
+                let write: [String: Any] = ["update": document, "updateMask": ["fieldPaths": paths]]
+                try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
+                HealthShared.noteSent(pending)
+            }
+
+            // 2. Read the latest copy.
+            guard let url = URL(string: "https://firestore.googleapis.com/v1/" + name) else { return }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            request.setValue("Bearer \(user.idToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 {
+                // Nothing shared yet: fall back to the plan the dashboard used to hand over.
+                defaults.set(0, forKey: "MedPlan.lastTry")
+                await fetchMedPlan(keychain: keychain)
+                return
+            }
+            guard status == 200 else {
+                defaults.set(
+                    status == 403 ? "Not allowed to read the shared record (database rules)" : "Could not read the shared record (\(status))",
+                    forKey: MedStore.statusKey
+                )
+                return
+            }
+            guard let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let fields = document["fields"] as? [String: Any]
+            else {
+                defaults.set("The shared record could not be read", forKey: MedStore.statusKey)
+                return
+            }
+            func field(_ key: String) -> String? {
+                (fields[key] as? [String: Any])?["stringValue"] as? String
+            }
+            HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
+            defaults.removeObject(forKey: MedStore.statusKey)
+        } catch {
+            defaults.set(
+                HealthShared.pendingParts().isEmpty ? "Could not reach the database" : "Changes are waiting to be sent: could not reach the database",
+                forKey: MedStore.statusKey
+            )
         }
     }
 

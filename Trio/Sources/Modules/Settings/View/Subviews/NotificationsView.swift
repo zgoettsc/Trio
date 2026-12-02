@@ -30,8 +30,86 @@ struct NotificationsView: BaseView {
     @Environment(\.colorScheme) var colorScheme
     @Environment(AppState.self) var appState
 
+    // What is set now, shown under each row. Same keys and defaults as the pages themselves.
+    @AppStorage(LowAlertConfig.levelsEnabledKey) private var lowLevelsEnabled: Bool = true
+    @AppStorage(LowAlertConfig.stepKey) private var lowStep: Int = 10
+    @AppStorage(LowAlertConfig.holdMinutesKey) private var lowHoldMinutes: Int = 20
+    @AppStorage(HighAlertConfig.stepEnabledKey) private var highStepEnabled: Bool = true
+    @AppStorage(HighAlertConfig.stepSizeKey) private var highStepSize: Int = 50
+    @AppStorage(HighAlertConfig.timeEnabledKey) private var highTimeEnabled: Bool = true
+    @AppStorage(HighAlertConfig.repeatHoursKey) private var highRepeatHours: Int = 2
+    @AppStorage(NightConfig.enabledKey) private var nightEnabled: Bool = true
+    @AppStorage(NightConfig.startHourKey) private var nightStartHour: Int = 21
+    @AppStorage(NightConfig.endHourKey) private var nightEndHour: Int = 7
+    @AppStorage(AlertDeliveryConfig.watchFirstKey) private var watchFirst: Bool = true
+    @AppStorage(AlertSounds.enabledKey) private var alertSoundsEnabled: Bool = true
+    @AppStorage(RiseCheckConfig.enabledKey) private var riseCheckEnabled: Bool = true
+    @AppStorage(OverrideReminderConfig.enabledKey) private var overrideReminderEnabled: Bool = true
+    @AppStorage(UnexplainedHighConfig.enabledKey) private var unexplainedHighEnabled: Bool = false
+
+    private var lowsDetail: String {
+        lowLevelsEnabled ? "Three levels, \(lowStep) mg/dL apart · hold-off \(lowHoldMinutes) min" : "One level · hold-off \(lowHoldMinutes) min"
+    }
+
+    private var highsDetail: String {
+        var parts: [String] = []
+        if highStepEnabled { parts.append("again every \(highStepSize) mg/dL") }
+        if highTimeEnabled { parts.append("again after \(highRepeatHours) h") }
+        return parts.isEmpty ? "Once per high" : parts.joined(separator: " · ")
+    }
+
+    private var checkInsDetail: String {
+        var parts: [String] = []
+        if riseCheckEnabled { parts.append("Did you eat?") }
+        if overrideReminderEnabled { parts.append("override still on") }
+        if unexplainedHighEnabled { parts.append("long high") }
+        return parts.isEmpty ? "All off" : parts.joined(separator: " · ")
+    }
+
+    private var nightDetail: String {
+        nightEnabled ? "\(MedStore.hourText(nightStartHour)) to \(MedStore.hourText(nightEndHour)) · critical alerts only" : "Off"
+    }
+
+    private var deliveryDetail: String {
+        var parts: [String] = []
+        if watchFirst { parts.append("Watch first") }
+        if alertSoundsEnabled { parts.append("own sounds") }
+        parts.append("Live Activity, calendar")
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         List {
+            Section(
+                header: Text("Glucose Alerts"),
+                content: {
+                    SettingsMenuRow(title: "Lows", detail: lowsDetail)
+                        .navigationLink(to: .alertsPage(.lows), from: self)
+                    SettingsMenuRow(title: "Highs", detail: highsDetail)
+                        .navigationLink(to: .alertsPage(.highs), from: self)
+                    SettingsMenuRow(title: "Check-ins", detail: checkInsDetail)
+                        .navigationLink(to: .alertsPage(.checkIns), from: self)
+                    SettingsMenuRow(title: "Night Hours", detail: nightDetail)
+                        .navigationLink(to: .alertsPage(.night), from: self)
+                }
+            ).listRowBackground(Color.chart)
+
+            Section(
+                header: Text("Devices and Delivery"),
+                content: {
+                    SettingsMenuRow(title: "Pod and Devices", detail: "Pod before bed, pump, CGM, carb and algorithm notices")
+                        .navigationLink(to: .alertsPage(.devices), from: self)
+                    SettingsMenuRow(title: "How Alerts Arrive", detail: deliveryDetail)
+                        .navigationLink(to: .alertsPage(.delivery), from: self)
+                }
+            ).listRowBackground(Color.chart)
+
+            Section {
+                NavigationLink(destination: AlertHistoryView(background: appState.trioBackgroundColor(for: colorScheme))) {
+                    SettingsMenuRow(title: "Alert History", detail: "What alerted, why, and how it was answered")
+                }
+            }.listRowBackground(Color.chart)
+
             Section(
                 header: Text("Manage iOS Preferences"),
                 content: {
@@ -73,19 +151,6 @@ struct NotificationsView: BaseView {
                 }.padding(.bottom)
             }.listRowBackground(Color.chart)
 
-            Section(
-                header: Text("Notification Center"),
-                content: {
-                    Text("Trio Notifications")
-                        .navigationLink(to: .glucoseNotificationSettings, from: self)
-
-                    if #available(iOS 16.2, *) {
-                        Text("Live Activity").navigationLink(to: .liveActivitySettings, from: self)
-                    }
-
-                    Text("Calendar Events").navigationLink(to: .calendarEventSettings, from: self)
-                }
-            ).listRowBackground(Color.chart)
         }
         .listSectionSpacing(sectionSpacing)
         .onReceive(
@@ -114,7 +179,7 @@ struct NotificationsView: BaseView {
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))
-        .navigationTitle("Notifications")
+        .navigationTitle("Alerts")
         .navigationBarTitleDisplayMode(.automatic)
     }
 }

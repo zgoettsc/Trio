@@ -20,6 +20,17 @@ struct ServicesView: BaseView {
     var body: some View {
         Form {
             Section(
+                header: Text("Your Data"),
+                content: {
+                    SettingsMenuRow(title: "Z-Score Upload", detail: "What Trio sends to your dashboard, and its status")
+                        .navigationLink(to: .zscoreUpload, from: self)
+                    SettingsMenuRow(title: "Garmin Data Feed", detail: "Connection status and the latest readings")
+                        .navigationLink(to: .garminFirestoreStatus, from: self)
+                }
+            )
+            .listRowBackground(Color.chart)
+
+            Section(
                 header: Text("Connected Services"),
                 content: {
                     Text("Nightscout").navigationLink(to: .nighscoutConfig, from: self)
@@ -32,16 +43,17 @@ struct ServicesView: BaseView {
             .listRowBackground(Color.chart)
 
             Section(
-                header: Text("AI Analysis"),
+                header: Text("Analysis and Diagnostics"),
                 content: {
                     Text("AI Analysis").navigationLink(to: .aiInsightsConfig, from: self)
+                    Text("App Diagnostics").navigationLink(to: .appDiagnostics, from: self)
                 }
             )
             .listRowBackground(Color.chart)
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))
-        .navigationTitle("Services")
+        .navigationTitle("Data and Services")
         .navigationBarTitleDisplayMode(.automatic)
     }
 }

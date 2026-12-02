@@ -3,9 +3,34 @@ import Combine
 import SwiftUI
 import Swinject
 
+/// The alert settings are one view shown in parts, so each kind of alert has a short page of its own.
+enum AlertsPage {
+    case all
+    case lows
+    case highs
+    case checkIns
+    case night
+    case devices
+    case delivery
+
+    var title: String {
+        switch self {
+        case .all: return "Trio Notifications"
+        case .lows: return "Lows"
+        case .highs: return "Highs"
+        case .checkIns: return "Check-ins"
+        case .night: return "Night Hours"
+        case .devices: return "Pod and Devices"
+        case .delivery: return "How Alerts Arrive"
+        }
+    }
+}
+
 extension GlucoseNotificationSettings {
     struct RootView: BaseView {
         let resolver: Resolver
+        /// Which part of the alert settings this page shows; `.all` is the whole list on one page.
+        var page: AlertsPage = .all
         @StateObject var state = StateModel()
 
         @State private var shouldDisplayHint: Bool = false
@@ -64,230 +89,25 @@ extension GlucoseNotificationSettings {
 
         var body: some View {
             List {
-                SettingInputSection(
-                    decimalValue: $decimalPlaceholder,
-                    booleanValue: $state.notificationsPump,
-                    shouldDisplayHint: $shouldDisplayHint,
-                    selectedVerboseHint: Binding(
-                        get: { selectedVerboseHint },
-                        set: {
-                            selectedVerboseHint = $0.map { AnyView($0) }
-                            hintLabel = String(localized: "Always Notify Pump")
-                        }
-                    ),
-                    units: state.units,
-                    type: .boolean,
-                    label: String(localized: "Always Notify Pump"),
-                    miniHint: String(localized: "Always Notify Pump Warnings."),
-                    verboseHint:
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Default: ON").bold()
-                        Text(
-                            "With iOS Trio Notifications enabled, you can let Trio display most Pump Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
-                        )
-                        Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
-                        Text("An example of a Pump Warning is 'Pod Expiration Reminder'")
-                    },
-                    headerText: String(localized: "Trio Information Notifications")
-                )
-                SettingInputSection(
-                    decimalValue: $decimalPlaceholder,
-                    booleanValue: $state.notificationsCgm,
-                    shouldDisplayHint: $shouldDisplayHint,
-                    selectedVerboseHint: Binding(
-                        get: { selectedVerboseHint },
-                        set: {
-                            selectedVerboseHint = $0.map { AnyView($0) }
-                            hintLabel = String(localized: "Always Notify CGM")
-                        }
-                    ),
-                    units: state.units,
-                    type: .boolean,
-                    label: String(localized: "Always Notify CGM"),
-                    miniHint: String(localized: "Always Notify CGM Warnings."),
-                    verboseHint:
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Default: ON").bold()
-                        Text(
-                            "With iOS Trio Notifications enabled, you can let Trio display most CGM Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
-                        )
-                        Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
-                        Text("An example of a CGM Warning is 'Unable to open the app'")
-                    }
-                )
-                SettingInputSection(
-                    decimalValue: $decimalPlaceholder,
-                    booleanValue: $state.notificationsCarb,
-                    shouldDisplayHint: $shouldDisplayHint,
-                    selectedVerboseHint: Binding(
-                        get: { selectedVerboseHint },
-                        set: {
-                            selectedVerboseHint = $0.map { AnyView($0) }
-                            hintLabel = String(localized: "Always Notify Carb")
-                        }
-                    ),
-                    units: state.units,
-                    type: .boolean,
-                    label: String(localized: "Always Notify Carb"),
-                    miniHint: String(localized: "Always Notify Carb Warnings."),
-                    verboseHint:
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Default: ON").bold()
-                        Text(
-                            "With iOS Trio Notifications enabled, you can let Trio display most Carb Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
-                        )
-                        Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
-                        Text("An example of a Carb Warning is 'Carbs required: 30 g'")
-                    }
-                )
-                SettingInputSection(
-                    decimalValue: $decimalPlaceholder,
-                    booleanValue: $state.notificationsAlgorithm,
-                    shouldDisplayHint: $shouldDisplayHint,
-                    selectedVerboseHint: Binding(
-                        get: { selectedVerboseHint },
-                        set: {
-                            selectedVerboseHint = $0.map { AnyView($0) }
-                            hintLabel = String(localized: "Always Notify Algorithm")
-                        }
-                    ),
-                    units: state.units,
-                    type: .boolean,
-                    label: String(localized: "Always Notify Algorithm"),
-                    miniHint: String(localized: "Always Notify Algorithm Warnings."),
-                    verboseHint:
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Default: ON").bold()
-                        Text(
-                            "With iOS Trio Notifications enabled, you can let Trio display most Algorithm Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
-                        )
-                        Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
-                        Text(
-                            "An example of an Algorithm Warning is 'Error: Invalid glucose: Not enough glucose data'"
-                        )
-                    }
-                )
-
-                SettingInputSection(
-                    decimalValue: $decimalPlaceholder,
-                    booleanValue: $state.glucoseBadge,
-                    shouldDisplayHint: $shouldDisplayHint,
-                    selectedVerboseHint: Binding(
-                        get: { selectedVerboseHint },
-                        set: {
-                            selectedVerboseHint = $0.map { AnyView($0) }
-                            hintLabel = String(localized: "Show Glucose App Badge")
-                        }
-                    ),
-                    units: state.units,
-                    type: .boolean,
-                    label: String(localized: "Show Glucose App Badge"),
-                    miniHint: String(localized: "Show your current glucose on Trio app icon."),
-                    verboseHint: VStack(alignment: .leading, spacing: 10) {
-                        Text("Default: OFF").bold()
-                        Text(
-                            "This will add your current glucose on the top right of your Trio icon as a red notification badge. Changing setting takes effect on next Glucose reading."
-                        )
-                    },
-                    headerText: String(localized: "Various Glucose Notifications")
-                )
-
-                Section {
-                    VStack {
-                        Picker(
-                            selection: $state.glucoseNotificationsOption,
-                            label: Text("Glucose Notifications")
-                        ) {
-                            ForEach(GlucoseNotificationsOption.allCases) { selection in
-                                Text(selection.displayName).tag(selection)
-                            }
-                        }.padding(.top)
-
-                        HStack(alignment: .center) {
-                            Text(
-                                "Choose glucose notifications option. See hint for more details."
-                            )
+                if shows(.devices) {
+                    deviceNoticeSections
+                    podReminderSection
+                }
+                if shows(.delivery) {
+                    badgeSection
+                    glucoseOptionSection
+                }
+                if state.glucoseNotificationsOption != GlucoseNotificationsOption.disabled {
+                    alertSections
+                } else if page == .lows || page == .highs || page == .checkIns || page == .night {
+                    Section {
+                        Text("Glucose notifications are switched off. Turn them on under Alerts > How alerts arrive.")
                             .font(.footnote)
                             .foregroundColor(.secondary)
-                            .lineLimit(nil)
-                            Spacer()
-                            Button(
-                                action: {
-                                    hintLabel = String(localized: "Glucose Notifications")
-                                    selectedVerboseHint =
-                                        AnyView(
-                                            VStack(alignment: .leading, spacing: 10) {
-                                                Text(
-                                                    "Set the Glucose Notifications Option. Descriptions for each option found below."
-                                                )
-                                                VStack(alignment: .leading, spacing: 5) {
-                                                    Text("Disabled:").bold()
-                                                    Text("No Glucose Notifications will be triggered.")
-                                                }
-                                                VStack(alignment: .leading, spacing: 5) {
-                                                    Text("Always:").bold()
-                                                    Text(
-                                                        "A notification will be triggered every time your glucose is updated in Trio."
-                                                    )
-                                                }
-                                                VStack(alignment: .leading, spacing: 5) {
-                                                    Text("Only Alarm Limits:").bold()
-                                                    Text(
-                                                        "A notification will be triggered only when glucose levels are below the LOW limit or above the HIGH limit, as specified in Glucose Alarm Limits below."
-                                                    )
-                                                }
-                                            }
-                                        )
-                                    shouldDisplayHint.toggle()
-                                },
-                                label: {
-                                    HStack {
-                                        Image(systemName: "questionmark.circle")
-                                    }
-                                }
-                            ).buttonStyle(BorderlessButtonStyle())
-                        }.padding(.top)
-                    }.padding(.bottom)
-                }.listRowBackground(Color.chart)
-
-                if state.glucoseNotificationsOption != GlucoseNotificationsOption.disabled {
-                    Section {
-                        NavigationLink(destination: AlertHistoryView(background: appState.trioBackgroundColor(for: colorScheme))) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Alert History")
-                                Text("What alerted, why, and how it was answered")
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
                     }.listRowBackground(Color.chart)
-
-                    self.lowAndHighGlucoseAlertSection
-                    self.highAlertRepeatSection
-                    self.lowAlertLevelsSection
-                    self.riseCheckSection
-                    self.nightAlertSection
-                    self.watchFirstSection
-                    SettingInputSection(
-                        decimalValue: $decimalPlaceholder,
-                        booleanValue: $state.addSourceInfoToGlucoseNotifications,
-                        shouldDisplayHint: $shouldDisplayHint,
-                        selectedVerboseHint: Binding(
-                            get: { selectedVerboseHint },
-                            set: {
-                                selectedVerboseHint = $0.map { AnyView($0) }
-                                hintLabel = String(localized: "Add Glucose Source to Alarm")
-                            }
-                        ),
-                        units: state.units,
-                        type: .boolean,
-                        label: String(localized: "Add Glucose Source to Alarm"),
-                        miniHint: String(localized: "Source of the glucose reading will be added to the notification."),
-                        verboseHint: VStack(alignment: .leading, spacing: 10) {
-                            Text("Default: OFF").bold()
-                            Text("The source of the glucose reading will be added to the notification.")
-                        }
-                    )
+                }
+                if page == .delivery {
+                    deliveryLinksSection
                 }
             }
             .listSectionSpacing(sectionSpacing)
@@ -302,9 +122,286 @@ extension GlucoseNotificationSettings {
             }
             .scrollContentBackground(.hidden).background(appState.trioBackgroundColor(for: colorScheme))
             .onAppear(perform: configureView)
-            .navigationBarTitle("Trio Notifications")
+            .navigationBarTitle(page.title)
             .navigationBarTitleDisplayMode(.automatic)
             .settingsHighlightScroll()
+        }
+
+        private func shows(_ wanted: AlertsPage) -> Bool {
+            page == .all || page == wanted
+        }
+
+        /// Everything that only applies while glucose notifications are on.
+        @ViewBuilder private var alertSections: some View {
+            if page == .all {
+                historySection
+            }
+            if shows(.lows) || shows(.highs) {
+                self.lowAndHighGlucoseAlertSection
+            }
+            if shows(.highs) {
+                self.highAlertRepeatSection
+            }
+            if shows(.lows) {
+                self.lowAlertLevelsSection
+            }
+            if shows(.checkIns) {
+                self.riseCheckSection
+                self.checkInsSection
+            }
+            if shows(.night) {
+                self.nightAlertSection
+            }
+            if shows(.delivery) {
+                self.watchFirstSection
+                addSourceSection
+            }
+        }
+
+        /// Live Activity and calendar events are two more ways an alert or a reading reaches him.
+        @ViewBuilder private var deliveryLinksSection: some View {
+            Section(
+                header: Text("Also"),
+                content: {
+                    if #available(iOS 16.2, *) {
+                        Text("Live Activity").navigationLink(to: .liveActivitySettings, from: self)
+                    }
+                    Text("Calendar Events").navigationLink(to: .calendarEventSettings, from: self)
+                }
+            ).listRowBackground(Color.chart)
+        }
+
+        /// Pump, CGM, carb and algorithm notices.
+        @ViewBuilder private var deviceNoticeSections: some View {
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.notificationsPump,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Always Notify Pump")
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Always Notify Pump"),
+                miniHint: String(localized: "Always Notify Pump Warnings."),
+                verboseHint:
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: ON").bold()
+                    Text(
+                        "With iOS Trio Notifications enabled, you can let Trio display most Pump Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
+                    )
+                    Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
+                    Text("An example of a Pump Warning is 'Pod Expiration Reminder'")
+                },
+                headerText: String(localized: "Trio Information Notifications")
+            )
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.notificationsCgm,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Always Notify CGM")
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Always Notify CGM"),
+                miniHint: String(localized: "Always Notify CGM Warnings."),
+                verboseHint:
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: ON").bold()
+                    Text(
+                        "With iOS Trio Notifications enabled, you can let Trio display most CGM Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
+                    )
+                    Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
+                    Text("An example of a CGM Warning is 'Unable to open the app'")
+                }
+            )
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.notificationsCarb,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Always Notify Carb")
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Always Notify Carb"),
+                miniHint: String(localized: "Always Notify Carb Warnings."),
+                verboseHint:
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: ON").bold()
+                    Text(
+                        "With iOS Trio Notifications enabled, you can let Trio display most Carb Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
+                    )
+                    Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
+                    Text("An example of a Carb Warning is 'Carbs required: 30 g'")
+                }
+            )
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.notificationsAlgorithm,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Always Notify Algorithm")
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Always Notify Algorithm"),
+                miniHint: String(localized: "Always Notify Algorithm Warnings."),
+                verboseHint:
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: ON").bold()
+                    Text(
+                        "With iOS Trio Notifications enabled, you can let Trio display most Algorithm Notifications in iOS Notification Center as a Banner, List and on the Lock Screen. It allows you to refer to Trio Information at a glance and troubleshoot any informational issue. Set iOS Notifications Banner Style to Persistent to display banners in the app until dismissed."
+                    )
+                    Text("If iOS Trio Notifications is disabled, Trio will display these messages in-app as a banner only.")
+                    Text(
+                        "An example of an Algorithm Warning is 'Error: Invalid glucose: Not enough glucose data'"
+                    )
+                }
+            )
+        }
+
+        /// Glucose on the app icon.
+        @ViewBuilder private var badgeSection: some View {
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.glucoseBadge,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Show Glucose App Badge")
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Show Glucose App Badge"),
+                miniHint: String(localized: "Show your current glucose on Trio app icon."),
+                verboseHint: VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: OFF").bold()
+                    Text(
+                        "This will add your current glucose on the top right of your Trio icon as a red notification badge. Changing setting takes effect on next Glucose reading."
+                    )
+                },
+                headerText: String(localized: "Various Glucose Notifications")
+            )
+        }
+
+        /// Which glucose notifications are sent at all.
+        @ViewBuilder private var glucoseOptionSection: some View {
+            Section {
+                VStack {
+                    Picker(
+                        selection: $state.glucoseNotificationsOption,
+                        label: Text("Glucose Notifications")
+                    ) {
+                        ForEach(GlucoseNotificationsOption.allCases) { selection in
+                            Text(selection.displayName).tag(selection)
+                        }
+                    }.padding(.top)
+
+                    HStack(alignment: .center) {
+                        Text(
+                            "Choose glucose notifications option. See hint for more details."
+                        )
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .lineLimit(nil)
+                        Spacer()
+                        Button(
+                            action: {
+                                hintLabel = String(localized: "Glucose Notifications")
+                                selectedVerboseHint =
+                                    AnyView(
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            Text(
+                                                "Set the Glucose Notifications Option. Descriptions for each option found below."
+                                            )
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text("Disabled:").bold()
+                                                Text("No Glucose Notifications will be triggered.")
+                                            }
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text("Always:").bold()
+                                                Text(
+                                                    "A notification will be triggered every time your glucose is updated in Trio."
+                                                )
+                                            }
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text("Only Alarm Limits:").bold()
+                                                Text(
+                                                    "A notification will be triggered only when glucose levels are below the LOW limit or above the HIGH limit, as specified in Glucose Alarm Limits below."
+                                                )
+                                            }
+                                        }
+                                    )
+                                shouldDisplayHint.toggle()
+                            },
+                            label: {
+                                HStack {
+                                    Image(systemName: "questionmark.circle")
+                                }
+                            }
+                        ).buttonStyle(BorderlessButtonStyle())
+                    }.padding(.top)
+                }.padding(.bottom)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// Link to the list of past alerts.
+        @ViewBuilder private var historySection: some View {
+            Section {
+                NavigationLink(destination: AlertHistoryView(background: appState.trioBackgroundColor(for: colorScheme))) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Alert History")
+                        Text("What alerted, why, and how it was answered")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }.listRowBackground(Color.chart)
+        }
+
+        /// Names the glucose source in the alert.
+        @ViewBuilder private var addSourceSection: some View {
+            SettingInputSection(
+                decimalValue: $decimalPlaceholder,
+                booleanValue: $state.addSourceInfoToGlucoseNotifications,
+                shouldDisplayHint: $shouldDisplayHint,
+                selectedVerboseHint: Binding(
+                    get: { selectedVerboseHint },
+                    set: {
+                        selectedVerboseHint = $0.map { AnyView($0) }
+                        hintLabel = String(localized: "Add Glucose Source to Alarm")
+                    }
+                ),
+                units: state.units,
+                type: .boolean,
+                label: String(localized: "Add Glucose Source to Alarm"),
+                miniHint: String(localized: "Source of the glucose reading will be added to the notification."),
+                verboseHint: VStack(alignment: .leading, spacing: 10) {
+                    Text("Default: OFF").bold()
+                    Text("The source of the glucose reading will be added to the notification.")
+                }
+            )
         }
 
         private func hourLabel(_ hour: Int) -> String {
@@ -462,50 +559,54 @@ extension GlucoseNotificationSettings {
         var watchFirstSection: some View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Delivery, Sounds and Pod").font(.headline)
+                    Text("Delivery and Sounds").font(.headline)
 
                     Toggle("Send alerts to Trio Log first", isOn: $watchFirst)
                     Toggle("Own sound per alert level", isOn: $alertSoundsEnabled)
-                    Toggle("Remind me to change the pod before bed", isOn: $podRemindersEnabled)
                     Text(
-                        "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual. Sounds: level 2 lows, level 3 lows and highs each have their own. Pod: if the pod's final stop (expiry plus the 8-hour grace period) falls in your night hours, you are reminded at noon, at 6 pm and an hour before night starts."
+                        "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual. Sounds: level 2 lows, level 3 lows and highs each have their own."
                     )
                     .lineLimit(nil)
                     .font(.footnote)
                     .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
 
-                    Group {
-                        Text("Check-ins").font(.headline).padding(.top)
-                        Toggle("Ask if an override with no end time is still needed", isOn: $overrideReminderEnabled)
-                        Stepper("After \(overrideReminderHours) hours", value: $overrideReminderHours, in: 1 ... 24)
-                        Toggle("Ask about a long high with nothing logged", isOn: $unexplainedHighEnabled)
-                        Text(
-                            "Still on: one prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. Long high: one question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. Both are questions; neither changes anything by itself."
-                        )
-                        .lineLimit(nil)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                    }
+        /// The pod reminder before bed.
+        var podReminderSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Pod").font(.headline)
 
-                    Group {
-                        Text("Medications and health log").font(.headline).padding(.top)
-                        Toggle("Medication reminders", isOn: $medRemindersEnabled)
-                        NavigationLink("Medications today") { MedicationsTodayView() }
-                        Text(
-                            medPlanStatus.isEmpty
-                                ? (medPlanFetched > 0 ? "Plan copied from Z-Score at \(MedStore.timeText(Date(timeIntervalSince1970: medPlanFetched)))." : "No plan copied from Z-Score yet.")
-                                : medPlanStatus
-                        )
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        TextField("Other watch buttons, separated by commas", text: $healthLogItems)
-                        Text(
-                            "Your medications, groups and reminder times are set up in Z-Score and copied here; if the phone is offline the last copy is used. A reminder goes to the watch first, then the phone; if it is not answered it asks once more after 30 minutes. Every press is a record only and changes nothing in dosing."
-                        )
-                        .lineLimit(nil)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                    }
+                    Toggle("Remind me to change the pod before bed", isOn: $podRemindersEnabled)
+                    Text(
+                        "If the pod's final stop (expiry plus the 8-hour grace period) falls in your night hours, you are reminded at noon, at 6 pm and an hour before night starts."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// Questions Trio asks: an override left on, a long high with nothing logged.
+        var checkInsSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Override and Long High").font(.headline)
+
+                    Toggle("Ask if an override with no end time is still needed", isOn: $overrideReminderEnabled)
+                    Stepper("After \(overrideReminderHours) hours", value: $overrideReminderHours, in: 1 ... 24)
+                    Toggle("Ask about a long high with nothing logged", isOn: $unexplainedHighEnabled)
+                    Text(
+                        "Still on: one prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. Long high: one question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. Both are questions; neither changes anything by itself."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
                 }
                 .padding(.vertical)
             }.listRowBackground(Color.chart)
@@ -734,7 +835,7 @@ struct MedicationsTodayView: View {
         let loose = (plan?.items ?? []).filter { !grouped.contains($0.id) }
         List {
             if plan == nil {
-                Text("No medication plan has been copied from Z-Score yet. Set up your medications there (Log > Medications).")
+                Text("No medications yet. Add what you take under Settings > Medications and Log, or in Z-Score.")
                     .foregroundColor(.secondary)
             }
             ForEach(groups, id: \.id) { group in
@@ -774,12 +875,14 @@ struct MedicationsTodayView: View {
                 }
             }
             Section {
-                Text("Set up in Z-Score. To undo a dose, use Z-Score. Nothing here changes dosing.")
+                Text("To undo a dose, use Z-Score. Nothing here changes dosing.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
         }
         .id(refresh)
+        .onAppear { HealthShared.sync(force: true) }
+        .onReceive(NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
         .navigationTitle("Medications")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -788,5 +891,483 @@ struct MedicationsTodayView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Medications, groups and the Health record (shared with Z-Score)
+
+/// Everything about medications and the health log in one place: today's list, the groups and
+/// their reminders, what he takes, the watch's other buttons and the Health record. The same
+/// data is edited in Z-Score; a change made in either place reaches the other. A record only:
+/// nothing here changes dosing.
+struct MedicationsHubView: View {
+    @AppStorage(MedStore.enabledKey) private var remindersEnabled: Bool = true
+    @AppStorage(MedStore.statusKey) private var status: String = ""
+    @State private var refresh = 0
+    @State private var newButton = ""
+
+    private var todayLine: String {
+        let now = Date()
+        let items = MedStore.plan?.items ?? []
+        guard !items.isEmpty else { return "Nothing to take yet" }
+        let taken = items.filter { MedStore.takenAt($0.id, on: now) != nil }.count
+        return "\(taken) of \(items.count) logged today"
+    }
+
+    private var statusLine: String {
+        if !status.isEmpty { return status }
+        if !HealthShared.pendingParts().isEmpty { return "Changes are waiting to be sent to Z-Score." }
+        let fetched = UserDefaults.standard.double(forKey: MedStore.fetchedKey)
+        guard fetched > 0, HealthShared.hasRecord else {
+            return "Nothing has been copied from Z-Score yet. Open Z-Score once (Log > Health record) so the record is shared; after that it can be edited here too."
+        }
+        return "In step with Z-Score as of " + MedStore.timeText(Date(timeIntervalSince1970: fetched)) + ". Changes made here are sent at once; changes made in Z-Score arrive when this page opens and with each loop."
+    }
+
+    private func setButtons(_ list: [String]) {
+        var book = HealthShared.book()
+        book.buttons = list
+        HealthShared.saveBook(book)
+        refresh += 1
+    }
+
+    private func addButton() {
+        let name = newButton.replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = HealthLogConfig.buttons
+        guard !name.isEmpty, current.count < 12, !current.contains(where: { $0.lowercased() == name.lowercased() }) else { return }
+        setButtons(current + [name])
+        newButton = ""
+    }
+
+    var body: some View {
+        let _ = refresh
+        let ready = HealthShared.hasRecord
+        let groups = HealthShared.book().groups
+        let taken = HealthShared.recordItems().filter { HealthShared.isTaken(kind: HealthShared.field($0, "kind")) }
+        let kinds = HealthShared.orderedKinds(taken)
+        let buttons = HealthLogConfig.buttons
+        List {
+            Section {
+                NavigationLink {
+                    MedicationsTodayView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Medications today")
+                        Text(todayLine).font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                Toggle("Medication reminders", isOn: $remindersEnabled)
+            }
+
+            Section(header: Text("Schedules"), footer: Text("For one item on its own or for a group of things you take together.")) {
+                ForEach(groups, id: \.id) { group in
+                    NavigationLink {
+                        MedGroupEditorView(group: group)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.name)
+                            Text(HealthShared.describe(group)).font(.footnote).foregroundColor(.secondary)
+                        }
+                    }
+                    .disabled(!ready)
+                }
+                if ready {
+                    NavigationLink("New schedule") { MedGroupEditorView(group: nil) }
+                }
+            }
+
+            Section(header: Text("What you take")) {
+                ForEach(kinds, id: \.self) { kind in
+                    ForEach(HealthShared.rows(taken, kind: kind)) { row in
+                        NavigationLink {
+                            HealthRecordItemEditorView(itemID: row.id, startKind: kind)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.name)
+                                if !row.detail.isEmpty {
+                                    Text(row.detail).font(.footnote).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if ready {
+                    NavigationLink("Add a medication or supplement") {
+                        HealthRecordItemEditorView(itemID: nil, startKind: "Medication")
+                    }
+                }
+            }
+
+            Section(header: Text("Other things to log on the watch")) {
+                ForEach(buttons, id: \.self) { name in
+                    HStack {
+                        Text(name)
+                        Spacer()
+                        if ready {
+                            Button {
+                                setButtons(buttons.filter { $0 != name })
+                            } label: {
+                                Image(systemName: "minus.circle").foregroundColor(.red)
+                            }
+                            .buttonStyle(BorderlessButtonStyle())
+                        }
+                    }
+                }
+                if ready, buttons.count < 12 {
+                    HStack {
+                        TextField("Add a button, e.g. Sauna", text: $newButton)
+                        Button("Add") { addButton() }
+                            .buttonStyle(BorderlessButtonStyle())
+                            .disabled(newButton.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+
+            Section {
+                NavigationLink("Health record") { HealthRecordListView() }
+                Text(statusLine)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle("Medications and Log")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { HealthShared.sync(force: true) }
+        .onReceive(NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
+
+/// A schedule: one item on its own or a group of things taken together, with its days and
+/// reminder time. Each item is still logged on its own.
+struct MedGroupEditorView: View {
+    let group: MedPlanGroup?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var loaded = false
+    @State private var name = ""
+    @State private var chosen: [String] = []
+    @State private var time = Date()
+    @State private var remind = true
+    @State private var kind = "daily"
+    @State private var days: Set<Int> = [1, 2, 3, 4, 5]
+    @State private var every = 14
+    @State private var anchor = Date()
+
+    private static let dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+    private func load() {
+        guard !loaded else { return }
+        loaded = true
+        guard let group else {
+            time = Calendar.current.date(bySettingHour: 7, minute: 30, second: 0, of: Date()) ?? Date()
+            return
+        }
+        name = group.name
+        chosen = group.items
+        remind = group.remind
+        kind = group.repeats.kind
+        days = Set(group.repeats.days ?? [1, 2, 3, 4, 5])
+        every = min(max(group.repeats.every ?? 14, 2), 90)
+        anchor = HealthShared.date(from: group.repeats.anchor ?? "") ?? Date()
+        time = Calendar.current.date(bySettingHour: group.hour, minute: group.minute, second: 0, of: Date()) ?? Date()
+    }
+
+    private func toggle(_ id: String) {
+        if let index = chosen.firstIndex(of: id) {
+            chosen.remove(at: index)
+        } else {
+            chosen.append(id)
+        }
+    }
+
+    private func dayBinding(_ day: Int) -> Binding<Bool> {
+        Binding(
+            get: { days.contains(day) },
+            set: { isOn in
+                if isOn {
+                    days.insert(day)
+                } else {
+                    days.remove(day)
+                }
+            }
+        )
+    }
+
+    private func save() {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        let repeats = MedPlanRepeat(
+            kind: kind,
+            days: kind == "weekdays" ? days.sorted() : nil,
+            every: kind == "every" ? every : nil,
+            anchor: kind == "every" ? MedStore.dayKey(anchor) : nil
+        )
+        // One item on its own needs no name: it goes by the item's.
+        var title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty, chosen.count == 1 {
+            title = (MedStore.plan?.items ?? []).first { $0.id == chosen[0] }?.name ?? "Reminder"
+        }
+        let saved = MedPlanGroup(
+            id: group?.id ?? HealthShared.newID(),
+            name: title,
+            items: chosen,
+            hour: parts.hour ?? 7,
+            minute: parts.minute ?? 30,
+            remind: remind,
+            repeats: repeats
+        )
+        var book = HealthShared.book()
+        if let index = book.groups.firstIndex(where: { $0.id == saved.id }) {
+            book.groups[index] = saved
+        } else {
+            book.groups.append(saved)
+        }
+        HealthShared.saveBook(book)
+        dismiss()
+    }
+
+    private func remove() {
+        guard let group else { return }
+        var book = HealthShared.book()
+        book.groups.removeAll { $0.id == group.id }
+        HealthShared.saveBook(book)
+        dismiss()
+    }
+
+    var body: some View {
+        let items = MedStore.plan?.items ?? []
+        Form {
+            Section(header: Text("What it is for"), footer: Text("Tick one item for a schedule of its own, or several for a group. A group needs a name.")) {
+                if items.isEmpty {
+                    Text("Add what you take first.")
+                        .foregroundColor(.secondary)
+                }
+                ForEach(items, id: \.id) { item in
+                    Button {
+                        toggle(item.id)
+                    } label: {
+                        HStack {
+                            Image(systemName: chosen.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(chosen.contains(item.id) ? .green : .secondary)
+                            Text(item.name).foregroundColor(.primary)
+                            Spacer()
+                            Text(item.dose ?? "").foregroundColor(.secondary)
+                        }
+                    }
+                }
+                TextField("Name, e.g. Morning pills", text: $name)
+            }
+
+            Section(header: Text("When")) {
+                Picker("Repeats", selection: $kind) {
+                    Text("Every day").tag("daily")
+                    Text("Certain days").tag("weekdays")
+                    Text("Every so many days").tag("every")
+                }
+                if kind == "weekdays" {
+                    ForEach(0 ..< 7, id: \.self) { day in
+                        Toggle(Self.dayNames[day], isOn: dayBinding(day))
+                    }
+                }
+                if kind == "every" {
+                    Stepper("Every \(every) days", value: $every, in: 2 ... 90)
+                    DatePicker("Start date or last dose", selection: $anchor, displayedComponents: .date)
+                }
+                Toggle("Remind me on the watch and phone", isOn: $remind)
+                if remind {
+                    DatePicker("Remind at", selection: $time, displayedComponents: .hourAndMinute)
+                }
+            }
+
+            if group != nil {
+                Section {
+                    Button("Remove this schedule", role: .destructive) { remove() }
+                }
+            }
+        }
+        .navigationTitle(group == nil ? "New Schedule" : "Edit Schedule")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { save() }
+                    .disabled(chosen.isEmpty || (chosen.count > 1 && name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }
+        }
+        .onAppear(perform: load)
+    }
+}
+
+/// The whole Health record by kind: conditions, genetics, what he takes, and the rest.
+struct HealthRecordListView: View {
+    @State private var refresh = 0
+
+    var body: some View {
+        let _ = refresh
+        let ready = HealthShared.hasRecord
+        let items = HealthShared.recordItems()
+        let kinds = HealthShared.orderedKinds(items)
+        List {
+            if !ready {
+                Text("Nothing has been copied from Z-Score yet. Open Z-Score once (Log > Health record) so the record is shared; after that it can be edited here too.")
+                    .foregroundColor(.secondary)
+            } else if items.isEmpty {
+                Text("Nothing in the record yet. Add an entry with the plus button.")
+                    .foregroundColor(.secondary)
+            }
+            ForEach(kinds, id: \.self) { kind in
+                Section(header: Text(kind)) {
+                    ForEach(HealthShared.rows(items, kind: kind)) { row in
+                        NavigationLink {
+                            HealthRecordItemEditorView(itemID: row.id, startKind: kind)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.name)
+                                if !row.detail.isEmpty {
+                                    Text(row.detail).font(.footnote).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Health Record")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if ready {
+                    NavigationLink {
+                        HealthRecordItemEditorView(itemID: nil, startKind: "Condition")
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
+
+/// One entry of the Health record. The same fields as in Z-Score.
+struct HealthRecordItemEditorView: View {
+    let itemID: String?
+    let startKind: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var loaded = false
+    @State private var kind = "Condition"
+    @State private var name = ""
+    @State private var dose = ""
+    @State private var mode = "regular"
+    @State private var hasFrom = false
+    @State private var from = Date()
+    @State private var hasTo = false
+    @State private var to = Date()
+    @State private var note = ""
+
+    private var kindChoices: [String] {
+        HealthShared.kinds.contains(kind) ? HealthShared.kinds : HealthShared.kinds + [kind]
+    }
+
+    private func load() {
+        guard !loaded else { return }
+        loaded = true
+        kind = startKind
+        guard let itemID, let raw = HealthShared.recordItems().first(where: { HealthShared.field($0, "id") == itemID }) else { return }
+        let storedKind = HealthShared.field(raw, "kind")
+        if !storedKind.isEmpty { kind = storedKind }
+        name = HealthShared.field(raw, "name")
+        dose = HealthShared.field(raw, "dose")
+        mode = HealthShared.field(raw, "mode") == "logged" ? "logged" : "regular"
+        note = HealthShared.field(raw, "note")
+        if let day = HealthShared.date(from: HealthShared.field(raw, "from")) {
+            hasFrom = true
+            from = day
+        }
+        if let day = HealthShared.date(from: HealthShared.field(raw, "to")) {
+            hasTo = true
+            to = day
+        }
+    }
+
+    private func save() {
+        var items = HealthShared.recordItems()
+        let id = itemID ?? HealthShared.newID()
+        // Start from what is stored, so anything Z-Score keeps on the entry stays on it.
+        var raw: [String: Any] = items.first(where: { HealthShared.field($0, "id") == id }) ?? [:]
+        raw["id"] = id
+        raw["kind"] = kind
+        raw["name"] = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        raw["from"] = hasFrom ? MedStore.dayKey(from) : ""
+        raw["to"] = hasTo ? MedStore.dayKey(to) : ""
+        raw["note"] = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if HealthShared.isTaken(kind: kind) {
+            raw["dose"] = dose.trimmingCharacters(in: .whitespacesAndNewlines)
+            raw["mode"] = mode
+        }
+        if let index = items.firstIndex(where: { HealthShared.field($0, "id") == id }) {
+            items[index] = raw
+        } else {
+            items.append(raw)
+        }
+        HealthShared.saveRecord(items)
+        dismiss()
+    }
+
+    private func remove() {
+        guard let itemID else { return }
+        var items = HealthShared.recordItems()
+        items.removeAll { HealthShared.field($0, "id") == itemID }
+        HealthShared.saveRecord(items)
+        dismiss()
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Kind", selection: $kind) {
+                    ForEach(kindChoices, id: \.self) { choice in
+                        Text(choice).tag(choice)
+                    }
+                }
+                TextField("Name", text: $name)
+                if HealthShared.isTaken(kind: kind) {
+                    TextField("Dose, e.g. 10 mg", text: $dose)
+                    Picker("How it is taken", selection: $mode) {
+                        Text("Regularly").tag("regular")
+                        Text("Only the days I log").tag("logged")
+                    }
+                }
+            }
+
+            Section(header: Text("When")) {
+                Toggle("Start date known", isOn: $hasFrom)
+                if hasFrom {
+                    DatePicker("From", selection: $from, displayedComponents: .date)
+                }
+                Toggle("Has ended", isOn: $hasTo)
+                if hasTo {
+                    DatePicker("Until", selection: $to, displayedComponents: .date)
+                }
+            }
+
+            Section(header: Text("Note")) {
+                TextField("Anything worth remembering", text: $note, axis: .vertical)
+            }
+
+            if itemID != nil {
+                Section {
+                    Button("Remove from the record", role: .destructive) { remove() }
+                }
+            }
+        }
+        .navigationTitle(itemID == nil ? "New Entry" : "Edit Entry")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { save() }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !HealthShared.hasRecord)
+            }
+        }
+        .onAppear(perform: load)
     }
 }

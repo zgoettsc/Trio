@@ -56,6 +56,9 @@ enum Screen: Identifiable, Hashable {
     case garminFirestoreStatus
     case physioTesting
     case settingsExport
+    case alertsPage(AlertsPage)
+    case medications
+    case zscoreUpload
 
     var id: Int { String(reflecting: self).hashValue }
 }
@@ -183,6 +186,12 @@ extension Screen {
             PhysioTesting.RootView(resolver: resolver)
         case .settingsExport:
             SettingsExport.RootView(resolver: resolver)
+        case let .alertsPage(page):
+            GlucoseNotificationSettings.RootView(resolver: resolver, page: page)
+        case .medications:
+            MedicationsHubView()
+        case .zscoreUpload:
+            TelemetryConfigView()
         }
     }
 

@@ -28,6 +28,22 @@ struct AlgorithmSettings: BaseView {
                     Text("Additionals").navigationLink(to: .algorithmAdvancedSettings, from: self)
                 }
             ).listRowBackground(Color.chart)
+
+            Section(
+                header: Text("Sensitivity & Meal Intelligence"),
+                content: {
+                    Text("Smart Sense").navigationLink(to: .smartSenseSettings, from: self)
+                }
+            ).listRowBackground(Color.chart)
+
+            Section(
+                header: Text("Meals and Bolus"),
+                content: {
+                    Text("Bolus Calculator").navigationLink(to: .bolusCalculatorConfig, from: self)
+                    Text("Meal Settings").navigationLink(to: .mealSettings, from: self)
+                    Text("Physio Testing").navigationLink(to: .physioTesting, from: self)
+                }
+            ).listRowBackground(Color.chart)
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))
