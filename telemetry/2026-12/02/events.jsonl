@@ -124,3 +124,11 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.2,"finished":true,"minutes":9.999000298983333,"rate":1.35},"timestamp":"2026-12-02T13:01:59.882Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.8},"timestamp":"2026-12-02T13:11:59.823Z"}
 {"kind":"watchAteLabel","payload":{"bgAtLog":98,"minutesAgo":0,"size":"small","source":"watch","speed":"normal"},"timestamp":"2026-12-02T13:15:51.208Z"}
+{"kind":"healthLog","payload":{"bgAtLog":98,"item":"mx50wfxb-gz35f2","name":"Took Atorvostatin","source":"watch"},"timestamp":"2026-12-02T13:16:17.000Z"}
+{"kind":"healthLog","payload":{"bgAtLog":98,"item":"mx5gdu7r-ljfi2w","name":"Took Fish Oil","source":"watch"},"timestamp":"2026-12-02T13:16:17.000Z"}
+{"kind":"healthLog","payload":{"bgAtLog":98,"item":"mx5gnky8-dzw62e","name":"Took Krill Oil","source":"watch"},"timestamp":"2026-12-02T13:16:17.000Z"}
+{"kind":"healthLog","payload":{"bgAtLog":98,"item":"mx5gofr6-8y7fc8","name":"Took Vitamin D","source":"watch"},"timestamp":"2026-12-02T13:16:17.000Z"}
+{"kind":"healthLog","payload":{"bgAtLog":98,"item":"mx5gpvkb-pjj0nk","name":"Took 10x Health Multivitamin","source":"watch"},"timestamp":"2026-12-02T13:16:17.000Z"}
+{"kind":"smbDelivered","payload":{"bg":105,"floorActivated":false,"insulinReq":0.8099999999999999,"iob":0.266,"minutesSinceWindowOpen":null,"units":0.4},"timestamp":"2026-12-02T13:17:00.132Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.15,"finished":true,"minutes":5.0142476499,"rate":1.8},"timestamp":"2026-12-02T13:11:59.823Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":2.65},"timestamp":"2026-12-02T13:17:00.679Z"}
