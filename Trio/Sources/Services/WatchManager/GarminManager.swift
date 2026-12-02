@@ -1354,6 +1354,17 @@ extension BaseGarminManager {
         if type == "logItems" || type == "meds" {
             let reply: [String: Any] = ["meds": MedStore.watchPayload(now: Date()), "logItems": HealthLogConfig.buttons]
             sendMessage(reply, to: app, appName: name)
+            // The copy on the phone can be a few minutes behind Z-Score. Read the newest one now
+            // and send the list again if it is different, so a button added a moment ago shows
+            // up while the menu is still open.
+            let before = (UserDefaults.standard.string(forKey: MedStore.planKey) ?? "") + HealthLogConfig.buttons.joined(separator: ",")
+            Task { [weak self] in
+                await AlgorithmTelemetryFirestoreUploader.shared.syncHealth(keychain: BaseKeychain(), force: true)
+                let after = (UserDefaults.standard.string(forKey: MedStore.planKey) ?? "") + HealthLogConfig.buttons.joined(separator: ",")
+                guard after != before else { return }
+                let fresh: [String: Any] = ["meds": MedStore.watchPayload(now: Date()), "logItems": HealthLogConfig.buttons]
+                self?.sendMessage(fresh, to: app, appName: name)
+            }
             return
         }
 
