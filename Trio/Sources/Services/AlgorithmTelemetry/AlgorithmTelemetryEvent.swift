@@ -50,7 +50,9 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case pumpResumed // insulin delivery resumed
     case watchOverrideRequest // an override was started or cancelled from the Trio Log watch app; payload has action and name
     case mealPlanShadow // record only: what an Ate label would have counted as carbs, now and later; nothing entered, nothing dosed
-    case mealPortionShadow // record only: a later portion of a slow meal would have been released, held or dropped; nothing entered, nothing dosed
+    case mealPortionShadow // a later portion of a slow meal released, held or dropped; payload `live` says whether carbs were really entered
+    case mealPlanConfirmed // an Ate label was confirmed from the watch: carbs entered, and a bolus if `bolus` is true
+    case mealPlanCancelled // pending later portions were cancelled by hand
 }
 
 struct AlgorithmTelemetryEvent: Codable {
@@ -412,6 +414,13 @@ enum MealPlanConfig {
     static let releaseAtKey = "MealPlan.releaseAt"
     static let heldReleaseAtKey = "MealPlan.heldReleaseAt"
     static let expiryHoursKey = "MealPlan.expiryHours"
+    /// Stage 2: an Ate label from the watch enters carbs and offers the calculator's bolus to confirm.
+    static let suggestEnabledKey = "MealPlan.suggestEnabled"
+    /// Stage 3: later portions of a confirmed slow meal are entered as real carbs when released.
+    static let autoEnabledKey = "MealPlan.autoEnabled"
+    static let capPortionKey = "MealPlan.capPortionGrams"
+    static let capLaterKey = "MealPlan.capLaterGrams"
+    static let rescueCancelsKey = "MealPlan.rescueCancels"
 
     static let gramsSmallDefault = 20
     static let gramsMediumDefault = 45
@@ -423,6 +432,8 @@ enum MealPlanConfig {
     static let releaseAtDefault = 100
     static let heldReleaseAtDefault = 100
     static let expiryHoursDefault = 5
+    static let capPortionDefault = 20
+    static let capLaterDefault = 60
 
     struct Values {
         var gramsSmall = MealPlanConfig.gramsSmallDefault
@@ -435,7 +446,14 @@ enum MealPlanConfig {
         var releaseAt = MealPlanConfig.releaseAtDefault
         var heldReleaseAt = MealPlanConfig.heldReleaseAtDefault
         var expiryHours = MealPlanConfig.expiryHoursDefault
+        var capPortion = MealPlanConfig.capPortionDefault
+        var capLater = MealPlanConfig.capLaterDefault
+        var rescueCancels = false
     }
+
+    /// Both off unless switched on by hand.
+    static var suggestEnabled: Bool { UserDefaults.standard.bool(forKey: suggestEnabledKey) }
+    static var autoEnabled: Bool { UserDefaults.standard.bool(forKey: autoEnabledKey) }
 
     static var enabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
@@ -457,6 +475,9 @@ enum MealPlanConfig {
         v.releaseAt = read(releaseAtKey, releaseAtDefault, 80, 160)
         v.heldReleaseAt = read(heldReleaseAtKey, heldReleaseAtDefault, 80, 160)
         v.expiryHours = read(expiryHoursKey, expiryHoursDefault, 2, 8)
+        v.capPortion = read(capPortionKey, capPortionDefault, 5, 60)
+        v.capLater = read(capLaterKey, capLaterDefault, 5, 150)
+        v.rescueCancels = d.bool(forKey: rescueCancelsKey)
         return v
     }
 }
@@ -474,6 +495,8 @@ struct MealPlanRecord: Codable {
     var size: String
     var speed: String
     var portions: [MealPlanPortion]
+    /// True once the meal was confirmed with stage 3 on: released portions are entered as real carbs.
+    var live: Bool? = nil
 }
 
 /// The rules, with no state and no side effects, so they can be read and tested alone.
@@ -501,14 +524,16 @@ enum MealPlanPolicy {
         case "large": counted = Double(v.gramsLarge)
         default: counted = Double(v.gramsMedium)
         }
-        guard speed == "slow", v.slowNowPercent < 100 || v.slowExtraPercent > 0 else {
+        guard speed == "slow", v.slowNowPercent < 100 else {
             return Split(counted: counted, now: counted, later: [])
         }
         let now = (counted * Double(v.slowNowPercent) / 100).rounded()
-        // The extra for a slow meal goes to the later portions only, so it cannot deepen an early dip.
-        let rest = counted - now + counted * Double(v.slowExtraPercent) / 100
+        // The extra scales the later portions only (0% as counted, 100% doubles them), so it
+        // cannot deepen an early dip.
+        // Two caps on what can arrive later: per meal and per portion.
+        let rest = min((counted - now) * (1 + Double(v.slowExtraPercent) / 100), Double(v.capLater))
         guard rest >= 1 else { return Split(counted: counted, now: counted, later: []) }
-        let each = (rest / Double(v.portions) * 10).rounded() / 10
+        let each = min((rest / Double(v.portions) * 10).rounded() / 10, Double(v.capPortion))
         let later = (1 ... v.portions).map { (grams: each, minutes: $0 * v.portionMinutes) }
         return Split(counted: counted, now: now, later: later)
     }
@@ -547,8 +572,11 @@ enum MealPlanPolicy {
     }
 }
 
-/// Stage 1 of meal dosing: keeps the record of what would have happened. It enters no carbs,
-/// suggests nothing and doses nothing; it only writes telemetry events.
+/// Keeps the plan for each labelled meal and applies the release rule every loop.
+/// By default it only keeps the record (stage 1): no carbs entered, nothing dosed.
+/// A plan marked live (stage 3: the meal was confirmed on the watch with "Enter later portions"
+/// switched on) has its released portions handed to `releaseHandler`, which enters them as
+/// real carbs. This class never doses; Trio's loop doses for carbs as it always does.
 final class MealPlanShadow {
     static let shared = MealPlanShadow()
 
@@ -557,6 +585,10 @@ final class MealPlanShadow {
     private var plans: [MealPlanRecord] = []
     private var recent: [(at: Date, bg: Double)] = []
     private var lastRescue: Date?
+    private var lastLiveRelease: Date?
+    /// Enters one released portion as carbs. Arguments: plan id, portion number, portions in the
+    /// plan, grams, grams still pending after this one.
+    var releaseHandler: ((String, Int, Int, Double, Double) -> Void)?
     private var last: (bg: Double?, iob: Double?, cob: Double?, carbRatio: Double?, isf: Double?, target: Double?)
         = (nil, nil, nil, nil, nil, nil)
 
@@ -602,7 +634,8 @@ final class MealPlanShadow {
             else { return [] }
             let v = MealPlanConfig.current
             let split = MealPlanPolicy.split(size: size, speed: speed, v)
-            let id = UUID().uuidString
+            var id = UUID().uuidString
+            if case let .string(given)? = event.payload["planId"], !given.isEmpty { id = given }
             let portions = split.later.map {
                 MealPlanPortion(grams: $0.grams, due: event.timestamp.addingTimeInterval(Double($0.minutes) * 60), state: "pending")
             }
@@ -662,7 +695,9 @@ final class MealPlanShadow {
         guard !plans.isEmpty else { return [] }
 
         let v = MealPlanConfig.current
+        let auto = MealPlanConfig.autoEnabled
         var out: [AlgorithmTelemetryEvent] = []
+        var enter: [() -> Void] = []
         for p in plans.indices {
             let meal = plans[p].meal
             let rescued = lastRescue.map { $0 > meal } ?? false
@@ -672,19 +707,42 @@ final class MealPlanShadow {
                     state: portion.state, due: portion.due, meal: meal, now: now, bg: bg, delta: delta,
                     change15: change15, lowOrRescue: rescued, v
                 )
-                let action: String
+                var action: String
                 var reason = ""
                 switch step {
-                case .wait: continue
+                case .wait: action = ""
                 case .release: action = "released"
                 case .drop: action = "dropped"
                 case let .hold(why): action = "held"; reason = why
+                }
+                // Optional: rescue carbs cancel what is still to come instead of holding it.
+                if v.rescueCancels, rescued, action != "dropped" {
+                    action = "dropped"
+                    reason = "rescue carbs logged"
+                }
+                if action.isEmpty { continue }
+                let live = auto && plans[p].live == true
+                if live, action == "released" {
+                    // Real carbs: only on a fresh reading, outside a meal window, and never two
+                    // portions within 30 minutes (no burst after the phone was off).
+                    let fresh = Date().timeIntervalSince(now) <= 10 * 60
+                    let spaced = lastLiveRelease.map { now.timeIntervalSince($0) >= 30 * 60 } ?? true
+                    guard fresh, spaced, !sample.mealWindowActive else { continue }
+                    lastLiveRelease = now
+                    let planId = plans[p].id
+                    let count = plans[p].portions.count
+                    let pendingAfter = plans[p].portions.enumerated()
+                        .filter { $0.offset != i && ($0.element.state == "pending" || $0.element.state == "held") }
+                        .reduce(0.0) { $0 + $1.element.grams }
+                    let handler = releaseHandler
+                    enter.append { handler?(planId, i + 1, count, portion.grams, pendingAfter) }
                 }
                 let wasHeld = portion.state == "held"
                 plans[p].portions[i].state = action
                 out.append(AlgorithmTelemetryEvent(kind: .mealPortionShadow, timestamp: now, windowId: nil, payload: [
                     "planId": .string(plans[p].id),
-                    "recordOnly": .bool(true),
+                    "recordOnly": .bool(!(live && action == "released")),
+                    "live": .bool(live),
                     "size": .string(plans[p].size),
                     "speed": .string(plans[p].speed),
                     "portion": .int(i + 1),
@@ -704,6 +762,61 @@ final class MealPlanShadow {
         }
         plans.removeAll { plan in plan.portions.allSatisfy { $0.state == "released" || $0.state == "dropped" } }
         if !out.isEmpty { save() }
+        lock.unlock()
+        for run in enter { run() }
+        lock.lock()
         return out
+    }
+
+    /// Stage 3: the meal behind this plan was confirmed, so its released portions are real carbs.
+    func markLive(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let p = plans.firstIndex(where: { $0.id == id }) else { return }
+        plans[p].live = true
+        save()
+    }
+
+    /// Portions still to come: how many, their grams, and how many of them would be entered for real.
+    func pending() -> (count: Int, grams: Double, live: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let auto = MealPlanConfig.autoEnabled
+        var count = 0
+        var grams = 0.0
+        var live = 0
+        for plan in plans {
+            for portion in plan.portions where portion.state == "pending" || portion.state == "held" {
+                count += 1
+                grams += portion.grams
+                if auto, plan.live == true { live += 1 }
+            }
+        }
+        return (count, grams, live)
+    }
+
+    /// Cancels everything still to come. Returns the event to add to the record, if anything was pending.
+    func cancelPending(source: String) -> AlgorithmTelemetryEvent? {
+        lock.lock()
+        defer { lock.unlock() }
+        var count = 0
+        var grams = 0.0
+        for p in plans.indices {
+            for i in plans[p].portions.indices
+                where plans[p].portions[i].state == "pending" || plans[p].portions[i].state == "held"
+            {
+                count += 1
+                grams += plans[p].portions[i].grams
+                plans[p].portions[i].state = "dropped"
+            }
+        }
+        plans.removeAll()
+        save()
+        guard count > 0 else { return nil }
+        return AlgorithmTelemetryEvent(kind: .mealPlanCancelled, timestamp: Date(), windowId: nil, payload: [
+            "portions": .int(count),
+            "grams": .double(grams),
+            "source": .string(source)
+        ])
     }
 }

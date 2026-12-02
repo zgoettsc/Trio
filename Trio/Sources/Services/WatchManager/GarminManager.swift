@@ -112,6 +112,8 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
 
     /// Ids of watch log messages already handled (the watch resends if it hears nothing back).
     private var handledWatchLogIDs: [String] = []
+    /// The meal offer waiting for the watch to confirm (stage 2). One at a time; expires after 10 minutes.
+    var pendingMealOffer: MealOffer?
 
     /// Resolver kept for services that are looked up only when a watch log arrives.
     private let serviceResolver: Resolver
@@ -237,6 +239,10 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
         serviceResolver = resolver
         super.init()
         injectServices(resolver)
+        // Stage 3: a released later portion of a confirmed slow meal is entered here as carbs.
+        MealPlanShadow.shared.releaseHandler = { [weak self] planId, number, count, grams, pendingAfter in
+            self?.enterMealPortion(planId: planId, number: number, of: count, grams: grams, pendingAfter: pendingAfter)
+        }
 
         connectIQ?.initialize(withUrlScheme: "Trio", uiOverrideDelegate: self)
 
@@ -1429,8 +1435,56 @@ extension BaseGarminManager {
             var minutesAgo = (dict["ago"] as? NSNumber)?.intValue ?? 0
             if !BaseGarminManager.allowedMinutesAgo.contains(minutesAgo) { minutesAgo = 0 }
             rememberWatchLog(id)
-            let text = logMealLabel(size: size, speed: speed, minutesAgo: minutesAgo, source: "watch", id: id)
-            sendMessage(["ack": id, "ok": true, "text": text] as [String: Any], to: app, appName: name)
+            let planId = UUID().uuidString
+            let text = logMealLabel(
+                size: size, speed: speed,
+                date: Date().addingTimeInterval(TimeInterval(-minutesAgo * 60)),
+                source: "watch", id: id, planId: planId
+            )
+            // Stage 2 (off unless switched on): for a meal eaten now, also offer the carbs and
+            // the bolus calculator's amount. Nothing is entered or dosed until the watch confirms.
+            guard MealPlanConfig.suggestEnabled, minutesAgo == 0 else {
+                sendMessage(["ack": id, "ok": true, "text": text] as [String: Any], to: app, appName: name)
+                return
+            }
+            Task { [weak self] in
+                guard let self = self else { return }
+                let offer = await self.makeMealOffer(planId: planId, size: size, speed: speed)
+                DispatchQueue.main.async {
+                    self.sendMessage(
+                        ["ack": id, "ok": true, "text": text, "meal": offer] as [String: Any], to: app, appName: name
+                    )
+                }
+            }
+
+        case "mealBolus", "mealCarbs":
+            // Confirmed on the watch with the 3-second hold. Only the offer Trio made counts:
+            // the amounts are Trio's own, never numbers sent by the watch.
+            let plan = (dict["plan"] as? String) ?? ""
+            guard MealPlanConfig.suggestEnabled, let offer = pendingMealOffer, offer.planId == plan,
+                  Date().timeIntervalSince(offer.made) <= 10 * 60
+            else {
+                sendMessage(["ack": id, "ok": false, "text": "Offer expired. Use Trio."] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            pendingMealOffer = nil
+            let withBolus = type == "mealBolus" && offer.units > 0
+            Task { [weak self] in
+                guard let self = self else { return }
+                let result = await self.confirmMeal(offer, bolus: withBolus)
+                DispatchQueue.main.async {
+                    self.sendMessage(["ack": id, "ok": result.ok, "text": result.text] as [String: Any], to: app, appName: name)
+                }
+            }
+
+        case "mealCancel":
+            rememberWatchLog(id)
+            let cancelled = cancelPendingMealPortions(source: "watch")
+            sendMessage(
+                ["ack": id, "ok": true, "text": cancelled ? "Later carbs cancelled" : "Nothing was pending"] as [String: Any],
+                to: app, appName: name
+            )
 
         case "healthLog":
             let wanted = (dict["name"] as? String) ?? ""
@@ -1630,6 +1684,169 @@ final class WatchAlertTestStatus: ObservableObject {
     }
 }
 
+// MARK: - Meal label to carbs and bolus (stages 2 and 3, each behind its own switch)
+
+/// What Trio offered for one Ate label. Kept on the phone; the watch only sends back the plan id.
+struct MealOffer {
+    let planId: String
+    let size: String
+    let speed: String
+    let carbsNow: Double
+    let carbsLater: Double
+    let units: Double
+    let made: Date
+}
+
+extension BaseGarminManager {
+    /// Carbs for the label and the bolus the calculator recommends for the carbs counted now:
+    /// the same calculation as the bolus screen with those carbs typed in.
+    func makeMealOffer(planId: String, size: String, speed: String) async -> [String: Any] {
+        let split = MealPlanPolicy.split(size: size, speed: speed, MealPlanConfig.current)
+        let later = split.later.reduce(0.0) { $0 + $1.grams }
+        var units = 0.0
+        if let calculator = serviceResolver.resolve(BolusCalculationManager.self) {
+            let result = await calculator.handleBolusCalculation(
+                carbs: Decimal(split.now),
+                useFattyMealCorrection: false,
+                useSuperBolus: false,
+                lastLoopDate: apsManager.lastLoopDate,
+                minPredBG: nil,
+                simulatedCOB: nil,
+                isBackdated: false
+            )
+            // Rounded to what the pump can deliver and never above the max bolus setting.
+            units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: result.insulinCalculated)).doubleValue)
+        }
+        let autoLater = MealPlanConfig.autoEnabled && later > 0
+        pendingMealOffer = MealOffer(
+            planId: planId, size: size, speed: speed, carbsNow: split.now,
+            carbsLater: autoLater ? later : 0, units: units, made: Date()
+        )
+        return [
+            "plan": planId,
+            "carbs": Int(split.now.rounded()),
+            "later": autoLater ? Int(later.rounded()) : 0,
+            "units": units
+        ]
+    }
+
+    /// Enters the carbs counted now and, if asked, gives the offered bolus. With stage 3 on,
+    /// a slow meal's later portions become real when released.
+    func confirmMeal(_ offer: MealOffer, bolus: Bool) async -> (ok: Bool, text: String) {
+        guard let carbsStorage = serviceResolver.resolve(CarbsStorage.self) else {
+            return (false, "Trio could not save it")
+        }
+        let now = Date()
+        let entry = CarbsEntry(
+            id: UUID().uuidString,
+            createdAt: now,
+            actualDate: now,
+            carbs: Decimal(offer.carbsNow),
+            fat: nil,
+            protein: nil,
+            note: "Ate label: \(offer.size), \(offer.speed)",
+            enteredBy: CarbsEntry.local,
+            isFPU: false,
+            fpuID: nil,
+            isRescueCarbs: false,
+            rescuePresetName: nil,
+            tagIDs: nil
+        )
+        do {
+            try await carbsStorage.storeCarbs([entry], areFetchedFromRemote: false)
+        } catch {
+            debug(.watchManager, "Garmin: meal carbs not saved - \(error.localizedDescription)")
+            return (false, "Trio could not save the carbs")
+        }
+        let live = MealPlanConfig.autoEnabled && offer.carbsLater > 0
+        if live { MealPlanShadow.shared.markLive(offer.planId) }
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .mealPlanConfirmed,
+            timestamp: now,
+            windowId: nil,
+            payload: [
+                "planId": .string(offer.planId),
+                "size": .string(offer.size),
+                "speed": .string(offer.speed),
+                "carbs": .double(offer.carbsNow),
+                "units": .double(bolus ? offer.units : 0),
+                "offeredUnits": .double(offer.units),
+                "bolus": .bool(bolus),
+                "laterLive": .bool(live),
+                "carbsLater": .double(offer.carbsLater),
+                "source": .string("watch")
+            ]
+        ))
+        let grams = Int(offer.carbsNow.rounded())
+        AlertStatusStore.shared.noteActivity(
+            bolus ? "Watch: \(grams) g and \(offer.units) U" : "Watch: \(grams) g, no bolus"
+        )
+        guard bolus else { return (true, "\(grams) g entered, no bolus") }
+
+        let outcome: (Bool, String) = await withCheckedContinuation { continuation in
+            Task {
+                var answered = false
+                await self.apsManager.enactBolus(amount: offer.units, isSMB: false) { success, message in
+                    guard !answered else { return }
+                    answered = true
+                    continuation.resume(returning: (success, message))
+                }
+            }
+        }
+        debug(.watchManager, "Garmin: meal bolus \(offer.units) U from the watch: \(outcome.0 ? "sent" : "failed")")
+        return outcome.0
+            ? (true, "\(grams) g, bolus \(offer.units) U")
+            : (false, "Carbs entered. Bolus failed: \(outcome.1)")
+    }
+
+    /// Stage 3: called by the meal plan when a later portion of a confirmed slow meal is released.
+    /// Enters it as ordinary carbs; the loop then doses for it as for any carbs.
+    func enterMealPortion(planId: String, number: Int, of count: Int, grams: Double, pendingAfter: Double) {
+        guard MealPlanConfig.autoEnabled, settingsManager.settings.closedLoop else { return }
+        Task { [weak self] in
+            guard let self = self, let carbsStorage = self.serviceResolver.resolve(CarbsStorage.self) else { return }
+            let now = Date()
+            let entry = CarbsEntry(
+                id: UUID().uuidString,
+                createdAt: now,
+                actualDate: now,
+                carbs: Decimal(grams),
+                fat: nil,
+                protein: nil,
+                note: "Slow meal: later portion \(number) of \(count)",
+                enteredBy: CarbsEntry.local,
+                isFPU: false,
+                fpuID: nil,
+                isRescueCarbs: false,
+                rescuePresetName: nil,
+                tagIDs: nil
+            )
+            do {
+                try await carbsStorage.storeCarbs([entry], areFetchedFromRemote: false)
+            } catch {
+                debug(.watchManager, "Garmin: later portion not saved - \(error.localizedDescription)")
+                return
+            }
+            let amount = grams == grams.rounded() ? "\(Int(grams))" : String(format: "%.1f", grams)
+            let rest = pendingAfter > 0 ? "\(Int(pendingAfter.rounded())) g still to come" : "that was the last"
+            let text = "Slow meal: \(amount) g entered, \(rest)"
+            AlertStatusStore.shared.noteActivity(text)
+            DispatchQueue.main.async {
+                _ = self.sendAlert(kind: "meal", level: 1, text: text, id: UUID().uuidString)
+                self.serviceResolver.resolve(UserNotificationsManager.self)?.postMealPortionNotice(text)
+            }
+        }
+    }
+
+    /// Cancels the later portions still to come. True if there were any.
+    @discardableResult func cancelPendingMealPortions(source: String) -> Bool {
+        guard let event = MealPlanShadow.shared.cancelPending(source: source) else { return false }
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(event)
+        AlertStatusStore.shared.noteActivity("Later meal carbs cancelled")
+        return true
+    }
+}
+
 /// How the Trio Log watch app buzzes for an alert: the same number of buzzes at one strength
 /// for every level, each buzz longer as the level goes up. Sent with each alert; a watch app
 /// that does not know the field uses its own pattern.
@@ -1677,19 +1894,24 @@ extension BaseGarminManager {
         )
     }
 
-    @discardableResult func logMealLabel(size: String, speed: String, date: Date, source: String, id: String) -> String {
+    @discardableResult func logMealLabel(
+        size: String,
+        speed: String,
+        date: Date,
+        source: String,
+        id: String,
+        planId: String? = nil
+    ) -> String {
         let minutesAgo = max(0, Int((Date().timeIntervalSince(date) / 60).rounded()))
         debug(.watchManager, "Garmin: label ate \(size) \(speed), \(minutesAgo) min ago (\(source))")
-        logWatchTelemetry(
-            kind: .watchAteLabel,
-            payload: [
-                "size": .string(size),
-                "speed": .string(speed),
-                "minutesAgo": .double(Double(minutesAgo)),
-                "source": .string(source)
-            ],
-            at: date
-        )
+        var labelPayload: [String: AlgorithmTelemetryJSONValue] = [
+            "size": .string(size),
+            "speed": .string(speed),
+            "minutesAgo": .double(Double(minutesAgo)),
+            "source": .string(source)
+        ]
+        if let planId { labelPayload["planId"] = .string(planId) }
+        logWatchTelemetry(kind: .watchAteLabel, payload: labelPayload, at: date)
         WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)")
         if source == "watch" {
             AlertStatusStore.shared.noteActivity(

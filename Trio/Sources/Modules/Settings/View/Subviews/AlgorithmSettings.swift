@@ -82,8 +82,8 @@ struct MealsRescueView: BaseView {
             Section(
                 header: Text("Your Additions"),
                 content: {
-                    NavigationLink(destination: MealPlanSettingsView()) {
-                        SettingsMenuRow(title: "Meal Labels to Carbs", detail: "Record only: nothing is entered or dosed", mark: .mine)
+                    NavigationLink(destination: MealPlanSettingsView(resolver: resolver)) {
+                        SettingsMenuRow(title: "Meal Labels to Carbs", detail: "From an Ate label to carbs and a bolus to confirm", mark: .mine)
                     }
                     NavigationLink(destination: EatingModeTuningView()) {
                         SettingsMenuRow(title: "Eating Mode Tuning", detail: "Meal detection", mark: .mine)
@@ -106,6 +106,14 @@ struct MealsRescueView: BaseView {
 
 /// Settings for turning an "Ate" label into carbs. Stage 1: record only.
 struct MealPlanSettingsView: View {
+    let resolver: Resolver
+
+    @AppStorage(MealPlanConfig.suggestEnabledKey) private var suggest: Bool = false
+    @AppStorage(MealPlanConfig.autoEnabledKey) private var auto: Bool = false
+    @AppStorage(MealPlanConfig.capPortionKey) private var capPortion: Int = MealPlanConfig.capPortionDefault
+    @AppStorage(MealPlanConfig.capLaterKey) private var capLater: Int = MealPlanConfig.capLaterDefault
+    @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
+    @State private var pendingText: String = ""
     @AppStorage(MealPlanConfig.enabledKey) private var enabled: Bool = true
     @AppStorage(MealPlanConfig.gramsSmallKey) private var gramsSmall: Int = MealPlanConfig.gramsSmallDefault
     @AppStorage(MealPlanConfig.gramsMediumKey) private var gramsMedium: Int = MealPlanConfig.gramsMediumDefault
@@ -131,6 +139,8 @@ struct MealPlanSettingsView: View {
         v.slowExtraPercent = slowExtra
         v.portions = portions
         v.portionMinutes = portionMinutes
+        v.capPortion = capPortion
+        v.capLater = capLater
         let split = MealPlanPolicy.split(size: "medium", speed: "slow", v)
         guard let first = split.later.first else {
             return "A medium slow meal: \(Int(split.now)) g at once, nothing later."
@@ -143,11 +153,34 @@ struct MealPlanSettingsView: View {
     var body: some View {
         Form {
             Group {
-                Section(header: Text("Stage 1: Record Only")) {
+                Section(header: Text("Stage 1: Record")) {
                     Toggle(isOn: $enabled) { MineLabel("Record what an Ate label would count") }
                     note(
-                        "Nothing here enters carbs, suggests a bolus or doses. When you log an Ate label, Trio writes down the carbs it would have counted and when each later portion would have been released or held, so the rules can be checked against what your glucose did."
+                        "With this alone, nothing is entered or dosed: Trio writes down the carbs an Ate label would have counted and when each later portion would have been released or held. Stage 3 needs it on."
                     )
+                }
+                Section(header: Text("Stage 2: Carbs and a Bolus to Confirm")) {
+                    Toggle(isOn: $suggest) { MineLabel("Offer carbs and a bolus on the watch") }
+                    note(
+                        "Off: an Ate label is a label only. On: after an Ate label for a meal eaten now, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. Hold START 3 seconds to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that hold."
+                    )
+                }
+                Section(header: Text("Stage 3: Later Portions of Slow Meals")) {
+                    Toggle(isOn: $auto) { MineLabel("Enter later portions as carbs") }
+                    Stepper(value: $capPortion, in: 5 ... 60, step: 5) { MineLabel("At most per portion: \(capPortion) g") }
+                    Stepper(value: $capLater, in: 5 ... 150, step: 5) { MineLabel("At most later per meal: \(capLater) g") }
+                    Toggle(isOn: $rescueCancels) { MineLabel("Rescue carbs cancel what is still to come") }
+                    note(
+                        "Needs stage 2. On: when you confirm a slow meal on the watch, its later portions are entered as real carbs when the release rule below lets them go, with nobody confirming, and the loop doses for them as for any carbs. Each one is announced on the watch and phone. Never entered: on a reading older than 10 minutes, with the loop open, while a meal window is active, or within 30 minutes of the portion before. Rescue carbs hold what is left (or cancel it, with the switch above)."
+                    )
+                    if !pendingText.isEmpty {
+                        Text(pendingText)
+                        Button("Cancel what is still to come", role: .destructive) {
+                            (resolver.resolve(GarminManager.self) as? BaseGarminManager)?
+                                .cancelPendingMealPortions(source: "phone")
+                            refreshPending()
+                        }
+                    }
                 }
                 Section(header: Text("Carbs per Size")) {
                     Stepper(value: $gramsSmall, in: 5 ... 150, step: 5) { MineLabel("Small: \(gramsSmall) g") }
@@ -156,7 +189,8 @@ struct MealPlanSettingsView: View {
                 }
                 Section(header: Text("Slow Meals")) {
                     Stepper(value: $slowNow, in: 10 ... 100, step: 5) { MineLabel("Counted at once: \(slowNow)%") }
-                    Stepper(value: $slowExtra, in: 0 ... 100, step: 5) { MineLabel("Extra carbs, added later: \(slowExtra)%") }
+                    Stepper(value: $slowExtra, in: 0 ... 100, step: 5) { MineLabel("Later portions bigger by: \(slowExtra)%") }
+                    note("0% enters the later carbs as counted; 100% doubles them. The caps in stage 3 apply after this.")
                     Stepper(value: $portions, in: 1 ... 6) { MineLabel("Later portions: \(portions)") }
                     Stepper(value: $portionMinutes, in: 15 ... 90, step: 5) { MineLabel("Minutes between portions: \(portionMinutes)") }
                     note(example + " Fast and normal meals count everything at once.")
@@ -175,5 +209,18 @@ struct MealPlanSettingsView: View {
         .trioSettingsBackground()
         .navigationTitle("Meal Labels to Carbs")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refreshPending() }
+    }
+
+    private func refreshPending() {
+        let p = MealPlanShadow.shared.pending()
+        guard p.count > 0 else {
+            pendingText = ""
+            return
+        }
+        let grams = Int(p.grams.rounded())
+        pendingText = p.live > 0
+            ? "Still to come: \(p.count) portions, \(grams) g (\(p.live) will be entered)"
+            : "Still to come: \(p.count) portions, \(grams) g (record only)"
     }
 }

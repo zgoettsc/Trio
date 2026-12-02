@@ -9,6 +9,8 @@ import UIKit
 import UserNotifications
 
 protocol UserNotificationsManager {
+    /// Tells the phone that a later portion of a slow meal was entered as carbs.
+    func postMealPortionNotice(_ text: String)
     func getNotificationSettings(completionHandler: @escaping (UNNotificationSettings) -> Void)
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void)
     @MainActor func applySnooze(for duration: TimeInterval) async
@@ -1092,6 +1094,17 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             serviceResolver?.resolve(GarminManager.self)?.logDidNotEat(source: "notification", id: "")
         }
         removeGlucoseNotifications()
+    }
+
+    func postMealPortionNotice(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Meal carbs entered"
+        content.body = text + ". Cancel what is left in Trio: Settings, Meals and Rescue, Meal Labels to Carbs."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "Trio.mealPortion", content: content, trigger: nil)
+        notificationCenter.add(request) { error in
+            if let error { warning(.service, "Unable to post the meal portion notice", error: error) }
+        }
     }
 
     func watchSawAlert(id: String) {
