@@ -224,3 +224,4 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.7},"timestamp":"2026-12-02T18:31:58.143Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":5.004834848650001,"rate":0.7},"timestamp":"2026-12-02T18:31:58.143Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-02T18:36:58.435Z"}
+{"kind":"watchAteLabel","payload":{"bgAtLog":121,"minutesAgo":15,"size":"large","source":"watch","speed":"normal"},"timestamp":"2026-12-02T18:22:51.669Z"}
