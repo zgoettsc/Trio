@@ -17,12 +17,12 @@ enum AlertsPage {
     var title: String {
         switch self {
         case .all: return "Trio Notifications"
-        case .lows: return "Lows"
-        case .highs: return "Highs"
+        case .lows: return "Low Glucose"
+        case .highs: return "High Glucose"
         case .checkIns: return "Check-ins"
-        case .night: return "Night Hours"
-        case .devices: return "Pod and Devices"
-        case .delivery: return "How Alerts Arrive"
+        case .night: return "Quiet Hours"
+        case .devices: return "Pod, Pump and Sensor"
+        case .delivery: return "How Alerts Reach You"
         }
     }
 }
@@ -102,13 +102,10 @@ extension GlucoseNotificationSettings {
                     alertSections
                 } else if page == .lows || page == .highs || page == .checkIns || page == .night {
                     Section {
-                        Text("Glucose notifications are switched off. Turn them on under Alerts > How alerts arrive.")
+                        Text("Glucose notifications are switched off. Turn them on under Alerts > How Alerts Reach You.")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }.listRowBackground(Color.chart)
-                }
-                if page == .delivery {
-                    deliveryLinksSection
                 }
             }
             .listSectionSpacing(sectionSpacing)
@@ -137,18 +134,18 @@ extension GlucoseNotificationSettings {
             if page == .all {
                 historySection
             }
-            if shows(.lows) || shows(.highs) {
-                self.lowAndHighGlucoseAlertSection
+            if shows(.lows) {
+                self.lowLimitSection
+                self.lowAlertLevelsSection
             }
             if shows(.highs) {
+                self.highLimitSection
                 self.highAlertRepeatSection
-            }
-            if shows(.lows) {
-                self.lowAlertLevelsSection
+                self.longHighSection
             }
             if shows(.checkIns) {
                 self.riseCheckSection
-                self.checkInsSection
+                self.overrideCheckSection
             }
             if shows(.night) {
                 self.nightAlertSection
@@ -157,19 +154,6 @@ extension GlucoseNotificationSettings {
                 self.watchFirstSection
                 addSourceSection
             }
-        }
-
-        /// Live Activity and calendar events are two more ways an alert or a reading reaches him.
-        @ViewBuilder private var deliveryLinksSection: some View {
-            Section(
-                header: Text("Also"),
-                content: {
-                    if #available(iOS 16.2, *) {
-                        Text("Live Activity").navigationLink(to: .liveActivitySettings, from: self)
-                    }
-                    Text("Calendar Events").navigationLink(to: .calendarEventSettings, from: self)
-                }
-            ).listRowBackground(Color.chart)
         }
 
         /// Pump, CGM, carb and algorithm notices.
@@ -416,9 +400,9 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("High Alert Repeats").font(.headline)
 
-                    Toggle("Alert again on a further rise", isOn: $highStepEnabled)
+                    Toggle(isOn: $highStepEnabled) { MineLabel("Alert again on a further rise") }
                     if highStepEnabled {
-                        Picker("Step (mg/dL)", selection: $highStepSize) {
+                        Picker(selection: $highStepSize, label: MineLabel("Step (mg/dL)")) {
                             ForEach(HighAlertConfig.stepChoices, id: \.self) { step in
                                 Text("\(step)").tag(step)
                             }
@@ -426,9 +410,9 @@ extension GlucoseNotificationSettings {
                         .pickerStyle(.segmented)
                     }
 
-                    Toggle("Alert again after a set time", isOn: $highTimeEnabled)
+                    Toggle(isOn: $highTimeEnabled) { MineLabel("Alert again after a set time") }
                     if highTimeEnabled {
-                        Picker("Repeat after", selection: $highRepeatHours) {
+                        Picker(selection: $highRepeatHours, label: MineLabel("Repeat after")) {
                             ForEach(HighAlertConfig.hourChoices, id: \.self) { hours in
                                 Text(hours == 1 ? "1 hour" : "\(hours) hours").tag(hours)
                             }
@@ -461,18 +445,18 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Low Alert Levels").font(.headline)
 
-                    Toggle("Use three low alert levels", isOn: $lowLevelsEnabled)
+                    Toggle(isOn: $lowLevelsEnabled) { MineLabel("Use three low alert levels") }
                     if lowLevelsEnabled {
                         Text("After you acknowledge, alert again on a further fall of (mg/dL)")
                             .font(.footnote)
-                        Picker("Step (mg/dL)", selection: $lowStep) {
+                        Picker(selection: $lowStep, label: MineLabel("Step (mg/dL)")) {
                             ForEach(LowAlertConfig.stepChoices, id: \.self) { step in
                                 Text("\(step)").tag(step)
                             }
                         }
                         .pickerStyle(.segmented)
 
-                        Picker("Hold-off after acknowledging or a rescue", selection: $lowHoldMinutes) {
+                        Picker(selection: $lowHoldMinutes, label: MineLabel("Hold-off after acknowledging or a rescue")) {
                             ForEach(LowAlertConfig.holdChoices, id: \.self) { minutes in
                                 Text("\(minutes) min").tag(minutes)
                             }
@@ -502,9 +486,9 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Rise Check-in").font(.headline)
 
-                    Toggle("Ask \"Did you eat?\" on an unexplained rise", isOn: $riseCheckEnabled)
+                    Toggle(isOn: $riseCheckEnabled) { MineLabel("Ask \"Did you eat?\" on an unexplained rise") }
                     if riseCheckEnabled {
-                        Picker("How readily it asks", selection: $riseCheckSensitivity) {
+                        Picker(selection: $riseCheckSensitivity, label: MineLabel("How readily it asks")) {
                             Text("Less").tag(2)
                             Text("Standard").tag(0)
                             Text("More").tag(1)
@@ -529,15 +513,15 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Night Hours").font(.headline)
 
-                    Toggle("Only critical alerts at night", isOn: $nightEnabled)
+                    Toggle(isOn: $nightEnabled) { MineLabel("Only critical alerts at night") }
                     if nightEnabled {
-                        Picker("Night starts", selection: $nightStartHour) {
+                        Picker(selection: $nightStartHour, label: MineLabel("Night starts")) {
                             ForEach(0 ..< 24, id: \.self) { hour in
                                 Text(hourLabel(hour)).tag(hour)
                             }
                         }
                         .pickerStyle(.menu)
-                        Picker("Night ends", selection: $nightEndHour) {
+                        Picker(selection: $nightEndHour, label: MineLabel("Night ends")) {
                             ForEach(0 ..< 24, id: \.self) { hour in
                                 Text(hourLabel(hour)).tag(hour)
                             }
@@ -562,8 +546,8 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Delivery and Sounds").font(.headline)
 
-                    Toggle("Send alerts to Trio Log first", isOn: $watchFirst)
-                    Toggle("Own sound per alert level", isOn: $alertSoundsEnabled)
+                    Toggle(isOn: $watchFirst) { MineLabel("Send alerts to Trio Log first") }
+                    Toggle(isOn: $alertSoundsEnabled) { MineLabel("Own sound per alert level") }
                     Text(
                         "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual. Sounds: level 2 lows, level 3 lows and highs each have their own."
                     )
@@ -581,7 +565,7 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Pod").font(.headline)
 
-                    Toggle("Remind me to change the pod before bed", isOn: $podRemindersEnabled)
+                    Toggle(isOn: $podRemindersEnabled) { MineLabel("Remind me to change the pod before bed") }
                     Text(
                         "If the pod's final stop (expiry plus the 8-hour grace period) falls in your night hours, you are reminded at noon, at 6 pm and an hour before night starts."
                     )
@@ -593,17 +577,16 @@ extension GlucoseNotificationSettings {
             }.listRowBackground(Color.chart)
         }
 
-        /// Questions Trio asks: an override left on, a long high with nothing logged.
-        var checkInsSection: some View {
+        /// "Still on?" for an override that has no end time.
+        var overrideCheckSection: some View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Override and Long High").font(.headline)
+                    Text("Overrides").font(.headline)
 
-                    Toggle("Ask if an override with no end time is still needed", isOn: $overrideReminderEnabled)
-                    Stepper("After \(overrideReminderHours) hours", value: $overrideReminderHours, in: 1 ... 24)
-                    Toggle("Ask about a long high with nothing logged", isOn: $unexplainedHighEnabled)
+                    Toggle(isOn: $overrideReminderEnabled) { MineLabel("Ask if an override with no end time is still needed") }
+                    Stepper(value: $overrideReminderHours, in: 1 ... 24) { MineLabel("After \(overrideReminderHours) hours") }
                     Text(
-                        "Still on: one prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. Long high: one question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. Both are questions; neither changes anything by itself."
+                        "One prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. A question only: nothing is cancelled unless you do it."
                     )
                     .lineLimit(nil)
                     .font(.footnote)
@@ -613,7 +596,25 @@ extension GlucoseNotificationSettings {
             }.listRowBackground(Color.chart)
         }
 
-        var lowAndHighGlucoseAlertSection: some View {
+        /// A question when a long high has nothing logged that would explain it.
+        var longHighSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Long High").font(.headline)
+
+                    Toggle(isOn: $unexplainedHighEnabled) { MineLabel("Ask about a long high with nothing logged") }
+                    Text(
+                        "One question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. It changes nothing by itself."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        var lowLimitSection: some View {
             Section {
                 VStack {
                     VStack {
@@ -653,6 +654,20 @@ extension GlucoseNotificationSettings {
                         .frame(maxWidth: .infinity)
                     }
 
+                    HStack(alignment: .center) {
+                        Text("At or below this value a low alert starts. Default: 70 mg/dL.")
+                            .lineLimit(nil)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }.padding(.top)
+                }.padding(.bottom)
+            }.listRowBackground(Color.chart)
+        }
+
+        var highLimitSection: some View {
+            Section {
+                VStack {
                     VStack {
                         HStack {
                             Text("High Glucose Alarm Limit")
@@ -676,6 +691,7 @@ extension GlucoseNotificationSettings {
 
                     if displayPickerHighGlucose {
                         let setting = PickerSettingsProvider.shared.settings.highGlucose
+
                         Picker(selection: $state.highGlucose, label: Text("")) {
                             ForEach(
                                 PickerSettingsProvider.shared.generatePickerValues(from: setting, units: state.units),
@@ -690,43 +706,11 @@ extension GlucoseNotificationSettings {
                     }
 
                     HStack(alignment: .center) {
-                        Text(
-                            "Sets the lower and upper limit for glucose alarms."
-                        )
-                        .lineLimit(nil)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+                        Text("Above this value a high alert starts. Default: 180 mg/dL.")
+                            .lineLimit(nil)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                         Spacer()
-                        Button(
-                            action: {
-                                hintLabel = String(localized: "Low and High Glucose Alarm Limits")
-                                selectedVerboseHint =
-                                    AnyView(VStack(alignment: .leading, spacing: 10) {
-                                        let low: Decimal = 70
-                                        let high: Decimal = 180
-                                        let labelLow = (state.units == .mgdL ? low.description : low.formattedAsMmolL) + " " +
-                                            state.units.rawValue
-                                        let labelHigh = (state.units == .mgdL ? high.description : high.formattedAsMmolL) + " " +
-                                            state.units.rawValue
-                                        Text("Low Default: " + labelLow).bold()
-                                        Text("High Default: " + labelHigh).bold()
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            Text(
-                                                "These two settings determine the range outside of which you will be notified via push notifications."
-                                            )
-                                            Text(
-                                                "If your CGM readings are below the Low value or above the High value, you will receive a glucose alarm."
-                                            )
-                                        }
-                                    })
-                                shouldDisplayHint.toggle()
-                            },
-                            label: {
-                                HStack {
-                                    Image(systemName: "questionmark.circle")
-                                }
-                            }
-                        ).buttonStyle(BorderlessButtonStyle())
                     }.padding(.top)
                 }.padding(.bottom)
             }.listRowBackground(Color.chart)
