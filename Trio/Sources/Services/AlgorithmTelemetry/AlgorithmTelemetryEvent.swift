@@ -516,7 +516,7 @@ enum MealPlanPolicy {
     /// What to do with one portion this loop.
     /// - Parameters:
     ///   - delta: change in glucose over the last five minutes.
-    ///   - risingRun: readings in a row that rose.
+    ///   - change15: change in glucose over the last fifteen minutes; nil when there is no reading from then.
     ///   - lowOrRescue: glucose is under 70 now, or rescue carbs were logged since the meal.
     static func step(
         state: String,
@@ -525,22 +525,24 @@ enum MealPlanPolicy {
         now: Date,
         bg: Double,
         delta: Double,
-        risingRun: Int,
+        change15: Double?,
         lowOrRescue: Bool,
         _ v: MealPlanConfig.Values
     ) -> Step {
         guard state == "pending" || state == "held" else { return .wait }
         if now.timeIntervalSince(meal) >= Double(v.expiryHours) * 3600 { return .drop }
         if state == "held" {
-            // Held, not dropped: goes as soon as glucose is back up and has risen three readings in a row.
-            if now >= due, bg >= Double(v.heldReleaseAt), risingRun >= 3, bg >= 70 { return .release }
+            // Held, not dropped: goes as soon as glucose is back up and has risen 5 or more over fifteen minutes.
+            if now >= due, bg >= Double(v.heldReleaseAt), bg >= 70, let change15, change15 >= 5 { return .release }
             return .wait
         }
         if bg < 70 { return .hold("glucose under 70") }
         if lowOrRescue { return .hold("rescue carbs logged") }
         if now < due { return .wait }
         if bg < Double(v.releaseAt) { return .hold("glucose under \(v.releaseAt)") }
-        if delta < 0 { return .hold("glucose falling") }
+        // Falling is judged over fifteen minutes, so one noisy reading does not hold a portion.
+        // With no reading from fifteen minutes ago, the last five minutes decide.
+        if (change15 ?? delta) < 0 { return .hold("glucose falling") }
         return .release
     }
 }
@@ -553,8 +555,7 @@ final class MealPlanShadow {
     private static let storeKey = "MealPlan.shadowState"
     private let lock = NSLock()
     private var plans: [MealPlanRecord] = []
-    private var risingRun = 0
-    private var lastSampleAt: Date?
+    private var recent: [(at: Date, bg: Double)] = []
     private var lastRescue: Date?
     private var last: (bg: Double?, iob: Double?, cob: Double?, carbRatio: Double?, isf: Double?, target: Double?)
         = (nil, nil, nil, nil, nil, nil)
@@ -651,10 +652,13 @@ final class MealPlanShadow {
         guard let bg = sample.bg else { return [] }
         let now = sample.timestamp
         let delta = sample.delta5m ?? 0
-        // A run of rises only counts across neighbouring readings.
-        if let before = lastSampleAt, now.timeIntervalSince(before) > 11 * 60 { risingRun = 0 }
-        if sample.delta5m == nil { risingRun = 0 } else if delta > 0 { risingRun += 1 } else { risingRun = 0 }
-        lastSampleAt = now
+        // Change over fifteen minutes: against the reading closest to fifteen minutes ago (12 to 18).
+        let before = recent
+            .filter { abs(now.timeIntervalSince($0.at) - 900) <= 180 }
+            .min { abs(now.timeIntervalSince($0.at) - 900) < abs(now.timeIntervalSince($1.at) - 900) }
+        let change15: Double? = before.map { bg - $0.bg }
+        recent.append((at: now, bg: bg))
+        recent.removeAll { now.timeIntervalSince($0.at) > 30 * 60 }
         guard !plans.isEmpty else { return [] }
 
         let v = MealPlanConfig.current
@@ -666,7 +670,7 @@ final class MealPlanShadow {
                 let portion = plans[p].portions[i]
                 let step = MealPlanPolicy.step(
                     state: portion.state, due: portion.due, meal: meal, now: now, bg: bg, delta: delta,
-                    risingRun: risingRun, lowOrRescue: rescued, v
+                    change15: change15, lowOrRescue: rescued, v
                 )
                 let action: String
                 var reason = ""
@@ -690,7 +694,7 @@ final class MealPlanShadow {
                     "wasHeld": .bool(wasHeld),
                     "bg": .double(bg),
                     "delta5m": optional(sample.delta5m),
-                    "risingRun": .int(risingRun),
+                    "change15m": optional(change15),
                     "iob": optional(sample.iob),
                     "cob": optional(sample.cob),
                     "minutesAfterMeal": .double((now.timeIntervalSince(meal) / 60).rounded()),

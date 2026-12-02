@@ -166,7 +166,7 @@ struct MealPlanSettingsView: View {
                     Stepper(value: $heldReleaseAt, in: 80 ... 160, step: 5) { MineLabel("After a hold: glucose at least \(heldReleaseAt)") }
                     Stepper(value: $expiryHours, in: 2 ... 8) { MineLabel("Give up after \(expiryHours) hours") }
                     note(
-                        "A portion is released when it is due, glucose is at least the first number and not falling. Otherwise it is held, not dropped: it goes once glucose is at least the second number and has risen three readings in a row. Under 70, or after rescue carbs, everything still to come is held the same way."
+                        "A portion is released when it is due, glucose is at least the first number and is not lower than 15 minutes ago. Otherwise it is held, not dropped: it goes once glucose is at least the second number and has risen 5 or more over 15 minutes. Under 70, or after rescue carbs, everything still to come is held the same way."
                     )
                 }
             }
