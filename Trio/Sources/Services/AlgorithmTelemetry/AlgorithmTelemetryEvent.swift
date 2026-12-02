@@ -421,6 +421,7 @@ enum MealPlanConfig {
     static let capPortionKey = "MealPlan.capPortionGrams"
     static let capLaterKey = "MealPlan.capLaterGrams"
     static let rescueCancelsKey = "MealPlan.rescueCancels"
+    static let heldRiseKey = "MealPlan.heldRise"
 
     static let gramsSmallDefault = 20
     static let gramsMediumDefault = 45
@@ -434,6 +435,7 @@ enum MealPlanConfig {
     static let expiryHoursDefault = 5
     static let capPortionDefault = 20
     static let capLaterDefault = 60
+    static let heldRiseDefault = 5
 
     struct Values {
         var gramsSmall = MealPlanConfig.gramsSmallDefault
@@ -449,6 +451,7 @@ enum MealPlanConfig {
         var capPortion = MealPlanConfig.capPortionDefault
         var capLater = MealPlanConfig.capLaterDefault
         var rescueCancels = false
+        var heldRise = MealPlanConfig.heldRiseDefault
     }
 
     /// Both off unless switched on by hand.
@@ -478,6 +481,7 @@ enum MealPlanConfig {
         v.capPortion = read(capPortionKey, capPortionDefault, 5, 60)
         v.capLater = read(capLaterKey, capLaterDefault, 5, 150)
         v.rescueCancels = d.bool(forKey: rescueCancelsKey)
+        v.heldRise = read(heldRiseKey, heldRiseDefault, 1, 20)
         return v
     }
 }
@@ -558,7 +562,7 @@ enum MealPlanPolicy {
         if now.timeIntervalSince(meal) >= Double(v.expiryHours) * 3600 { return .drop }
         if state == "held" {
             // Held, not dropped: goes as soon as glucose is back up and has risen 5 or more over fifteen minutes.
-            if now >= due, bg >= Double(v.heldReleaseAt), bg >= 70, let change15, change15 >= 5 { return .release }
+            if now >= due, bg >= Double(v.heldReleaseAt), bg >= 70, let change15, change15 >= Double(v.heldRise) { return .release }
             return .wait
         }
         if bg < 70 { return .hold("glucose under 70") }

@@ -114,6 +114,7 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.capLaterKey) private var capLater: Int = MealPlanConfig.capLaterDefault
     @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
     @State private var pendingText: String = ""
+    @AppStorage(MealPlanConfig.heldRiseKey) private var heldRise: Int = MealPlanConfig.heldRiseDefault
     @AppStorage(MealPlanConfig.enabledKey) private var enabled: Bool = true
     @AppStorage(MealPlanConfig.gramsSmallKey) private var gramsSmall: Int = MealPlanConfig.gramsSmallDefault
     @AppStorage(MealPlanConfig.gramsMediumKey) private var gramsMedium: Int = MealPlanConfig.gramsMediumDefault
@@ -173,6 +174,7 @@ struct MealPlanSettingsView: View {
                     note(
                         "Needs stage 2. On: when you confirm a slow meal on the watch, its later portions are entered as real carbs when the release rule below lets them go, with nobody confirming, and the loop doses for them as for any carbs. Each one is announced on the watch and phone. Never entered: on a reading older than 10 minutes, with the loop open, while a meal window is active, or within 30 minutes of the portion before. Rescue carbs hold what is left (or cancel it, with the switch above)."
                     )
+                    note("While portions are still to come, the main screen shows a banner with a Cancel button.")
                     if !pendingText.isEmpty {
                         Text(pendingText)
                         Button("Cancel what is still to come", role: .destructive) {
@@ -198,9 +200,10 @@ struct MealPlanSettingsView: View {
                 Section(header: Text("Releasing a Later Portion")) {
                     Stepper(value: $releaseAt, in: 80 ... 160, step: 5) { MineLabel("When due: glucose at least \(releaseAt)") }
                     Stepper(value: $heldReleaseAt, in: 80 ... 160, step: 5) { MineLabel("After a hold: glucose at least \(heldReleaseAt)") }
+                    Stepper(value: $heldRise, in: 1 ... 20) { MineLabel("After a hold: risen at least \(heldRise) in 15 min") }
                     Stepper(value: $expiryHours, in: 2 ... 8) { MineLabel("Give up after \(expiryHours) hours") }
                     note(
-                        "A portion is released when it is due, glucose is at least the first number and is not lower than 15 minutes ago. Otherwise it is held, not dropped: it goes once glucose is at least the second number and has risen 5 or more over 15 minutes. Under 70, or after rescue carbs, everything still to come is held the same way."
+                        "A portion is released when it is due, glucose is at least the first number and is not lower than 15 minutes ago. Otherwise it is held, not dropped: it goes once glucose is at least the second number and has risen by the third number over 15 minutes. A hold has no time limit of its own; a portion still held when the give-up time is reached is dropped. Under 70, or after rescue carbs, everything still to come is held the same way."
                     )
                 }
             }
