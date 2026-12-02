@@ -2771,6 +2771,9 @@ enum MedStore {
     /// answered (asked again once, then left alone).
     static func nextPrompt(now: Date) -> (group: MedPlanGroup, remaining: [MedPlanItem], again: Bool)? {
         guard remindersEnabled, let plan else { return nil }
+        // Every schedule is noted the first time it is seen, due or not. (2026-12-02: noting it
+        // only once it was due made the 7:05 am reminder look "new today" and skip itself.)
+        noteSchedules(plan.groups, now: now)
         let due = plan.groups.filter { $0.remind && isDue($0, on: now) }.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
         for group in due {
             let left = remaining(group, now: now)
@@ -2792,19 +2795,36 @@ enum MedStore {
         return nil
     }
 
-    /// Remembers when each schedule's time was first seen on this phone. True when that was
-    /// today, after the time had already passed.
-    private static func startsTomorrow(_ group: MedPlanGroup, now: Date) -> Bool {
+    private static let firstSeenTimeKey = "MedPlan.firstSeenTime"
+    private static let firstSeenAtKey = "MedPlan.firstSeenAt"
+
+    /// Remembers when each schedule, at its current time, was first seen on this phone.
+    private static func noteSchedules(_ groups: [MedPlanGroup], now: Date) {
         let defaults = UserDefaults.standard
-        var times = (defaults.dictionary(forKey: "MedPlan.seenTime") as? [String: String]) ?? [:]
-        var seen = (defaults.dictionary(forKey: "MedPlan.seenAt") as? [String: Double]) ?? [:]
-        let time = "\(group.hour):\(group.minute)"
-        if times[group.id] != time {
-            times[group.id] = time
-            seen[group.id] = now.timeIntervalSince1970
-            defaults.set(times, forKey: "MedPlan.seenTime")
-            defaults.set(seen, forKey: "MedPlan.seenAt")
+        // The very first time (nothing stored yet), the schedules already there are old ones,
+        // not ones just made: they count as seen long ago, so today's reminders still come.
+        let firstRun = defaults.dictionary(forKey: firstSeenTimeKey) == nil
+        var times = (defaults.dictionary(forKey: firstSeenTimeKey) as? [String: String]) ?? [:]
+        var seen = (defaults.dictionary(forKey: firstSeenAtKey) as? [String: Double]) ?? [:]
+        var changed = firstRun
+        for group in groups {
+            let time = "\(group.hour):\(group.minute)"
+            if times[group.id] != time {
+                times[group.id] = time
+                seen[group.id] = firstRun ? 0 : now.timeIntervalSince1970
+                changed = true
+            }
         }
+        if changed {
+            defaults.set(times, forKey: firstSeenTimeKey)
+            defaults.set(seen, forKey: firstSeenAtKey)
+        }
+    }
+
+    /// True when the schedule was first seen today after its time had already passed: it was
+    /// made or moved too late for today, so it starts tomorrow.
+    private static func startsTomorrow(_ group: MedPlanGroup, now: Date) -> Bool {
+        let seen = (UserDefaults.standard.dictionary(forKey: firstSeenAtKey) as? [String: Double]) ?? [:]
         guard let first = seen[group.id],
               let scheduled = Calendar.current.date(bySettingHour: group.hour, minute: group.minute, second: 0, of: now)
         else { return false }
