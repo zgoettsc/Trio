@@ -424,3 +424,5 @@
 {"kind":"glucoseAlertSent","payload":{"bg":60,"level":3,"night":false,"reason":"stillFalling","type":"low"},"timestamp":"2026-12-02T00:57:03.024Z"}
 {"kind":"glucoseAlertSent","payload":{"id":"C7FB766A-AC8A-4251-B483-40C6E90C16E7","type":"watchSeen"},"timestamp":"2026-12-02T00:57:09.845Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":57,"level":3,"night":false,"reason":"repeatUnacknowledged","type":"low"},"timestamp":"2026-12-02T01:01:56.718Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"D45BEBEC-0D51-4CDE-B28F-D4F6C9D1948A","type":"watchSeen"},"timestamp":"2026-12-02T01:02:03.723Z"}
+{"kind":"glucoseAlertSent","payload":{"bg":70,"level":3,"night":false,"reason":"repeatUnacknowledged","type":"low"},"timestamp":"2026-12-02T01:06:56.596Z"}
