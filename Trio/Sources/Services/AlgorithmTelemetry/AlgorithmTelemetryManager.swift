@@ -215,6 +215,10 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         default:
             break
         }
+        // Meal plan, stage 1: record what an Ate label would have counted. Nothing is entered or dosed.
+        for extra in MealPlanShadow.shared.note(event: event) {
+            logger.appendEvent(extra)
+        }
         // Every event-kind here is user-meaningful (quick-action activation,
         // bolus, carb entry, override change). Push immediately — pushNow()
         // debounces at 30s so back-to-back events coalesce.
@@ -225,6 +229,9 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         guard settingsManager.settings.telemetryEnabled else { return }
         logger.appendLoopSample(sample)
         logPodChangeIfNeeded()
+        for extra in MealPlanShadow.shared.note(sample: sample) {
+            logger.appendEvent(extra)
+        }
         // Lazy push — coalesces ~3 consecutive loop samples (15 min) into one
         // upload to save battery / background-network budget. Events still push
         // eagerly so floor activations / quick-actions don't get delayed.
