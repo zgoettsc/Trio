@@ -918,7 +918,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             if low.acknowledged {
                 line = low.quietUntil > now
                     ? "Low: acknowledged, quiet until \(formatter.string(from: low.quietUntil))"
-                    : "Low: acknowledged"
+                    : "Low: acknowledged, watching"
             } else {
                 line = low.level <= 1 ? "Low level 1: heads up" : "Low level \(low.level): waiting for you"
             }
@@ -929,6 +929,18 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 : "High"
         }
         AlertStatusStore.shared.setAlert(line: line, kind: kind)
+
+        // The line names a time. Redraw it when that time passes, instead of leaving
+        // "quiet until 4:52" on the screen until the next reading comes in.
+        let ends = [low.active && low.acknowledged ? low.quietUntil : nil, high.active ? high.quietUntil : nil]
+            .compactMap { $0 }
+            .filter { $0 > now }
+            .min()
+        if let ends, ends.timeIntervalSince(now) < 12 * 3600 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + ends.timeIntervalSince(now) + 1) { [weak self] in
+                self?.publishAlertStatus()
+            }
+        }
     }
 
     /// Rescue carbs logged anywhere, or Trio opened, both count as "I know about this low".
