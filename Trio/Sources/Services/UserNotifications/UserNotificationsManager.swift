@@ -2777,6 +2777,9 @@ enum MedStore {
             guard !left.isEmpty else { continue }
             let at = dueTime(group, now: now)
             guard now >= at else { continue }
+            // A schedule made or moved after its time today starts tomorrow. (2026-12-01: a
+            // 7:05 am group created in the evening reminded at 8:18 pm.)
+            guard !startsTomorrow(group, now: now) else { continue }
             let saved = state(group.id, now: now)
             let asked = saved["promptedAt"] ?? 0
             if asked < at.timeIntervalSince1970 {
@@ -2787,6 +2790,26 @@ enum MedStore {
             }
         }
         return nil
+    }
+
+    /// Remembers when each schedule's time was first seen on this phone. True when that was
+    /// today, after the time had already passed.
+    private static func startsTomorrow(_ group: MedPlanGroup, now: Date) -> Bool {
+        let defaults = UserDefaults.standard
+        var times = (defaults.dictionary(forKey: "MedPlan.seenTime") as? [String: String]) ?? [:]
+        var seen = (defaults.dictionary(forKey: "MedPlan.seenAt") as? [String: Double]) ?? [:]
+        let time = "\(group.hour):\(group.minute)"
+        if times[group.id] != time {
+            times[group.id] = time
+            seen[group.id] = now.timeIntervalSince1970
+            defaults.set(times, forKey: "MedPlan.seenTime")
+            defaults.set(seen, forKey: "MedPlan.seenAt")
+        }
+        guard let first = seen[group.id],
+              let scheduled = Calendar.current.date(bySettingHour: group.hour, minute: group.minute, second: 0, of: now)
+        else { return false }
+        let firstSeen = Date(timeIntervalSince1970: first)
+        return Calendar.current.isDate(firstSeen, inSameDayAs: now) && firstSeen > scheduled
     }
 
     static func notePrompted(_ group: String, now: Date, again: Bool) {
