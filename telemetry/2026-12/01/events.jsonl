@@ -522,3 +522,6 @@
 {"kind":"healthLog","payload":{"bgAtLog":155,"name":"Sex","source":"watch"},"timestamp":"2026-12-02T04:10:15.000Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.25,"finished":true,"minutes":5.023203217983333,"rate":3},"timestamp":"2026-12-02T04:06:58.829Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.3},"timestamp":"2026-12-02T04:12:00.222Z"}
+{"kind":"smbDelivered","payload":{"bg":173,"floorActivated":false,"insulinReq":1.04,"iob":2.311,"minutesSinceWindowOpen":null,"units":0.5},"timestamp":"2026-12-02T04:16:57.807Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.966996183,"rate":0.3},"timestamp":"2026-12-02T04:12:00.222Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":2.95},"timestamp":"2026-12-02T04:16:58.243Z"}
