@@ -405,3 +405,4 @@
 {"kind":"glucoseAlertSent","payload":{"id":"B91B7829-6400-41E7-B8EF-01E30BE3657F","type":"watchSeen"},"timestamp":"2026-12-02T00:07:09.196Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.983530032633332,"rate":0},"timestamp":"2026-12-02T00:01:59.716Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.25},"timestamp":"2026-12-02T00:11:58.729Z"}
+{"kind":"glucoseAlertSent","payload":{"hardStop":1796210278.72873,"stage":2,"type":"podChange"},"timestamp":"2026-12-02T00:16:57.053Z"}
