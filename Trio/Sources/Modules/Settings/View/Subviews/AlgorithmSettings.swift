@@ -163,7 +163,7 @@ struct MealPlanSettingsView: View {
                 Section(header: Text("Stage 2: Carbs and a Bolus to Confirm")) {
                     Toggle(isOn: $suggest) { MineLabel("Offer carbs and a bolus on the watch") }
                     note(
-                        "Off: an Ate label is a label only. On: after an Ate label for a meal eaten now, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. Hold START 3 seconds to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that hold."
+                        "Off: an Ate label is a label only. On: after an Ate label, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. For a meal eaten 15 to 60 minutes ago the carbs are entered at that time and the bolus covers what is still on board, as the bolus screen does when you set an earlier time. Hold START 3 seconds to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that hold."
                     )
                 }
                 Section(header: Text("Stage 3: Later Portions of Slow Meals")) {

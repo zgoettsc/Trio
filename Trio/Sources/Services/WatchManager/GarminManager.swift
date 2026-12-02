@@ -1441,15 +1441,15 @@ extension BaseGarminManager {
                 date: Date().addingTimeInterval(TimeInterval(-minutesAgo * 60)),
                 source: "watch", id: id, planId: planId
             )
-            // Stage 2 (off unless switched on): for a meal eaten now, also offer the carbs and
-            // the bolus calculator's amount. Nothing is entered or dosed until the watch confirms.
-            guard MealPlanConfig.suggestEnabled, minutesAgo == 0 else {
+            // Stage 2 (off unless switched on): also offer the carbs and the bolus calculator's
+            // amount. Nothing is entered or dosed until the watch confirms.
+            guard MealPlanConfig.suggestEnabled else {
                 sendMessage(["ack": id, "ok": true, "text": text] as [String: Any], to: app, appName: name)
                 return
             }
             Task { [weak self] in
                 guard let self = self else { return }
-                let offer = await self.makeMealOffer(planId: planId, size: size, speed: speed)
+                let offer = await self.makeMealOffer(planId: planId, size: size, speed: speed, minutesAgo: minutesAgo)
                 DispatchQueue.main.async {
                     self.sendMessage(
                         ["ack": id, "ok": true, "text": text, "meal": offer] as [String: Any], to: app, appName: name
@@ -1695,32 +1695,51 @@ struct MealOffer {
     let carbsLater: Double
     let units: Double
     let made: Date
+    /// When the meal was eaten (now, or up to an hour back): the time on the carb entry.
+    let mealDate: Date
 }
 
 extension BaseGarminManager {
-    /// Carbs for the label and the bolus the calculator recommends for the carbs counted now:
-    /// the same calculation as the bolus screen with those carbs typed in.
-    func makeMealOffer(planId: String, size: String, speed: String) async -> [String: Any] {
+    /// Carbs for the label and the bolus the calculator recommends for the carbs counted now,
+    /// worked out the way the bolus screen does it: a forecast with those carbs at the meal's
+    /// time gives the lowest predicted glucose and, for a meal eaten earlier, the carbs still
+    /// on board; the calculator then doses for what is left, not for the full amount.
+    func makeMealOffer(planId: String, size: String, speed: String, minutesAgo: Int) async -> [String: Any] {
         let split = MealPlanPolicy.split(size: size, speed: speed, MealPlanConfig.current)
         let later = split.later.reduce(0.0) { $0 + $1.grams }
+        let made = Date()
+        let mealDate = made.addingTimeInterval(TimeInterval(-minutesAgo * 60))
+        let backdated = minutesAgo > 0
         var units = 0.0
         if let calculator = serviceResolver.resolve(BolusCalculationManager.self) {
-            let result = await calculator.handleBolusCalculation(
-                carbs: Decimal(split.now),
-                useFattyMealCorrection: false,
-                useSuperBolus: false,
-                lastLoopDate: apsManager.lastLoopDate,
-                minPredBG: nil,
-                simulatedCOB: nil,
-                isBackdated: false
+            let forecast = await apsManager.simulateDetermineBasal(
+                simulatedCarbsAmount: Decimal(split.now),
+                simulatedBolusAmount: 0,
+                simulatedCarbsDate: mealDate
             )
-            // Rounded to what the pump can deliver and never above the max bolus setting.
-            units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: result.insulinCalculated)).doubleValue)
+            var simulatedCOB: Int16?
+            if let cob = forecast?.cob {
+                simulatedCOB = Int16(truncating: NSDecimalNumber(decimal: cob))
+            }
+            // A meal eaten earlier needs the forecast: without it no bolus is offered.
+            if !backdated || simulatedCOB != nil {
+                let result = await calculator.handleBolusCalculation(
+                    carbs: Decimal(split.now),
+                    useFattyMealCorrection: false,
+                    useSuperBolus: false,
+                    lastLoopDate: apsManager.lastLoopDate,
+                    minPredBG: forecast?.minPredBGFromReason,
+                    simulatedCOB: simulatedCOB,
+                    isBackdated: backdated
+                )
+                // Rounded to what the pump can deliver and never above the max bolus setting.
+                units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: result.insulinCalculated)).doubleValue)
+            }
         }
         let autoLater = MealPlanConfig.autoEnabled && later > 0
         pendingMealOffer = MealOffer(
             planId: planId, size: size, speed: speed, carbsNow: split.now,
-            carbsLater: autoLater ? later : 0, units: units, made: Date()
+            carbsLater: autoLater ? later : 0, units: units, made: made, mealDate: mealDate
         )
         return [
             "plan": planId,
@@ -1740,7 +1759,7 @@ extension BaseGarminManager {
         let entry = CarbsEntry(
             id: UUID().uuidString,
             createdAt: now,
-            actualDate: now,
+            actualDate: offer.mealDate,
             carbs: Decimal(offer.carbsNow),
             fat: nil,
             protein: nil,
