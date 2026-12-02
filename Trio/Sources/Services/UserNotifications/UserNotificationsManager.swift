@@ -685,7 +685,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         // Opening Trio only counts while an alert is still waiting for an answer.
         if source == "openedTrio", state.acknowledged { return }
         let minutes = min(max(holdMinutes ?? LowAlertConfig.current.holdMinutes, 1), LowAlertConfig.maxSnoozeMinutes)
-        LowAlertPolicy.acknowledge(state: &state, holdMinutes: minutes, now: Date())
+        LowAlertPolicy.acknowledge(state: &state, holdMinutes: minutes, now: Date(), afterCarbs: source == "rescue")
         lowAlertState = state
         publishAlertStatus()
         removeGlucoseNotifications()
@@ -707,9 +707,14 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         let stage = plan.stage(at: now)
         guard stage > 0 else { return }
         // Once per stage per pod: the stored value is "<hard stop>-<last stage reminded>".
+        // The pod's reported expiry moves by a few seconds from one reading to the next, so the
+        // same pod is any hard stop within half an hour of the stored one. (2026-12-01: an exact
+        // match let the same stage be sent again and again.)
         let podID = String(Int(plan.hardStop.timeIntervalSince1970))
         let last = (UserDefaults.standard.string(forKey: PodChangePolicy.lastReminderKey) ?? "").split(separator: "-")
-        if last.count == 2, String(last[0]) == podID, (Int(last[1]) ?? 0) >= stage {
+        if last.count == 2, let stored = Double(String(last[0])),
+           abs(stored - plan.hardStop.timeIntervalSince1970) < 1800, (Int(last[1]) ?? 0) >= stage
+        {
             return
         }
         UserDefaults.standard.set("\(podID)-\(stage)", forKey: PodChangePolicy.lastReminderKey)
@@ -1888,6 +1893,8 @@ struct LowAlertState: Codable, Equatable {
     /// The level the latest reading calls for by itself (0 = none). The watch closes its
     /// low alert screen when this returns to 0.
     var currentLevel: Int?
+    /// The hold-off was started by logging rescue carbs, so they are given time to work.
+    var carbsHold: Bool?
 }
 
 enum LowAlertReason: String {
@@ -1958,6 +1965,10 @@ enum LowAlertPolicy {
     static let kindLow = "low"
     /// The low is over once no level has applied for this long.
     static let endAfter: TimeInterval = 30 * 60
+    /// Below this, nothing holds an alert back: not the hold-off after rescue carbs, not a rise.
+    static let urgentLine = 55
+    /// A reading this much above the one before counts as rising.
+    static let risingBy = 3
 
     /// Glucose-only model of "below 70 within about 40 minutes", fitted on the owner's record
     /// (logistic regression; inputs: glucose and its change over 5, 15 and 30 minutes). Valid
@@ -2096,14 +2107,26 @@ enum LowAlertPolicy {
                 return current
             }
             if current.level >= 2, state.level >= 2, newReading {
+                // Coming back up: there is nothing to repeat, unless it is still very low.
+                // (2026-12-01: "Level 3: dropping fast" was repeated at 70 and rising 13.)
+                if let g1 = r.g1, r.g0 >= g1 + risingBy, r.g0 >= urgentLine {
+                    return nil
+                }
                 state.lastAlertToken = token
-                return LowAlertDecision(level: state.level, reason: .repeatUnacknowledged)
+                // Worded for what this reading shows, not for the worst moment of the low.
+                return LowAlertDecision(level: current.level, reason: .repeatUnacknowledged)
             }
             return nil
         }
 
         // Acknowledged: only a further fall, or no recovery by the end of the hold-off.
-        if r.g0 <= min(state.ackValue, lowLine) - config.step {
+        // After rescue carbs the hold-off is kept even through a further fall, because the
+        // carbs need that long to act; only a reading under the urgent line breaks it.
+        // (2026-12-01: 15 g logged at 79, alert at 60 sixteen minutes later.)
+        let carbsWorking = (state.carbsHold ?? false) && now < state.quietUntil && r.g0 >= urgentLine
+        var stillGoingDown = true
+        if let g1 = r.g1 { stillGoingDown = r.g0 < g1 + risingBy }
+        if r.g0 <= min(state.ackValue, lowLine) - config.step, !carbsWorking, stillGoingDown || r.g0 < urgentLine {
             state.acknowledged = false
             state.level = max(state.level, current.level, 2)
             state.lastAlertToken = token
@@ -2115,6 +2138,8 @@ enum LowAlertPolicy {
         if now >= state.quietUntil, r.g0 <= lowLine, notRising {
             // Checked again after another hold-off if it stays this way.
             state.quietUntil = now.addingTimeInterval(TimeInterval(config.holdMinutes * 60))
+            // The carbs have had their time; from here a further fall alerts as usual.
+            state.carbsHold = false
             state.level = max(state.level, 2)
             state.lastAlertToken = token
             return LowAlertDecision(level: state.level, reason: .notRecovering)
@@ -2123,9 +2148,11 @@ enum LowAlertPolicy {
         return nil
     }
 
-    static func acknowledge(state: inout LowAlertState, holdMinutes: Int, now: Date) {
+    static func acknowledge(state: inout LowAlertState, holdMinutes: Int, now: Date, afterCarbs: Bool = false) {
         guard state.active else { return }
         state.acknowledged = true
+        // Opening Trio right before logging the carbs must not lose the carb hold.
+        state.carbsHold = afterCarbs || ((state.carbsHold ?? false) && now < state.quietUntil)
         state.ackValue = state.lastValue
         state.quietUntil = now.addingTimeInterval(TimeInterval(holdMinutes * 60))
     }
