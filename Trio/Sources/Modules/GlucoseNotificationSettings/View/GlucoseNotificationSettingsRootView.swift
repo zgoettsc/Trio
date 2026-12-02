@@ -947,7 +947,6 @@ struct MedicationsHubView: View {
     @AppStorage(MedStore.enabledKey) private var remindersEnabled: Bool = true
     @AppStorage(MedStore.statusKey) private var status: String = ""
     @State private var refresh = 0
-    @State private var newButton = ""
 
     private var todayLine: String {
         let now = Date()
@@ -967,27 +966,10 @@ struct MedicationsHubView: View {
         return "In step with Z-Score as of " + MedStore.timeText(Date(timeIntervalSince1970: fetched)) + ". Changes made here are sent at once; changes made in Z-Score arrive when this page opens and with each loop."
     }
 
-    private func setButtons(_ list: [String]) {
-        var book = HealthShared.book()
-        book.buttons = list
-        HealthShared.saveBook(book)
-        refresh += 1
-    }
-
-    private func addButton() {
-        let name = newButton.replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = HealthLogConfig.buttons
-        guard !name.isEmpty, current.count < 12, !current.contains(where: { $0.lowercased() == name.lowercased() }) else { return }
-        setButtons(current + [name])
-        newButton = ""
-    }
-
     var body: some View {
         let version = refresh
-        let ready = HealthShared.hasRecord
         let groups = HealthShared.book().groups
         let taken = HealthShared.recordItems().filter { HealthShared.isTaken(kind: HealthShared.field($0, "kind")) }
-        let kinds = HealthShared.orderedKinds(taken)
         let buttons = HealthLogConfig.buttons
         List {
             Group {
@@ -1000,10 +982,68 @@ struct MedicationsHubView: View {
                         Text(todayLine).font(.footnote).foregroundColor(.secondary)
                     }
                 }
-                Toggle("Medication reminders", isOn: $remindersEnabled)
+                Toggle(isOn: $remindersEnabled) { MineLabel("Medication reminders") }
             }
 
-            Section(header: Text("Schedules"), footer: Text("For one item on its own or for a group of things you take together.")) {
+            Section {
+                NavigationLink {
+                    MedSchedulesListView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Schedules")
+                        Text(groups.isEmpty ? "None yet" : groups.map(\.name).joined(separator: ", "))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                NavigationLink {
+                    MedTakenListView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("What you take")
+                        Text("\(taken.count) medications and supplements").font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                NavigationLink {
+                    MedButtonsView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Other things to log")
+                        Text(buttons.isEmpty ? "None" : buttons.joined(separator: ", "))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            Section {
+                NavigationLink("Health record") { HealthRecordListView() }
+                Text(statusLine)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        // `version` is read here so the page redraws when the shared data changes.
+        .tag(version)
+        .navigationTitle("Medications and Log")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { HealthShared.sync(force: true) }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
+
+/// The schedules, one level below the Medications and Log page.
+struct MedSchedulesListView: View {
+    @State private var refresh = 0
+
+    var body: some View {
+        let version = refresh
+        let ready = HealthShared.hasRecord
+        let groups = HealthShared.book().groups
+        List {
+            Group {
+            Section(footer: Text("For one item on its own or for a group of things you take together.")) {
                 ForEach(groups, id: \.id) { group in
                     NavigationLink {
                         MedGroupEditorView(group: group)
@@ -1019,8 +1059,29 @@ struct MedicationsHubView: View {
                     NavigationLink("New schedule") { MedGroupEditorView(group: nil) }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .tag(version)
+        .navigationTitle("Schedules")
+        .navigationBarTitleDisplayMode(.inline)
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
 
-            Section(header: Text("What you take")) {
+/// The medications and supplements he takes, one level below the Medications and Log page.
+struct MedTakenListView: View {
+    @State private var refresh = 0
+
+    var body: some View {
+        let version = refresh
+        let ready = HealthShared.hasRecord
+        let taken = HealthShared.recordItems().filter { HealthShared.isTaken(kind: HealthShared.field($0, "kind")) }
+        let kinds = HealthShared.orderedKinds(taken)
+        List {
+            Group {
+            Section {
                 ForEach(kinds, id: \.self) { kind in
                     ForEach(HealthShared.rows(taken, kind: kind)) { row in
                         NavigationLink {
@@ -1041,8 +1102,44 @@ struct MedicationsHubView: View {
                     }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .tag(version)
+        .navigationTitle("What You Take")
+        .navigationBarTitleDisplayMode(.inline)
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
 
-            Section(header: Text("Other things to log on the watch")) {
+/// The other things that can be logged from the watch and Z-Score (Alcohol, Feeling ill...).
+struct MedButtonsView: View {
+    @State private var refresh = 0
+    @State private var newButton = ""
+
+    private func setButtons(_ list: [String]) {
+        var book = HealthShared.book()
+        book.buttons = list
+        HealthShared.saveBook(book)
+        refresh += 1
+    }
+
+    private func addButton() {
+        let name = newButton.replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = HealthLogConfig.buttons
+        guard !name.isEmpty, current.count < 12, !current.contains(where: { $0.lowercased() == name.lowercased() }) else { return }
+        setButtons(current + [name])
+        newButton = ""
+    }
+
+    var body: some View {
+        let version = refresh
+        let ready = HealthShared.hasRecord
+        let buttons = HealthLogConfig.buttons
+        List {
+            Group {
+            Section(footer: Text("The same list is used on the watch and in Z-Score.")) {
                 ForEach(buttons, id: \.self) { name in
                     HStack {
                         Text(name)
@@ -1066,22 +1163,13 @@ struct MedicationsHubView: View {
                     }
                 }
             }
-
-            Section {
-                NavigationLink("Health record") { HealthRecordListView() }
-                Text(statusLine)
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            }
             }
             .listRowBackground(Color.chart)
         }
         .trioSettingsBackground()
-        // `version` is read here so the page redraws when the shared data changes.
         .tag(version)
-        .navigationTitle("Medications and Log")
+        .navigationTitle("Other Things to Log")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { HealthShared.sync(force: true) }
         .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
     }
 }
@@ -1222,7 +1310,7 @@ struct MedGroupEditorView: View {
                     Stepper("Every \(every) days", value: $every, in: 2 ... 90)
                     DatePicker("Start date or last dose", selection: $anchor, displayedComponents: .date)
                 }
-                Toggle("Remind me on the watch and phone", isOn: $remind)
+                Toggle(isOn: $remind) { MineLabel("Remind me on the watch and phone") }
                 if remind {
                     DatePicker("Remind at", selection: $time, displayedComponents: .hourAndMinute)
                 }
@@ -1399,11 +1487,11 @@ struct HealthRecordItemEditorView: View {
             }
 
             Section(header: Text("When")) {
-                Toggle("Start date known", isOn: $hasFrom)
+                Toggle(isOn: $hasFrom) { MineLabel("Start date known") }
                 if hasFrom {
                     DatePicker("From", selection: $from, displayedComponents: .date)
                 }
-                Toggle("Has ended", isOn: $hasTo)
+                Toggle(isOn: $hasTo) { MineLabel("Has ended") }
                 if hasTo {
                     DatePicker("Until", selection: $to, displayedComponents: .date)
                 }
