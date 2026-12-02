@@ -422,3 +422,5 @@
 {"kind":"rescueCarbsLogged","payload":{"bgAtLog":79,"carbs":15,"custom":true,"presetName":null,"source":"watch"},"timestamp":"2026-12-02T00:41:18.000Z"}
 {"kind":"glucoseAlertSnoozed","payload":{"bg":79,"minutes":20,"source":"rescue","type":"low","until":1796173284.8064818},"timestamp":"2026-12-02T00:41:24.810Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":60,"level":3,"night":false,"reason":"stillFalling","type":"low"},"timestamp":"2026-12-02T00:57:03.024Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"C7FB766A-AC8A-4251-B483-40C6E90C16E7","type":"watchSeen"},"timestamp":"2026-12-02T00:57:09.845Z"}
+{"kind":"glucoseAlertSent","payload":{"bg":57,"level":3,"night":false,"reason":"repeatUnacknowledged","type":"low"},"timestamp":"2026-12-02T01:01:56.718Z"}
