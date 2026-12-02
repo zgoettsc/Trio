@@ -228,13 +228,13 @@ struct MealPlanSettingsView: View {
 
     private func refreshPending() {
         let p = MealPlanShadow.shared.pending()
-        guard p.count > 0 else {
+        guard p.portions >= 1 else {
             pendingText = ""
             return
         }
         let grams = Int(p.grams.rounded())
         pendingText = p.live > 0
-            ? "Still to come: \(p.count) portions, \(grams) g (\(p.live) will be entered)"
-            : "Still to come: \(p.count) portions, \(grams) g (record only)"
+            ? "Still to come: \(p.portions) portions, \(grams) g (\(p.live) will be entered)"
+            : "Still to come: \(p.portions) portions, \(grams) g (record only)"
     }
 }

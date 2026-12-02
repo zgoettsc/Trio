@@ -794,7 +794,7 @@ final class MealPlanShadow {
     }
 
     /// Portions still to come: how many, their grams, and how many of them would be entered for real.
-    func pending() -> (count: Int, grams: Double, live: Int) {
+    func pending() -> (portions: Int, grams: Double, live: Int) {
         lock.lock()
         defer { lock.unlock() }
         let auto = MealPlanConfig.autoEnabled

@@ -1592,7 +1592,7 @@ struct MealPendingBanner: View {
         TimelineView(.periodic(from: .now, by: 30)) { _ in
             let pending = MealPlanShadow.shared.pending()
             let version = round
-            if pending.count > 0, pending.live > 0 {
+            if pending.live > 0 {
                 HStack(spacing: 10) {
                     Image(systemName: "fork.knife.circle.fill").font(.title3).foregroundColor(.white)
                     VStack(alignment: .leading, spacing: 2) {
