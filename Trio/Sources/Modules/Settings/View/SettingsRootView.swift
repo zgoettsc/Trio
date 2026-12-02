@@ -195,89 +195,12 @@ extension Settings {
                         header: Text("Trio Configuration"),
                         content: {
                             ForEach(SettingItems.trioConfig) { item in
-                                Text(LocalizedStringKey(item.title)).navigationLink(to: item.view, from: self)
+                                SettingsMenuRow(title: item.title, detail: SettingItems.detail(for: item.view))
+                                    .navigationLink(to: item.view, from: self)
                             }
                         }
                     )
                     .listRowBackground(Color.chart)
-
-                    Section(
-                        header: Text("Support & Community"),
-                        content: {
-                            Button {
-                                showShareSheet.toggle()
-                            } label: {
-                                HStack {
-                                    Text("Share Logs")
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .foregroundColor(.secondary)
-                                        .font(.footnote)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Button {
-                                if let url = URL(string: "https://github.com/nightscout/Trio/issues/new/choose") {
-                                    UIApplication.shared.open(url)
-                                }
-                            } label: {
-                                HStack {
-                                    Text("Submit Ticket on GitHub")
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .foregroundColor(.secondary)
-                                        .font(.footnote)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Button {
-                                if let url = URL(string: "https://discord.triodocs.org") {
-                                    UIApplication.shared.open(url)
-                                }
-                            } label: {
-                                HStack {
-                                    Text("Trio Discord")
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .foregroundColor(.secondary)
-                                        .font(.footnote)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Button {
-                                if let url = URL(string: "https://facebook.triodocs.org") {
-                                    UIApplication.shared.open(url)
-                                }
-                            } label: {
-                                HStack {
-                                    Text("Trio Facebook")
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .foregroundColor(.secondary)
-                                        .font(.footnote)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    ).listRowBackground(Color.chart)
-
-                    Section(
-                        header: Text("Trio Backup"),
-                        content: {
-                            Text(String(
-                                localized: "Export Settings",
-                                comment: "Export Settings menu item in Trio Settings Root View"
-                            ))
-                                .navigationLink(to: .settingsExport, from: self)
-                        }
-                    ).listRowBackground(Color.chart)
 
                 } else {
                     Section(
