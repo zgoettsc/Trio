@@ -2203,7 +2203,7 @@ extension BaseGarminManager {
         if let planId { labelPayload["planId"] = .string(planId) }
         if let carbs, carbs > 0 { labelPayload["carbs"] = .double(carbs) }
         logWatchTelemetry(kind: .watchAteLabel, payload: labelPayload, at: date)
-        WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)")
+        WatchLabelStore.shared.add(id: id, date: date, text: "\(size.prefix(1).uppercased()) \(speed)", planId: planId)
         if source == "watch" {
             AlertStatusStore.shared.noteActivity(
                 minutesAgo > 0 ? "Watch: ate \(size), \(speed), \(minutesAgo) min ago" : "Watch: ate \(size), \(speed)"
@@ -2293,6 +2293,8 @@ struct WatchLabel: Codable, Identifiable, Equatable {
     let date: Date
     /// Short text for the chart, e.g. "S fast", "L slow", "no food".
     let text: String
+    /// The meal plan made for this label, when there is one.
+    var planId: String?
 }
 
 /// Keeps the last 48 hours of watch labels for the main chart, saved in
@@ -2326,8 +2328,26 @@ final class WatchLabelStore: ObservableObject {
         }
     }
 
-    func add(id: String, date: Date, text: String) {
-        let label = WatchLabel(id: id.isEmpty ? UUID().uuidString : id, date: date, text: text)
+    /// Deletes a label by hand (History, Meals): it leaves the chart, its plan is dropped if
+    /// nothing of it is being entered, and the record notes the removal so Z-Score ignores it.
+    /// Carbs or insulin entered for the meal are separate entries and are not touched.
+    func delete(_ label: WatchLabel) {
+        remove(id: label.id)
+        var payload: [String: AlgorithmTelemetryJSONValue] = ["labelAt": .double(label.date.timeIntervalSince1970)]
+        if let plan = label.planId {
+            payload["planId"] = .string(plan)
+            MealPlanShadow.shared.remove(plan)
+        }
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .watchAteLabelRemoved,
+            timestamp: Date(),
+            windowId: nil,
+            payload: payload
+        ))
+    }
+
+    func add(id: String, date: Date, text: String, planId: String? = nil) {
+        let label = WatchLabel(id: id.isEmpty ? UUID().uuidString : id, date: date, text: text, planId: planId)
         DispatchQueue.main.async {
             let cutoff = Date().addingTimeInterval(-self.keepSeconds)
             var updated = self.labels.filter { $0.date >= cutoff && $0.id != label.id }
