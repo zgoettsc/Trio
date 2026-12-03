@@ -53,6 +53,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealPortionShadow // a later portion of a slow meal released, held or dropped; payload `live` says whether carbs were really entered
     case mealPlanConfirmed // an Ate label was confirmed from the watch: carbs entered, and a bolus if `bolus` is true
     case mealPlanCancelled // pending later portions were cancelled by hand
+    case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
     case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
 }
 
@@ -783,6 +784,14 @@ final class MealPlanShadow {
         for run in enter { run() }
         lock.lock()
         return out
+    }
+
+    /// The label behind this plan was taken back before anything was entered for it.
+    func remove(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        plans.removeAll { $0.id == id && $0.live != true }
+        save()
     }
 
     /// Stage 3: the meal behind this plan was confirmed, so its released portions are real carbs.

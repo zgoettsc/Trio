@@ -1457,6 +1457,16 @@ extension BaseGarminManager {
             var minutesAgo = (dict["ago"] as? NSNumber)?.intValue ?? 0
             if !BaseGarminManager.allowedMinutesAgo.contains(minutesAgo) { minutesAgo = 0 }
             rememberWatchLog(id)
+            // "Change the meal" on the watch: the label it replaces is taken back first, as long
+            // as nothing was entered for it.
+            if let replaced = dict["replaces"] as? String, !replaced.isEmpty,
+               let old = pendingMealOffer, old.planId == replaced
+            {
+                pendingMealOffer = nil
+                WatchLabelStore.shared.remove(id: old.labelId)
+                MealPlanShadow.shared.remove(replaced)
+                logWatchTelemetry(kind: .watchAteLabelRemoved, payload: ["planId": .string(replaced)], at: Date())
+            }
             let planId = UUID().uuidString
             let text = logMealLabel(
                 size: size, speed: speed,
@@ -1471,7 +1481,9 @@ extension BaseGarminManager {
             }
             Task { [weak self] in
                 guard let self = self else { return }
-                let offer = await self.makeMealOffer(planId: planId, size: size, speed: speed, minutesAgo: minutesAgo)
+                let offer = await self.makeMealOffer(
+                    planId: planId, size: size, speed: speed, minutesAgo: minutesAgo, labelId: id
+                )
                 DispatchQueue.main.async {
                     self.sendMessage(
                         ["ack": id, "ok": true, "text": text, "meal": offer] as [String: Any], to: app, appName: name
@@ -1938,6 +1950,8 @@ struct MealOffer {
     let made: Date
     /// When the meal was eaten (now, or up to an hour back): the time on the carb entry.
     let mealDate: Date
+    /// The id of the label on Trio's chart, so the label can be taken back if the meal is changed.
+    let labelId: String
 }
 
 extension BaseGarminManager {
@@ -1945,7 +1959,7 @@ extension BaseGarminManager {
     /// worked out the way the bolus screen does it: a forecast with those carbs at the meal's
     /// time gives the lowest predicted glucose and, for a meal eaten earlier, the carbs still
     /// on board; the calculator then doses for what is left, not for the full amount.
-    func makeMealOffer(planId: String, size: String, speed: String, minutesAgo: Int) async -> [String: Any] {
+    func makeMealOffer(planId: String, size: String, speed: String, minutesAgo: Int, labelId: String) async -> [String: Any] {
         let split = MealPlanPolicy.split(size: size, speed: speed, MealPlanConfig.current)
         let later = split.later.reduce(0.0) { $0 + $1.grams }
         let made = Date()
@@ -1980,7 +1994,7 @@ extension BaseGarminManager {
         let autoLater = MealPlanConfig.autoEnabled && later > 0
         pendingMealOffer = MealOffer(
             planId: planId, size: size, speed: speed, carbsNow: split.now,
-            carbsLater: autoLater ? later : 0, units: units, made: made, mealDate: mealDate
+            carbsLater: autoLater ? later : 0, units: units, made: made, mealDate: mealDate, labelId: labelId
         )
         return [
             "plan": planId,
@@ -2283,6 +2297,17 @@ final class WatchLabelStore: ObservableObject {
         {
             let cutoff = Date().addingTimeInterval(-keepSeconds)
             labels = saved.filter { $0.date >= cutoff }
+        }
+    }
+
+    func remove(id: String) {
+        guard !id.isEmpty else { return }
+        DispatchQueue.main.async {
+            let updated = self.labels.filter { $0.id != id }
+            self.labels = updated
+            if let data = try? JSONEncoder().encode(updated) {
+                UserDefaults.standard.set(data, forKey: self.defaultsKey)
+            }
         }
     }
 
