@@ -338,3 +338,5 @@
 {"kind":"mealPlanConfirmed","payload":{"bolus":false,"carbs":20,"carbsLater":0,"laterLive":false,"offeredUnits":5.15,"planId":"6FF7D8AD-E30B-44CC-9855-5244D477E324","size":"small","source":"watch","speed":"fast","units":0},"timestamp":"2026-12-02T23:58:00.334Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.005251016216667,"rate":0.45},"timestamp":"2026-12-02T23:57:03.920Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-03T00:02:04.235Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":39.953258999183326,"rate":0},"timestamp":"2026-12-03T00:02:04.235Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-03T00:42:01.434Z"}
