@@ -188,3 +188,5 @@
 {"kind":"settingsChanged","payload":{"changes":"alerts.AlertNight_startHour: (not set) -> 22; appDefaults.AlertNight.startHour: (not set) -> 22","count":2},"timestamp":"2026-12-03T16:27:43.415Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":29.969301750266666,"rate":0},"timestamp":"2026-12-03T16:02:02.693Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.6},"timestamp":"2026-12-03T16:32:00.853Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":5.019179534916666,"rate":0.6},"timestamp":"2026-12-03T16:32:00.853Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.45},"timestamp":"2026-12-03T16:37:02.004Z"}
