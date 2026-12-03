@@ -1546,6 +1546,21 @@ extension BaseGarminManager {
                 }
             }
 
+        case "ateUndo":
+            // BACK on the watch's offer screen: the meal is taken back, as long as nothing was
+            // entered for it.
+            let plan = (dict["plan"] as? String) ?? ""
+            rememberWatchLog(id)
+            guard let old = pendingMealOffer, old.planId == plan else {
+                sendMessage(["ack": id, "ok": true, "text": "Nothing entered"] as [String: Any], to: app, appName: name)
+                return
+            }
+            pendingMealOffer = nil
+            WatchLabelStore.shared.remove(id: old.labelId)
+            MealPlanShadow.shared.remove(plan)
+            logWatchTelemetry(kind: .watchAteLabelRemoved, payload: ["planId": .string(plan)], at: Date())
+            sendMessage(["ack": id, "ok": true, "text": "Meal removed"] as [String: Any], to: app, appName: name)
+
         case "mealCancel":
             rememberWatchLog(id)
             let cancelled = cancelPendingMealPortions(source: "watch")
