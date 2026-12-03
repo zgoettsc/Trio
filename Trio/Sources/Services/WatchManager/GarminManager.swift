@@ -2226,7 +2226,7 @@ extension BaseGarminManager {
     func sendAlert(kind: String, level: Int, text: String, id: String) -> Bool {
         let apps = companionApps
         guard !apps.isEmpty else { return false }
-        let msg: [String: Any] = [
+        var msg: [String: Any] = [
             "type": "alert",
             "kind": kind,
             "level": min(max(level, 1), 3),
@@ -2235,6 +2235,22 @@ extension BaseGarminManager {
             "id": id,
             "ts": Int(Date().timeIntervalSince1970)
         ]
+        // The reading the alert is about goes with it. The watch's own numbers are from the
+        // reading before (they are sent after the loop has run), so without this the alert
+        // screen showed a glucose and a change that did not match the alert.
+        let ctx = CoreDataStack.shared.persistentContainer.viewContext
+        ctx.performAndWait {
+            let req = GlucoseStored.fetchRequest()
+            req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+            req.fetchLimit = 2
+            guard let rows = try? ctx.fetch(req), let latest = rows.first, let at = latest.date,
+                  Date().timeIntervalSince(at) <= 10 * 60 else { return }
+            msg["sgv"] = Int(latest.glucose)
+            if let direction = latest.direction { msg["direction"] = direction }
+            if rows.count > 1, let before = rows[1].date, at.timeIntervalSince(before) <= 7 * 60 {
+                msg["delta"] = Int(latest.glucose) - Int(rows[1].glucose)
+            }
+        }
         // Sent once, without the retries used for glucose data: a late alert is worse than
         // none, and the phone notification follows by itself if the watch does not answer.
         for app in apps {
