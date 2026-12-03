@@ -126,6 +126,8 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
     @State private var pendingText: String = ""
     @AppStorage(BolusCheckConfig.enabledKey) private var bolusCheck: Bool = false
+    @AppStorage(WatchConfirmConfig.modeKey) private var confirmMode: String = WatchConfirmConfig.modeDefault
+    @AppStorage(WatchConfirmConfig.holdTenthsKey) private var confirmHold: Int = WatchConfirmConfig.holdTenthsDefault
     @AppStorage(BolusCheckConfig.gapMinutesKey) private var checkGap: Int = BolusCheckConfig.gapMinutesDefault
     @AppStorage(BolusCheckConfig.floorKey) private var checkFloor: Int = BolusCheckConfig.floorDefault
     @AppStorage(MealPlanConfig.heldRiseKey) private var heldRise: Int = MealPlanConfig.heldRiseDefault
@@ -177,7 +179,7 @@ struct MealPlanSettingsView: View {
                 Section(header: Text("Stage 2: Carbs and a Bolus to Confirm")) {
                     Toggle(isOn: $suggest) { MineLabel("Offer carbs and a bolus on the watch") }
                     note(
-                        "Off: an Ate label is a label only. On: after an Ate label, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. For a meal eaten 15 to 60 minutes ago the carbs are entered at that time and the bolus covers what is still on board, as the bolus screen does when you set an earlier time. Hold START 3 seconds to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that hold."
+                        "Off: an Ate label is a label only. On: after an Ate label, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. For a meal eaten 15 to 60 minutes ago the carbs are entered at that time and the bolus covers what is still on board, as the bolus screen does when you set an earlier time. Confirm on the watch to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that confirmation."
                     )
                 }
                 Section(header: Text("Stage 3: Later Portions of Slow Meals")) {
@@ -198,12 +200,29 @@ struct MealPlanSettingsView: View {
                         }
                     }
                 }
+                Section(header: Text("Confirming on the Watch")) {
+                    Picker(selection: $confirmMode) {
+                        Text("Hold START").tag("hold")
+                        Text("Press START twice").tag("tap2")
+                        Text("Press START 3 times").tag("tap3")
+                    } label: {
+                        MineLabel("To confirm")
+                    }
+                    if confirmMode == "hold" {
+                        Stepper(value: $confirmHold, in: 10 ... 50, step: 5) {
+                            MineLabel("Hold for \(String(format: "%.1f", Double(confirmHold) / 10)) s")
+                        }
+                    }
+                    note(
+                        "How a bolus, carbs, or an override is confirmed on the watch. With presses, the screen ignores START for its first second, so a press meant for the screen before cannot confirm, and the presses must follow each other within about half a second. The watch picks up a change the next time it talks to Trio (open the watch app once)."
+                    )
+                }
                 Section(header: Text("Bolus Check on the Watch")) {
                     Toggle(isOn: $bolusCheck) { MineLabel("Bolus check on the watch") }
                     Stepper(value: $checkGap, in: 0 ... 60, step: 5) { MineLabel("At least \(checkGap) min between boluses") }
                     Stepper(value: $checkFloor, in: 70 ... 150, step: 5) { MineLabel("Not under glucose \(checkFloor)") }
                     note(
-                        "On: \"Bolus check\" in the watch menu asks this app's calculator what it recommends with no new carbs, the same as opening the bolus screen and typing nothing. The watch shows glucose, insulin and carbs on board and the amount; hold START 3 seconds to give it. Refused when the last reading is older than 10 minutes, the loop has not run for 15, glucose is under the number above, or a bolus was given this way too recently."
+                        "On: \"Bolus check\" in the watch menu asks this app's calculator what it recommends with no new carbs, the same as opening the bolus screen and typing nothing. The watch shows glucose, insulin and carbs on board and the amount; confirm on the watch to give it. Refused when the last reading is older than 10 minutes, the loop has not run for 15, glucose is under the number above, or a bolus was given this way too recently."
                     )
                 }
                 Section(header: Text("Carbs per Size")) {

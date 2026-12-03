@@ -133,6 +133,9 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     var pendingMealOffer: MealOffer?
     /// The bolus check waiting for the watch to confirm. One at a time; expires after 10 minutes.
     var pendingBolusCheck: BolusCheckOffer?
+    /// What was last sent to the watch as its settings, and when.
+    var lastWatchCfg = ""
+    var lastWatchCfgAt = Date.distantPast
 
     /// Resolver kept for services that are looked up only when a watch log arrives.
     private let serviceResolver: Resolver
@@ -1713,7 +1716,48 @@ extension BaseGarminManager {
             else { return }
             DispatchQueue.main.async {
                 self.sendMessage(json, to: app, appName: BaseGarminManager.companionName)
+                // With the numbers goes how the watch should confirm, and the slow-meal carbs
+                // still to come (the watch shows "Cancel later carbs" only when there are some).
+                let pending = MealPlanShadow.shared.pending()
+                let cfg: [String: Any] = [
+                    "confirm": WatchConfirmConfig.message,
+                    "later": pending.live > 0 ? Int(pending.grams.rounded()) : 0
+                ]
+                // Only when it changed, or every ten minutes, to keep the link quiet.
+                let stamp = "\(WatchConfirmConfig.message) \(cfg["later"] ?? 0)"
+                if stamp != self.lastWatchCfg || Date().timeIntervalSince(self.lastWatchCfgAt) > 600 {
+                    self.lastWatchCfg = stamp
+                    self.lastWatchCfgAt = Date()
+                    self.sendMessage(["cfg": cfg] as [String: Any], to: app, appName: BaseGarminManager.companionName)
+                }
             }
+        }
+    }
+}
+
+/// How anything that enters carbs or insulin is confirmed on the Trio Log watch app:
+/// holding START for a number of seconds, or pressing it two or three times.
+enum WatchConfirmConfig {
+    static let modeKey = "WatchConfirm.mode"
+    static let holdTenthsKey = "WatchConfirm.holdTenths"
+    static let modeDefault = "hold"
+    static let holdTenthsDefault = 30
+
+    static var mode: String {
+        let saved = UserDefaults.standard.string(forKey: modeKey) ?? modeDefault
+        return ["hold", "tap2", "tap3"].contains(saved) ? saved : modeDefault
+    }
+
+    static var holdTenths: Int {
+        min(max(UserDefaults.standard.object(forKey: holdTenthsKey) as? Int ?? holdTenthsDefault, 10), 50)
+    }
+
+    /// ["hold", tenths of a second] or ["tap", presses]
+    static var message: [Any] {
+        switch mode {
+        case "tap2": return ["tap", 2]
+        case "tap3": return ["tap", 3]
+        default: return ["hold", holdTenths]
         }
     }
 }
