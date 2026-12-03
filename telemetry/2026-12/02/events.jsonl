@@ -399,3 +399,7 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.002001899483333,"rate":0.3},"timestamp":"2026-12-03T03:22:02.962Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.05},"timestamp":"2026-12-03T03:27:03.084Z"}
 {"kind":"watchBolusCheck","payload":{"bg":130,"cob":14,"given":false,"iob":1.92,"note":"offered","source":"watch","units":0.5},"timestamp":"2026-12-03T03:29:22.751Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":0.5},"timestamp":"2026-12-03T03:29:32.146Z"}
+{"kind":"watchBolusCheck","payload":{"given":true,"note":"given","source":"watch","units":0.5},"timestamp":"2026-12-03T03:29:32.146Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":4.980201949683334,"rate":1.05},"timestamp":"2026-12-03T03:27:03.084Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-03T03:32:01.897Z"}
