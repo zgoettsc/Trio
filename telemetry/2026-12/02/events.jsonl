@@ -352,3 +352,5 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-03T01:32:01.400Z"}
 {"kind":"watchBolusCheck","payload":{"bg":84,"cob":37,"given":false,"iob":2.211,"note":"nothing recommended","source":"watch","units":0},"timestamp":"2026-12-03T01:33:47.891Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":78,"level":2,"night":false,"reason":"likelyLow","type":"low"},"timestamp":"2026-12-03T01:36:58.926Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"0ADD2871-9120-4A13-9509-31822168A5CB","type":"watchSeen"},"timestamp":"2026-12-03T01:37:08.052Z"}
+{"kind":"glucoseAlertSent","payload":{"bg":74,"level":2,"night":false,"reason":"repeatUnacknowledged","type":"low"},"timestamp":"2026-12-03T01:42:00.330Z"}
