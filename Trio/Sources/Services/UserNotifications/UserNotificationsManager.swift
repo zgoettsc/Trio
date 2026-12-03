@@ -1044,8 +1044,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 
     /// Decides whether to ask "did you eat?" for this reading. Asks at most once per 90
     /// minutes, never at night or during a low, and not when something already explains the
-    /// rise: carbs or a watch label ("ate" or "didn't eat") in the last 2 hours, or rescue
-    /// carbs in the last hour.
+    /// rise: carbs, rescue carbs or a watch label ("ate" or "didn't eat") in the last 2 hours.
+    /// Rescue carbs count for the full 2 hours: a slow rescue food is still raising glucose
+    /// well past the first hour, and asking then is asking about carbs already logged.
     private func riseCheckDue(readings: LowReadings, night: Bool, now: Date) async -> RisePrompt? {
         let config = RiseCheckConfig.current
         guard config.enabled, !night, !lowAlertState.active else { return nil }
@@ -1065,10 +1066,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 return RiseCarbEntry(date: date, isRescue: row.isRescueCarbs)
             }
         }
-        if entries.contains(where: { !$0.isRescue }) { return nil }
-        if entries.contains(where: { $0.isRescue && now.timeIntervalSince($0.date) < 3600 }) { return nil }
+        if !entries.isEmpty { return nil }
 
-        return RisePrompt(lowMinutesAgo: readings.lastLowMinutesAgo, rescueLogged: !entries.isEmpty)
+        return RisePrompt(lowMinutesAgo: readings.lastLowMinutesAgo, rescueLogged: false)
     }
 
     private func postRiseCheck(_ prompt: RisePrompt, glucoseLine: String, value: Int) {
