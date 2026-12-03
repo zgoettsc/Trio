@@ -404,3 +404,6 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":4.980201949683334,"rate":1.05},"timestamp":"2026-12-03T03:27:03.084Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-03T03:32:01.897Z"}
 {"kind":"watchAteLabelRemoved","payload":{"labelAt":1796265870.235671},"timestamp":"2026-12-03T04:00:30.687Z"}
+{"kind":"watchAteLabel","payload":{"bgAtLog":114,"minutesAgo":0,"planId":"5D7634F1-EA08-485D-838D-B0A594F0EAB7","size":"medium","source":"watch","speed":"normal"},"timestamp":"2026-12-03T04:04:53.168Z"}
+{"kind":"mealPlanShadow","payload":{"bg":114,"carbRatio":8.5,"carbUnitsNow":4.71,"carbsCounted":40,"carbsLater":0,"carbsNow":40,"carbsTyped":false,"cob":8,"expiryHours":5,"heldReleaseAt":100,"iob":1.595,"isf":64,"planId":"5D7634F1-EA08-485D-838D-B0A594F0EAB7","portionMinutes":45,"portions":0,"recordOnly":true,"releaseAt":100,"size":"medium","slowExtraPercent":50,"slowNowPercent":50,"speed":"normal","target":90},"timestamp":"2026-12-03T04:04:53.168Z"}
+{"kind":"watchAteLabelRemoved","payload":{"bgAtLog":114,"planId":"5D7634F1-EA08-485D-838D-B0A594F0EAB7"},"timestamp":"2026-12-03T04:04:58.026Z"}
