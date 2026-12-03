@@ -398,3 +398,4 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.3},"timestamp":"2026-12-03T03:22:02.962Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.002001899483333,"rate":0.3},"timestamp":"2026-12-03T03:22:02.962Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.05},"timestamp":"2026-12-03T03:27:03.084Z"}
+{"kind":"watchBolusCheck","payload":{"bg":130,"cob":14,"given":false,"iob":1.92,"note":"offered","source":"watch","units":0.5},"timestamp":"2026-12-03T03:29:22.751Z"}
