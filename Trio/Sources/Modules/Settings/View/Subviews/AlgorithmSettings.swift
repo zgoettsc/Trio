@@ -80,6 +80,9 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: RescuePresetsConfigView()) {
                         SettingsMenuRow(title: "Rescue Carb Presets", detail: "The amounts offered on the phone and watch", mark: .mine)
                     }
+                    NavigationLink(destination: RescueHoldSettingsView()) {
+                        SettingsMenuRow(title: "Rescue Hold", detail: "No automatic boluses for a while after rescue carbs", mark: .mine)
+                    }
                 }
             )
             .listRowBackground(Color.chart)
@@ -111,6 +114,48 @@ struct MealsRescueView: BaseView {
             }
         }
         .navigationTitle("Meals and Rescue")
+        .navigationBarTitleDisplayMode(.automatic)
+    }
+}
+
+/// No automatic boluses for a while after rescue carbs.
+struct RescueHoldSettingsView: View {
+    @AppStorage(RescueHoldConfig.enabledKey) private var enabled: Bool = false
+    @AppStorage(RescueHoldConfig.minutesKey) private var minutes: Int = RescueHoldConfig.minutesDefault
+    @AppStorage(RescueHoldConfig.endAboveKey) private var endAbove: Int = RescueHoldConfig.endAboveDefault
+    @AppStorage(RescueHoldConfig.mealEndsKey) private var mealEnds: Bool = true
+
+    private func note(_ text: String) -> some View {
+        Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
+    }
+
+    var body: some View {
+        Form {
+            Group {
+                Section {
+                    Toggle(isOn: $enabled) { MineLabel("Hold automatic boluses after rescue carbs") }
+                    note(
+                        "On: after rescue carbs are logged, on the phone or the watch, Trio gives no automatic boluses (SMBs) for the time below. The climb back from a low is then not treated as a meal. Basal still adjusts as usual, and a bolus you give yourself is never blocked. Each new rescue starts the time again."
+                    )
+                    note(
+                        "Off: nothing changes in dosing, but Trio still records when the hold would have applied, so it can be judged first."
+                    )
+                }
+                Section(header: Text("How Long")) {
+                    Stepper(value: $minutes, in: 30 ... 180, step: 15) { MineLabel("For \(minutes) minutes after the rescue") }
+                }
+                Section(header: Text("Ending It Early")) {
+                    Stepper(value: $endAbove, in: 120 ... 300, step: 10) { MineLabel("Not while glucose is \(endAbove) mg/dL or more") }
+                    Toggle(isOn: $mealEnds) { MineLabel("A meal logged after the rescue ends it") }
+                    note(
+                        "At or above the line automatic boluses are allowed again, so a real high is not left alone; back under it within the time, the hold applies again. Carbs logged as a meal after the rescue (or a later portion of a slow meal) end the hold: normal dosing for that meal."
+                    )
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .navigationTitle("Rescue Hold")
         .navigationBarTitleDisplayMode(.automatic)
     }
 }

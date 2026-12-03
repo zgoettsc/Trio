@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 
 /// All telemetry payloads are sum-typed under `AlgorithmTelemetryEvent` so a single JSONL stream
@@ -55,6 +56,8 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealPlanCancelled // pending later portions were cancelled by hand
     case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
     case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
+    case rescueHold // the rescue hold changed state; payload state (holding, meal, high, none), live (false: recorded only)
+    case overrideAutoEnded // an override with no end time was ended at night by the rule in Alerts > Overrides
 }
 
 struct AlgorithmTelemetryEvent: Codable {
@@ -398,6 +401,144 @@ enum AlgorithmTelemetryCoding {
         }
         return d
     }()
+}
+
+// MARK: - Rescue hold
+
+/// No automatic boluses (SMBs) for a while after rescue carbs. Off unless switched on. With
+/// the switch off the same rule is still worked out and recorded, so what it would have held
+/// can be counted. Boluses given by hand are never affected, and basal is left alone.
+enum RescueHoldConfig {
+    static let enabledKey = "RescueHold.enabled"
+    static let minutesKey = "RescueHold.minutes"
+    static let endAboveKey = "RescueHold.endAbove"
+    static let mealEndsKey = "RescueHold.mealEnds"
+    static let lastStateKey = "RescueHold.lastState"
+    static let minutesDefault = 90
+    static let endAboveDefault = 180
+
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var minutes: Int {
+        min(max((UserDefaults.standard.object(forKey: minutesKey) as? Int) ?? minutesDefault, 30), 180)
+    }
+
+    static var endAbove: Int {
+        min(max((UserDefaults.standard.object(forKey: endAboveKey) as? Int) ?? endAboveDefault, 120), 300)
+    }
+
+    static var mealEnds: Bool { (UserDefaults.standard.object(forKey: mealEndsKey) as? Bool) ?? true }
+}
+
+struct RescueHoldResult {
+    /// "holding", "meal" (a meal logged after the rescue ended it), "high" (glucose is at or
+    /// above the line) or "none" (no rescue carbs within the minutes set).
+    let state: String
+    let rescueAt: Date?
+
+    var holding: Bool { state == "holding" }
+}
+
+struct RescueHoldCarb {
+    let date: Date
+    let rescue: Bool
+}
+
+enum RescueHoldPolicy {
+    private static let lock = NSLock()
+    private static var queued: [AlgorithmTelemetryEvent] = []
+
+    /// The rule itself. `carbs` are the carb entries of the last `minutes` (fat and protein
+    /// equivalents left out).
+    static func evaluate(
+        now: Date,
+        glucose: Int?,
+        carbs: [RescueHoldCarb],
+        minutes: Int,
+        endAbove: Int,
+        mealEnds: Bool
+    ) -> RescueHoldResult {
+        let start = now.addingTimeInterval(-Double(minutes) * 60)
+        let rescues = carbs.filter { $0.rescue && $0.date > start && $0.date <= now }
+        guard let rescueAt = rescues.map(\.date).max() else { return RescueHoldResult(state: "none", rescueAt: nil) }
+        if mealEnds, carbs.contains(where: { !$0.rescue && $0.date > rescueAt && $0.date <= now }) {
+            return RescueHoldResult(state: "meal", rescueAt: rescueAt)
+        }
+        if let glucose, glucose >= endAbove {
+            return RescueHoldResult(state: "high", rescueAt: rescueAt)
+        }
+        return RescueHoldResult(state: "holding", rescueAt: rescueAt)
+    }
+
+    /// Works the rule out from the carb entries on `context` (call inside `context.perform`),
+    /// and notes a change of state for the record.
+    static func current(context: NSManagedObjectContext, glucose: Int?, now: Date = Date()) -> RescueHoldResult {
+        let minutes = RescueHoldConfig.minutes
+        let request = CarbEntryStored.fetchRequest()
+        request.predicate = NSPredicate(
+            format: "date >= %@ AND isFPU == NO",
+            now.addingTimeInterval(-Double(minutes) * 60) as NSDate
+        )
+        let rows = (try? context.fetch(request)) ?? []
+        let carbs = rows.compactMap { row -> RescueHoldCarb? in
+            guard let date = row.date, row.carbs > 0 else { return nil }
+            return RescueHoldCarb(date: date, rescue: row.isRescueCarbs)
+        }
+        let result = evaluate(
+            now: now,
+            glucose: glucose,
+            carbs: carbs,
+            minutes: minutes,
+            endAbove: RescueHoldConfig.endAbove,
+            mealEnds: RescueHoldConfig.mealEnds
+        )
+        note(result, glucose: glucose, minutes: minutes, now: now)
+        return result
+    }
+
+    private static func note(_ result: RescueHoldResult, glucose: Int?, minutes: Int, now: Date) {
+        let live = RescueHoldConfig.enabled
+        let stamp = result.rescueAt.map { Int($0.timeIntervalSince1970) } ?? 0
+        let key = "\(result.state)|\(stamp)|\(live)"
+        lock.lock()
+        defer { lock.unlock() }
+        let defaults = UserDefaults.standard
+        let last = defaults.string(forKey: RescueHoldConfig.lastStateKey) ?? "none|0|\(live)"
+        guard key != last else { return }
+        defaults.set(key, forKey: RescueHoldConfig.lastStateKey)
+        // Nothing to say when there was no hold before and there is none now.
+        if result.state == "none", last.hasPrefix("none") { return }
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "state": .string(result.state),
+            "live": .bool(live),
+            "minutes": .int(minutes),
+            "endAbove": .int(RescueHoldConfig.endAbove)
+        ]
+        if let glucose { payload["bg"] = .int(glucose) }
+        if let rescueAt = result.rescueAt {
+            payload["rescueAt"] = .double(rescueAt.timeIntervalSince1970)
+            payload["until"] = .double(rescueAt.addingTimeInterval(Double(minutes) * 60).timeIntervalSince1970)
+        }
+        queued.append(AlgorithmTelemetryEvent(kind: .rescueHold, timestamp: now, windowId: nil, payload: payload))
+        guard live else { return }
+        if result.holding, let rescueAt = result.rescueAt {
+            let until = rescueAt.addingTimeInterval(Double(minutes) * 60)
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            AlertStatusStore.shared.noteActivity("Rescue hold: no automatic boluses until \(formatter.string(from: until))")
+        } else if last.hasPrefix("holding") {
+            let why = ["meal": "a meal was logged", "high": "glucose is above \(RescueHoldConfig.endAbove)"]
+            AlertStatusStore.shared.noteActivity("Rescue hold ended" + (why[result.state].map { ": " + $0 } ?? ""))
+        }
+    }
+
+    /// Events noted since the last call, for the telemetry manager to write.
+    static func drainEvents() -> [AlgorithmTelemetryEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        let events = queued
+        queued = []
+        return events
+    }
 }
 
 // MARK: - Meal plan, stage 1: record only

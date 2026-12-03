@@ -232,6 +232,9 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         for extra in MealPlanShadow.shared.note(sample: sample) {
             logger.appendEvent(extra)
         }
+        for extra in RescueHoldPolicy.drainEvents() {
+            logger.appendEvent(extra)
+        }
         // Lazy push — coalesces ~3 consecutive loop samples (15 min) into one
         // upload to save battery / background-network budget. Events still push
         // eagerly so floor activations / quick-actions don't get delayed.

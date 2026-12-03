@@ -757,6 +757,11 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     /// override, on the watch first and then the phone. The phone notification has a "Turn it off"
     /// button and the watch asks for its usual 3-second hold; nothing is cancelled unless he does it.
     private func remindOverrideStillOnIfNeeded(now: Date) async {
+        // Never a prompt at night. Instead an override that is clearly no longer needed is ended.
+        if NightConfig.current.isNight(now) {
+            if OverrideNightEndConfig.enabled { await endLongOverrideAtNight(now: now) }
+            return
+        }
         guard OverrideReminderConfig.enabled, let garmin = serviceResolver?.resolve(GarminManager.self),
               let running = await garmin.openEndedOverride()
         else { return }
@@ -793,6 +798,76 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             "name": .string(running.name),
             "hours": .double(Double(hours))
         ])
+    }
+
+    /// At night an override with no end time is ended, without a sound, once it has run for the
+    /// hours set and glucose has been above the floor and inside the band for the minutes set.
+    private func endLongOverrideAtNight(now: Date) async {
+        guard let garmin = serviceResolver?.resolve(GarminManager.self),
+              let running = await garmin.openEndedOverride()
+        else { return }
+        let hours = OverrideNightEndConfig.hours
+        guard now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
+
+        let minutes = OverrideNightEndConfig.minutes
+        let context = backgroundContext
+        let values: [Int] = await context.perform {
+            let request = GlucoseStored.fetchRequest()
+            request.predicate = NSPredicate(format: "date >= %@", now.addingTimeInterval(-Double(minutes) * 60) as NSDate)
+            let rows = (try? context.fetch(request)) ?? []
+            return rows.map { Int($0.glucose) }
+        }
+        // A reading every 5 minutes; up to three may be missing.
+        guard values.count >= max(minutes / 5 - 3, 6), let lowest = values.min(), let highest = values.max(),
+              lowest > OverrideNightEndConfig.floor, highest - lowest <= OverrideNightEndConfig.band
+        else { return }
+
+        guard let storage = serviceResolver?.resolve(OverrideStorage.self),
+              let activeID = (try? await storage.fetchLatestActiveOverride()) ?? nil
+        else { return }
+        let taskContext = CoreDataStack.shared.newTaskContext()
+        let ended: Bool = await taskContext.perform {
+            guard let active = try? taskContext.existingObject(with: activeID) as? OverrideStored,
+                  active.enabled, active.indefinite
+            else { return false }
+            active.enabled = false
+            do {
+                try taskContext.save()
+                return true
+            } catch {
+                return false
+            }
+        }
+        guard ended else { return }
+        Foundation.NotificationCenter.default.post(name: .didUpdateOverrideConfiguration, object: nil)
+
+        let ranHours = Int(now.timeIntervalSince(running.started) / 3600)
+        let detail =
+            "It had run \(ranHours) hours with no end time, and glucose was steady between \(lowest) and \(highest) for \(minutes) minutes."
+        AlertHistoryStore.shared.add(AlertHistoryEntry(date: now, title: "\(running.name) ended by Trio", detail: detail))
+        AlertStatusStore.shared.noteActivity("\(running.name) override ended by Trio overnight")
+        serviceResolver?.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .overrideAutoEnded,
+            timestamp: now,
+            windowId: nil,
+            payload: [
+                "name": .string(running.name),
+                "hours": .double(now.timeIntervalSince(running.started) / 3600),
+                "low": .int(lowest),
+                "high": .int(highest),
+                "minutes": .int(minutes)
+            ]
+        ))
+
+        // Something to read in the morning; no sound and no lit screen.
+        let content = UNMutableNotificationContent()
+        content.title = "\(running.name) ended by Trio"
+        content.body = detail
+        content.interruptionLevel = .passive
+        let request = UNNotificationRequest(identifier: "Trio.overrideNightEnd", content: content, trigger: nil)
+        notificationCenter.add(request) { error in
+            if let error { warning(.service, "Unable to post the override notice", error: error) }
+        }
     }
 
     /// Off unless switched on. When glucose has stayed above the line for the minutes set and no
@@ -1582,8 +1657,30 @@ struct NightConfig {
     static let startHourKey = "AlertNight.startHour"
     static let endHourKey = "AlertNight.endHour"
 
+    static let lowLineKey = "AlertNight.lowLine"
+    static let compressionGuardKey = "AlertNight.compressionGuard"
+    static let lowLineDefault = 65
+
     /// At night a low alerts only below this, and only if still falling or not recovering.
-    static let lowLine = 65
+    /// Separate from the low glucose alarm limit, which is the daytime line.
+    static var lowLine: Int {
+        min(max((UserDefaults.standard.object(forKey: lowLineKey) as? Int) ?? lowLineDefault, 55), 80)
+    }
+
+    /// Compression guard: a sensor that is lain on reads a sudden drop from a flat line. At
+    /// night one such reading is not alerted; the next reading decides. Never applied under
+    /// `compressionFloor`.
+    static var compressionGuard: Bool { (UserDefaults.standard.object(forKey: compressionGuardKey) as? Bool) ?? true }
+    static let compressionDrop = 20
+    static let compressionFlat = 6
+    static let compressionFloor = 55
+
+    /// A drop of `compressionDrop` or more in one reading, straight after two readings within
+    /// `compressionFlat` of each other.
+    static func looksLikeCompression(_ r: LowReadings) -> Bool {
+        guard compressionGuard, r.g0 >= compressionFloor, let g1 = r.g1, let g2 = r.g2 else { return false }
+        return g1 - r.g0 >= compressionDrop && abs(g1 - g2) <= compressionFlat
+    }
     /// At night a high alerts only after this long above `highLine`.
     static let highLine = 250
     static let highHours = 3
@@ -2106,7 +2203,10 @@ enum LowAlertPolicy {
         var allowed = true
         if night {
             allowed = false
-            if r.g0 < NightConfig.lowLine {
+            if r.g0 < NightConfig.lowLine, NightConfig.looksLikeCompression(r) {
+                // One sudden drop from a flat line: wait for the next reading.
+                allowed = false
+            } else if r.g0 < NightConfig.lowLine {
                 if let g1 = r.g1, r.g0 < g1 {
                     allowed = true // still falling
                 } else if let since = state.nightLowSince,
@@ -3266,6 +3366,26 @@ enum OverrideReminderConfig {
 
     static var enabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
     static var hours: Int { min(max((UserDefaults.standard.object(forKey: hoursKey) as? Int) ?? 4, 1), 24) }
+}
+
+/// At night an override with no end time is ended once it has run long enough and glucose is
+/// steady above the floor. On unless switched off.
+enum OverrideNightEndConfig {
+    static let enabledKey = "OverrideNightEnd.enabled"
+    static let hoursKey = "OverrideNightEnd.hours"
+    static let minutesKey = "OverrideNightEnd.minutes"
+    static let floorKey = "OverrideNightEnd.floor"
+    static let bandKey = "OverrideNightEnd.band"
+
+    private static func int(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    static var enabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
+    static var hours: Int { int(hoursKey, 4, 1 ... 24) }
+    static var minutes: Int { int(minutesKey, 90, 30 ... 180) }
+    static var floor: Int { int(floorKey, 100, 80 ... 200) }
+    static var band: Int { int(bandKey, 30, 10 ... 60) }
 }
 
 /// A question, not an alarm, when a long high has nothing logged that would explain it. Off by default.

@@ -67,6 +67,13 @@ extension GlucoseNotificationSettings {
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
         @AppStorage(OverrideReminderConfig.enabledKey) private var overrideReminderEnabled: Bool = true
         @AppStorage(OverrideReminderConfig.hoursKey) private var overrideReminderHours: Int = 4
+        @AppStorage(OverrideNightEndConfig.enabledKey) private var overrideNightEnd: Bool = true
+        @AppStorage(OverrideNightEndConfig.hoursKey) private var overrideNightHours: Int = 4
+        @AppStorage(OverrideNightEndConfig.minutesKey) private var overrideNightMinutes: Int = 90
+        @AppStorage(OverrideNightEndConfig.floorKey) private var overrideNightFloor: Int = 100
+        @AppStorage(OverrideNightEndConfig.bandKey) private var overrideNightBand: Int = 30
+        @AppStorage(NightConfig.lowLineKey) private var nightLowLine: Int = NightConfig.lowLineDefault
+        @AppStorage(NightConfig.compressionGuardKey) private var compressionGuard: Bool = true
         @AppStorage(UnexplainedHighConfig.enabledKey) private var unexplainedHighEnabled: Bool = false
         @AppStorage(HealthLogConfig.itemsKey) private var healthLogItems: String = HealthLogConfig.defaultItems
         @AppStorage(MedStore.enabledKey) private var medRemindersEnabled: Bool = true
@@ -535,8 +542,16 @@ extension GlucoseNotificationSettings {
                         }
                         .pickerStyle(.menu)
 
+                        Stepper(value: $nightLowLine, in: 55 ... 80) { MineLabel("Night low line: \(nightLowLine) mg/dL") }
+                        Toggle(isOn: $compressionGuard) { MineLabel("Compression guard") }
                         Text(
-                            "At night a low alerts only below \(NightConfig.lowLine) mg/dL, and only while still falling or not recovering after 15 minutes. A high alerts only after \(NightConfig.highHours) hours above \(NightConfig.highLine). Allow Trio through your Sleep Focus so these reach you. Night rules for lows need the three low levels to be on."
+                            "Night low line: the only line for low alerts during night hours. It takes the place of the Low Glucose Alarm Limit, which is the daytime line. Compression guard: lying on the sensor makes it read a sudden drop. A single drop of \(NightConfig.compressionDrop) or more straight after a flat stretch is not alerted; the next reading decides. Never applied under \(NightConfig.compressionFloor)."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        Text(
+                            "At night a low alerts only below \(nightLowLine) mg/dL, and only while still falling or not recovering after 15 minutes. A high alerts only after \(NightConfig.highHours) hours above \(NightConfig.highLine). Allow Trio through your Sleep Focus so these reach you. Night rules for lows need the three low levels to be on."
                         )
                         .lineLimit(nil)
                         .font(.footnote)
@@ -632,11 +647,31 @@ extension GlucoseNotificationSettings {
                     Toggle(isOn: $overrideReminderEnabled) { MineLabel("Ask if an override with no end time is still needed") }
                     Stepper(value: $overrideReminderHours, in: 1 ... 24) { MineLabel("After \(overrideReminderHours) hours") }
                     Text(
-                        "One prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. A question only: nothing is cancelled unless you do it."
+                        "One prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. A question only: nothing is cancelled unless you do it. Never asked during night hours."
                     )
                     .lineLimit(nil)
                     .font(.footnote)
                     .foregroundColor(.secondary)
+
+                    Toggle(isOn: $overrideNightEnd) { MineLabel("At night, end an override left on") }
+                    if overrideNightEnd {
+                        Stepper(value: $overrideNightHours, in: 1 ... 24) { MineLabel("On for at least \(overrideNightHours) hours") }
+                        Stepper(value: $overrideNightMinutes, in: 30 ... 180, step: 15) {
+                            MineLabel("Glucose steady for \(overrideNightMinutes) minutes")
+                        }
+                        Stepper(value: $overrideNightFloor, in: 80 ... 200, step: 5) {
+                            MineLabel("And above \(overrideNightFloor) mg/dL")
+                        }
+                        Stepper(value: $overrideNightBand, in: 10 ... 60, step: 5) {
+                            MineLabel("Steady: within \(overrideNightBand) mg/dL")
+                        }
+                        Text(
+                            "During night hours only, and only an override with no end time. When all of this is true Trio turns the override off without a sound and leaves a silent note. Your normal target and settings apply from then on, so Trio will correct a high that the override was allowing."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
                 }
                 .padding(.vertical)
             }.listRowBackground(Color.chart)
@@ -701,7 +736,9 @@ extension GlucoseNotificationSettings {
                     }
 
                     HStack(alignment: .center) {
-                        Text("At or below this value a low alert starts. Default: 70 mg/dL.")
+                        Text(
+                            "The daytime line. At or below it a level 2 low alert starts, and level 2 also starts when you are on course to reach it within 15 minutes. Default: 70 mg/dL. During night hours this line is not used: the night low line under Night Hours (\(nightLowLine) mg/dL) takes its place."
+                        )
                             .lineLimit(nil)
                             .font(.footnote)
                             .foregroundColor(.secondary)
