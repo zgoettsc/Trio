@@ -1116,7 +1116,9 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
 
     /// Stored switches whose names start like this are settings and are tracked for changes.
     private static let trackedDefaultPrefixes = [
-        "HighAlert.", "LowAlert.", "AlertNight.", "AlertDelivery.", "AlertSounds.", "RiseCheck.", "PodChange."
+        "HighAlert.", "LowAlert.", "AlertNight.", "AlertDelivery.", "AlertSounds.", "RiseCheck.", "PodChange.",
+        "RescueHold.", "OverrideNightEnd.", "OverrideReminder.enabled", "OverrideReminder.hours", "MealPlan.",
+        "BolusCheck.enabled", "BolusCheck.gapMinutes", "BolusCheck.floor", "WatchConfirm.", "WatchVibe."
     ]
 
     private static func looksSecret(_ name: String) -> Bool {

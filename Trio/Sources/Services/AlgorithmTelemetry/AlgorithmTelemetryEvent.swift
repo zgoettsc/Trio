@@ -413,7 +413,7 @@ enum RescueHoldConfig {
     static let minutesKey = "RescueHold.minutes"
     static let endAboveKey = "RescueHold.endAbove"
     static let mealEndsKey = "RescueHold.mealEnds"
-    static let lastStateKey = "RescueHold.lastState"
+    static let lastStateKey = "RescueHoldState.last"
     static let minutesDefault = 90
     static let endAboveDefault = 180
 
