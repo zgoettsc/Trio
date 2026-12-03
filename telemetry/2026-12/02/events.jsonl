@@ -419,3 +419,6 @@
 {"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-03T05:03:26.000Z"}
 {"kind":"rescueCarbsLogged","payload":{"bgAtLog":55,"carbs":15,"custom":true,"presetName":null,"source":"watch"},"timestamp":"2026-12-03T05:03:26.000Z"}
 {"kind":"glucoseAlertSnoozed","payload":{"bg":55,"minutes":20,"source":"rescue","type":"low","until":1796275406.779422},"timestamp":"2026-12-03T05:03:26.785Z"}
+{"kind":"watchOverrideRequest","payload":{"action":"start","name":"Running","source":"watch"},"timestamp":"2026-12-03T05:04:01.918Z"}
+{"kind":"overrideCancelled","payload":{"overrideId":"3C28E94A-01E4-485F-9055-D8BFCD33F083"},"timestamp":"2026-12-03T05:04:03.972Z"}
+{"kind":"overrideStarted","payload":{"durationMinutes":0,"name":"Running","overrideId":"C87BC11C-74C3-4935-95C2-C1793E1FBCF5","percentage":75,"targetMgdL":160},"timestamp":"2026-12-03T05:04:03.972Z"}
