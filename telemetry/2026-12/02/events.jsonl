@@ -409,3 +409,4 @@
 {"kind":"watchAteLabelRemoved","payload":{"bgAtLog":114,"planId":"5D7634F1-EA08-485D-838D-B0A594F0EAB7"},"timestamp":"2026-12-03T04:04:58.026Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":39.97481770118333,"rate":0},"timestamp":"2026-12-03T03:32:01.897Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-03T04:12:00.387Z"}
+{"kind":"overrideStarted","payload":{"durationMinutes":180,"name":"Night Guard","overrideId":"3C28E94A-01E4-485F-9055-D8BFCD33F083","percentage":80,"targetMgdL":120},"timestamp":"2026-12-03T04:13:50.030Z"}
