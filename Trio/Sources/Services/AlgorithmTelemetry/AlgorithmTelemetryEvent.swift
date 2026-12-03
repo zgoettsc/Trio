@@ -53,6 +53,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealPortionShadow // a later portion of a slow meal released, held or dropped; payload `live` says whether carbs were really entered
     case mealPlanConfirmed // an Ate label was confirmed from the watch: carbs entered, and a bolus if `bolus` is true
     case mealPlanCancelled // pending later portions were cancelled by hand
+    case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
 }
 
 struct AlgorithmTelemetryEvent: Codable {

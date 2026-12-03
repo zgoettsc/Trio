@@ -88,7 +88,7 @@ struct MealsRescueView: BaseView {
                 header: Text("Your Additions"),
                 content: {
                     NavigationLink(destination: MealPlanSettingsView(resolver: resolver)) {
-                        SettingsMenuRow(title: "Meal Labels to Carbs", detail: "From an Ate label to carbs and a bolus to confirm", mark: .mine)
+                        SettingsMenuRow(title: "Meals and Bolus on the Watch", detail: "Ate label to carbs and a bolus, later portions, bolus check", mark: .mine)
                     }
                     NavigationLink(destination: EatingModeTuningView()) {
                         SettingsMenuRow(title: "Eating Mode Tuning", detail: "Meal detection", mark: .mine)
@@ -125,6 +125,9 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.capLaterKey) private var capLater: Int = MealPlanConfig.capLaterDefault
     @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
     @State private var pendingText: String = ""
+    @AppStorage(BolusCheckConfig.enabledKey) private var bolusCheck: Bool = false
+    @AppStorage(BolusCheckConfig.gapMinutesKey) private var checkGap: Int = BolusCheckConfig.gapMinutesDefault
+    @AppStorage(BolusCheckConfig.floorKey) private var checkFloor: Int = BolusCheckConfig.floorDefault
     @AppStorage(MealPlanConfig.heldRiseKey) private var heldRise: Int = MealPlanConfig.heldRiseDefault
     @AppStorage(MealPlanConfig.enabledKey) private var enabled: Bool = true
     @AppStorage(MealPlanConfig.gramsSmallKey) private var gramsSmall: Int = MealPlanConfig.gramsSmallDefault
@@ -195,6 +198,14 @@ struct MealPlanSettingsView: View {
                         }
                     }
                 }
+                Section(header: Text("Bolus Check on the Watch")) {
+                    Toggle(isOn: $bolusCheck) { MineLabel("Bolus check on the watch") }
+                    Stepper(value: $checkGap, in: 0 ... 60, step: 5) { MineLabel("At least \(checkGap) min between boluses") }
+                    Stepper(value: $checkFloor, in: 70 ... 150, step: 5) { MineLabel("Not under glucose \(checkFloor)") }
+                    note(
+                        "On: \"Bolus check\" in the watch menu asks this app's calculator what it recommends with no new carbs, the same as opening the bolus screen and typing nothing. The watch shows glucose, insulin and carbs on board and the amount; hold START 3 seconds to give it. Refused when the last reading is older than 10 minutes, the loop has not run for 15, glucose is under the number above, or a bolus was given this way too recently."
+                    )
+                }
                 Section(header: Text("Carbs per Size")) {
                     Stepper(value: $gramsSmall, in: 5 ... 150, step: 5) { MineLabel("Small: \(gramsSmall) g") }
                     Stepper(value: $gramsMedium, in: 5 ... 200, step: 5) { MineLabel("Medium: \(gramsMedium) g") }
@@ -221,7 +232,7 @@ struct MealPlanSettingsView: View {
             .listRowBackground(Color.chart)
         }
         .trioSettingsBackground()
-        .navigationTitle("Meal Labels to Carbs")
+        .navigationTitle("Meals and Bolus on the Watch")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { refreshPending() }
     }

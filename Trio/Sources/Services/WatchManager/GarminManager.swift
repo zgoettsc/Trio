@@ -131,6 +131,8 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
     private var handledWatchLogIDs: [String] = []
     /// The meal offer waiting for the watch to confirm (stage 2). One at a time; expires after 10 minutes.
     var pendingMealOffer: MealOffer?
+    /// The bolus check waiting for the watch to confirm. One at a time; expires after 10 minutes.
+    var pendingBolusCheck: BolusCheckOffer?
 
     /// Resolver kept for services that are looked up only when a watch log arrives.
     private let serviceResolver: Resolver
@@ -1495,6 +1497,40 @@ extension BaseGarminManager {
                 }
             }
 
+        case "bolusCheck":
+            // "Is a bolus recommended right now?" Answers with the calculator's amount for no new
+            // carbs; nothing is given until the watch confirms with the 3-second hold.
+            guard BolusCheckConfig.enabled else {
+                sendMessage(["ack": id, "ok": false, "text": "Bolus check is off in Trio"] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            Task { [weak self] in
+                guard let self = self else { return }
+                let check = await self.makeBolusCheck()
+                DispatchQueue.main.async {
+                    self.sendMessage(["ack": id, "ok": true, "text": check.text, "check": check.reply] as [String: Any], to: app, appName: name)
+                }
+            }
+
+        case "checkBolus":
+            let plan = (dict["plan"] as? String) ?? ""
+            guard BolusCheckConfig.enabled, let offer = pendingBolusCheck, offer.id == plan, offer.units > 0,
+                  Date().timeIntervalSince(offer.made) <= 10 * 60
+            else {
+                sendMessage(["ack": id, "ok": false, "text": "Check expired. Check again."] as [String: Any], to: app, appName: name)
+                return
+            }
+            rememberWatchLog(id)
+            pendingBolusCheck = nil
+            Task { [weak self] in
+                guard let self = self else { return }
+                let result = await self.giveCheckedBolus(offer)
+                DispatchQueue.main.async {
+                    self.sendMessage(["ack": id, "ok": result.ok, "text": result.text] as [String: Any], to: app, appName: name)
+                }
+            }
+
         case "mealCancel":
             rememberWatchLog(id)
             let cancelled = cancelPendingMealPortions(source: "watch")
@@ -1698,6 +1734,150 @@ final class WatchAlertTestStatus: ObservableObject {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
         return f.string(from: Date())
+    }
+}
+
+// MARK: - Bolus check from the watch (behind its own switch)
+
+/// Settings for "Bolus check" on the watch. Off unless switched on.
+enum BolusCheckConfig {
+    static let enabledKey = "BolusCheck.enabled"
+    static let gapMinutesKey = "BolusCheck.gapMinutes"
+    static let floorKey = "BolusCheck.floor"
+    static let lastGivenKey = "BolusCheck.lastGiven"
+    static let gapMinutesDefault = 10
+    static let floorDefault = 85
+
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var gapMinutes: Int {
+        min(max(UserDefaults.standard.object(forKey: gapMinutesKey) as? Int ?? gapMinutesDefault, 0), 60)
+    }
+
+    static var floor: Int {
+        min(max(UserDefaults.standard.object(forKey: floorKey) as? Int ?? floorDefault, 70), 150)
+    }
+}
+
+/// What Trio recommended at one bolus check. Kept on the phone; the watch sends back only the id.
+struct BolusCheckOffer {
+    let id: String
+    let units: Double
+    let made: Date
+}
+
+extension BaseGarminManager {
+    /// The bolus calculator's recommendation with no new carbs: what the bolus screen shows when
+    /// it is opened and nothing is typed. Refused on old data, under the floor, and too soon
+    /// after the last bolus given this way.
+    func makeBolusCheck() async -> (text: String, reply: [String: Any]) {
+        let now = Date()
+        var reply: [String: Any] = ["plan": "", "units": 0.0]
+        func refuse(_ why: String) -> (text: String, reply: [String: Any]) {
+            pendingBolusCheck = nil
+            reply["why"] = why
+            logBolusCheck(units: 0, given: false, note: why, bg: reply["bg"] as? Double)
+            return (why, reply)
+        }
+
+        // The latest reading and how old it is.
+        var glucose: Double?
+        var readingDate: Date?
+        let ctx = CoreDataStack.shared.persistentContainer.viewContext
+        ctx.performAndWait {
+            let req = GlucoseStored.fetchRequest()
+            req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+            req.fetchLimit = 1
+            if let latest = (try? ctx.fetch(req))?.first {
+                glucose = Double(latest.glucose)
+                readingDate = latest.date
+            }
+        }
+        guard let bg = glucose, let readAt = readingDate, now.timeIntervalSince(readAt) <= 10 * 60 else {
+            return refuse("No reading in the last 10 min")
+        }
+        reply["bg"] = bg
+        guard now.timeIntervalSince(apsManager.lastLoopDate) <= 15 * 60 else {
+            return refuse("Loop has not run for 15 min")
+        }
+        guard bg >= Double(BolusCheckConfig.floor) else {
+            return refuse("Glucose under \(BolusCheckConfig.floor)")
+        }
+        let last = UserDefaults.standard.double(forKey: BolusCheckConfig.lastGivenKey)
+        let wait = Double(BolusCheckConfig.gapMinutes) * 60 - (now.timeIntervalSince1970 - last)
+        guard last <= 0 || wait <= 0 else {
+            return refuse("Wait \(Int((wait / 60).rounded(.up))) min after the last one")
+        }
+        guard let calculator = serviceResolver.resolve(BolusCalculationManager.self) else {
+            return refuse("Trio could not calculate")
+        }
+
+        // The same steps as the bolus screen: a forecast with no new carbs, then the calculator.
+        let forecast = await apsManager.simulateDetermineBasal(
+            simulatedCarbsAmount: 0,
+            simulatedBolusAmount: 0,
+            simulatedCarbsDate: now
+        )
+        let result = await calculator.handleBolusCalculation(
+            carbs: 0,
+            useFattyMealCorrection: false,
+            useSuperBolus: false,
+            lastLoopDate: apsManager.lastLoopDate,
+            minPredBG: forecast?.minPredBGFromReason,
+            simulatedCOB: nil,
+            isBackdated: false
+        )
+        let units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: result.insulinCalculated)).doubleValue)
+        let iob = -NSDecimalNumber(decimal: result.iobInsulinReduction).doubleValue
+        let cob = NSDecimalNumber(decimal: result.wholeCob).doubleValue
+        reply["iob"] = (iob * 100).rounded() / 100
+        reply["cob"] = cob.rounded()
+        reply["units"] = units
+        guard units > 0 else {
+            pendingBolusCheck = nil
+            logBolusCheck(units: 0, given: false, note: "nothing recommended", bg: bg, iob: iob, cob: cob)
+            return ("Nothing recommended", reply)
+        }
+        let id = UUID().uuidString
+        pendingBolusCheck = BolusCheckOffer(id: id, units: units, made: now)
+        reply["plan"] = id
+        logBolusCheck(units: units, given: false, note: "offered", bg: bg, iob: iob, cob: cob)
+        return ("Recommended \(units) U", reply)
+    }
+
+    /// Gives the amount Trio offered at the check.
+    func giveCheckedBolus(_ offer: BolusCheckOffer) async -> (ok: Bool, text: String) {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: BolusCheckConfig.lastGivenKey)
+        let outcome: (Bool, String) = await withCheckedContinuation { continuation in
+            Task {
+                var answered = false
+                await self.apsManager.enactBolus(amount: offer.units, isSMB: false) { success, message in
+                    guard !answered else { return }
+                    answered = true
+                    continuation.resume(returning: (success, message))
+                }
+            }
+        }
+        logBolusCheck(units: offer.units, given: outcome.0, note: outcome.0 ? "given" : "failed: \(outcome.1)", bg: nil)
+        AlertStatusStore.shared.noteActivity("Watch: bolus check, \(offer.units) U \(outcome.0 ? "given" : "failed")")
+        return outcome.0 ? (true, "Bolus \(offer.units) U") : (false, "Bolus failed: \(outcome.1)")
+    }
+
+    private func logBolusCheck(units: Double, given: Bool, note: String, bg: Double?, iob: Double? = nil, cob: Double? = nil) {
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "units": .double(units),
+            "given": .bool(given),
+            "note": .string(note),
+            "source": .string("watch")
+        ]
+        if let bg { payload["bg"] = .double(bg) }
+        if let iob { payload["iob"] = .double(iob) }
+        if let cob { payload["cob"] = .double(cob) }
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .watchBolusCheck,
+            timestamp: Date(),
+            windowId: nil,
+            payload: payload
+        ))
     }
 }
 
