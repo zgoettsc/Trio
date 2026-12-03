@@ -315,3 +315,8 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.75},"timestamp":"2026-12-03T22:52:02.223Z"}
 {"kind":"watchAteLabel","payload":{"bgAtLog":108,"minutesAgo":0,"planId":"B66B60BF-1F87-4BDB-9005-D5552E4F3D00","size":"small","source":"watch","speed":"normal"},"timestamp":"2026-12-03T23:00:38.340Z"}
 {"kind":"mealPlanShadow","payload":{"bg":108,"carbRatio":8.5,"carbUnitsNow":2.35,"carbsCounted":20,"carbsLater":0,"carbsNow":20,"carbsTyped":false,"cob":0,"expiryHours":5,"heldReleaseAt":100,"iob":0.384,"isf":64,"planId":"B66B60BF-1F87-4BDB-9005-D5552E4F3D00","portionMinutes":45,"portions":0,"recordOnly":true,"releaseAt":100,"size":"small","slowExtraPercent":50,"slowNowPercent":50,"speed":"normal","target":90},"timestamp":"2026-12-03T23:00:38.340Z"}
+{"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"Ate label: small, normal","protein":0},"timestamp":"2026-12-03T23:00:38.346Z"}
+{"kind":"mealPlanConfirmed","payload":{"bolus":true,"carbs":20,"carbsLater":0,"laterLive":false,"offeredUnits":1.8,"planId":"B66B60BF-1F87-4BDB-9005-D5552E4F3D00","size":"small","source":"watch","speed":"normal","units":1.8},"timestamp":"2026-12-03T23:00:46.438Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":1.8},"timestamp":"2026-12-03T23:00:46.995Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.1,"finished":true,"minutes":9.971992349616666,"rate":0.75},"timestamp":"2026-12-03T22:52:02.223Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-03T23:02:00.543Z"}
