@@ -38,6 +38,12 @@ extension Treatments {
         @State private var rescueEditing: RescuePreset?
         @State private var showRescueAdd = false
         @State private var rescueList: [RescuePreset] = []
+        /// A photo taken straight from the Meal tab (no estimator screen).
+        @State private var showMealCamera = false
+        @State private var mealPhoto: UIImage?
+        @State private var photoPending = false
+        @State private var photoNote: String?
+        @State private var photoMatch: MealPreset?
         @State private var autofocus: Bool = true
         @State private var calculatorDetent = PresentationDetent.large
         @State private var pushed: Bool = false
@@ -193,7 +199,7 @@ extension Treatments {
                         } else {
                             showAPIKeyRequiredAlert = true
                         }
-                    }) {
+                    }) { // the Carbs tab keeps the full estimator
                         HStack(spacing: 4) {
                             Image(systemName: "camera.fill")
                                 .font(.caption)
@@ -632,8 +638,8 @@ extension Treatments {
                         } else {
                             // The last hours and the forecast with this dose, on every tab that can give insulin.
                             Section {
-                                ForecastChart(state: state)
-                                    .padding(.vertical, 4)
+                                ForecastChart(state: state, chartHeight: 70)
+                                    .padding(.vertical, 2)
                             }.listRowBackground(Color.chart)
 
                             Section {
@@ -788,7 +794,18 @@ extension Treatments {
             } message: {
                 Text("Please configure your Claude API key in Settings → AI Insights → API Configuration to use Photo Carb Estimation.")
             }
+            .fullScreenCover(isPresented: $showMealCamera) {
+                AIInsightsConfig.ImagePicker(
+                    image: $mealPhoto,
+                    sourceType: UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+                )
+                .ignoresSafeArea()
+            }
+            .onChange(of: mealPhoto) { _, image in
+                if let image { mealPhotoTaken(image) }
+            }
             .sheet(isPresented: $showPhotoCarbSheet) {
+                NavigationStack {
                 AIInsightsConfig.PhotoCarbEstimateView(
                     state: aiInsightsState,
                     onAcceptCarbs: { carbs in
@@ -802,6 +819,12 @@ extension Treatments {
                     onPickMeal: presetsOn && state.atePresetId == nil ? pickFromPhoto : nil,
                     onKeepPhotoOnly: { keepPhoto() }
                 )
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { showPhotoCarbSheet = false }
+                    }
+                }
+                }
             }
         }
 
@@ -1049,11 +1072,61 @@ extension Treatments {
                 .foregroundStyle(on ? Color.white : Color.primary)
         }
 
+        /// Meal tab: straight to the camera. The photo is kept with the meal and the estimate
+        /// arrives a few seconds later; nothing has to be decided on another screen.
         private func openPhoto() {
-            if AIInsightsConfig.Config.isAPIKeyConfigured {
-                showPhotoCarbSheet = true
-            } else {
-                showAPIKeyRequiredAlert = true
+            mealPhoto = nil
+            showMealCamera = true
+        }
+
+        /// What to ask besides the carbs, so a new meal's size and speed can be filled in.
+        private static let photoAsk =
+            "Also give, each on a line of its own: FAT_GRAMS: number, PROTEIN_GRAMS: number, ABSORPTION: fast, normal or slow (slow when fat plus protein is high or the meal is large and mixed; fast for mostly sugar or refined starch with little fat)."
+
+        /// The photo was taken: keep it, then fetch the estimate in the background.
+        private func mealPhotoTaken(_ image: UIImage) {
+            state.keepAtePhoto(image, grams: nil)
+            photoNote = nil
+            photoMatch = nil
+            guard AIInsightsConfig.Config.isAPIKeyConfigured else {
+                photoNote = "Photo kept. No estimate: the Claude API key is not set (Settings > AI Insights)."
+                return
+            }
+            photoPending = true
+            Task { @MainActor in
+                aiInsightsState.selectedFoodImage = image
+                aiInsightsState.foodDescription = Self.photoAsk
+                await aiInsightsState.estimateCarbsFromPhoto()
+                aiInsightsState.foodDescription = ""
+                photoPending = false
+                guard let result = aiInsightsState.carbEstimateResult else {
+                    photoNote = "Photo kept. The estimate did not come back" + (aiInsightsState.carbEstimateError.map { ": \($0)" } ?? ".")
+                    return
+                }
+                let grams = Double(truncating: result.totalCarbs as NSNumber)
+                state.atePhotoGrams = grams
+                let raw = result.rawResponse.lowercased()
+                var speed = "normal"
+                if let range = raw.range(of: "absorption:") {
+                    let tail = raw[range.upperBound...].prefix(20)
+                    if tail.contains("slow") { speed = "slow" } else if tail.contains("fast") { speed = "fast" }
+                }
+                // A new meal: the photo picks the nearest size and the speed. Both stay yours to change.
+                if state.atePresetId == nil {
+                    let sizes = ["small", "medium", "large"]
+                    let nearest = sizes.min {
+                        abs(Double(truncating: state.ateSizeCarbs($0) as NSNumber) - grams)
+                            < abs(Double(truncating: state.ateSizeCarbs($1) as NSNumber) - grams)
+                    } ?? "medium"
+                    state.ateSize = nearest
+                    state.ateSpeed = speed
+                    photoNote = "Photo: about \(Int(grams.rounded())) g, \(speed). Set to \(nearest), \(speed); change either if you disagree."
+                    let text = (result.items.map(\.name).joined(separator: " ") + " " + (result.notes ?? "")).lowercased()
+                    photoMatch = presetsOn ? MealPresetStore.shared.all.first { meal in
+                        let name = meal.name.lowercased().trimmingCharacters(in: .whitespaces)
+                        return name.count >= 4 && text.contains(name)
+                    } : nil
+                }
             }
         }
 
@@ -1088,8 +1161,12 @@ extension Treatments {
                 }
                 .buttonStyle(.borderless)
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(preset.name, systemImage: preset.starred ? "star.fill" : "fork.knife")
-                        .font(.subheadline.weight(.semibold))
+                    HStack(spacing: 5) {
+                        Image(systemName: preset.starred ? "star.fill" : "fork.knife")
+                            .font(.caption)
+                            .foregroundStyle(preset.starred ? Color.yellow : Color.secondary)
+                        Text(preset.name).font(.subheadline.weight(.semibold))
+                    }
                     Text(strategyLine(preset))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1098,6 +1175,24 @@ extension Treatments {
                 Button("Details") { mealPageId = preset.id }
                     .font(.subheadline)
                     .buttonStyle(.borderless)
+                Button {
+                    state.ateStrategyOnce = nil
+                    state.atePresetId = nil
+                    state.atePhotoFile = nil
+                    state.atePhotoGrams = nil
+                    photoNote = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove this meal")
+            }
+            if photoPending {
+                Text("Estimating from the photo…").font(.caption).foregroundStyle(.secondary)
+            } else if state.atePhotoGrams == nil, let photoNote {
+                Text(photoNote).font(.caption).foregroundStyle(.secondary)
             }
             if let grams = state.atePhotoGrams {
                 let setGrams = Double(preset.carbsTotal)
@@ -1172,16 +1267,30 @@ extension Treatments {
                                     Text(state.atePhotoFile == nil ? "Take a photo" : "Photo kept with this meal")
                                         .font(.subheadline.weight(.semibold))
                                     Text(
-                                        state.atePhotoGrams.map { "photo said about \(Int($0.rounded())) g" }
-                                            ?? "estimates the carbs, and is kept with the meal"
+                                        photoPending ? "Estimating from the photo…"
+                                            : (photoNote ?? "picks a size and speed for you, and is kept with the meal")
                                     )
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
                                 }
                                 Spacer()
                             }
                         }
                         .buttonStyle(.borderless)
+                        if let match = photoMatch {
+                            Button {
+                                state.ateSize = nil
+                                state.ateSpeed = nil
+                                state.ateStrategyOnce = nil
+                                state.atePresetId = match.id
+                                newMealMode = false
+                                photoMatch = nil
+                            } label: {
+                                mealPill("Looks like \(match.name): use it", on: true)
+                            }
+                            .buttonStyle(.borderless)
+                        }
                         ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
                         ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
                         if presetsOn {
@@ -1503,15 +1612,19 @@ struct SavedMealsSheet: View {
             dismiss()
         } label: {
             HStack {
+                Image(systemName: meal.starred ? "star.fill" : "fork.knife")
+                    .foregroundStyle(meal.starred ? Color.yellow : Color.secondary)
+                    .frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(meal.name, systemImage: meal.starred ? "star.fill" : "fork.knife")
-                        .foregroundStyle(Color.primary)
-                    Text(detail(meal)).font(.caption).foregroundStyle(.secondary)
+                    Text(meal.name).foregroundStyle(Color.primary)
+                    Text(detail(meal)).font(.caption).foregroundStyle(Color.secondary)
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.secondary)
             }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .contextMenu {
             Button {
                 openId = meal.id
@@ -1559,12 +1672,13 @@ struct SavedMealsSheet: View {
                     )
                 ) {
                     NavigationLink(destination: PhotoAgainstYouView()) {
-                        Label("Photo against you", systemImage: "camera")
+                        Label("Photo against you", systemImage: "camera").foregroundStyle(Color.primary)
                     }
                 }
                 .listRowBackground(Color.chart)
             }
             .searchable(text: $search, prompt: "Search your foods")
+            .trioSettingsBackground()
             .navigationTitle("Saved meals")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -5,6 +5,8 @@ import SwiftUI
 
 struct ForecastChart: View {
     var state: Treatments.StateModel
+    /// A fixed height for the plot, where the page wants it small. Nil: as tall as it likes.
+    var chartHeight: CGFloat?
     @Environment(\.colorScheme) var colorScheme
 
     @State private var startMarker = Date(timeIntervalSinceNow: -4 * 60 * 60)
@@ -32,6 +34,7 @@ struct ForecastChart: View {
                 .padding(.bottom, 8)
 
             forecastChart
+                .frame(height: chartHeight)
         }
     }
 
