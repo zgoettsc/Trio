@@ -130,6 +130,8 @@ struct MealPresetsSettingsView: View {
     @AppStorage(MealPlanConfig.suggestEnabledKey) private var stage2: Bool = false
     @AppStorage(MealPlanConfig.autoEnabledKey) private var stage3: Bool = false
     @State private var presets: [MealPreset] = MealPresetStore.shared.presets
+    @State private var newMealId = ""
+    @State private var showNewMeal = false
 
     private func note(_ text: String) -> some View {
         Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
@@ -175,7 +177,12 @@ struct MealPresetsSettingsView: View {
                     }
                     .onDelete { offsets in presets.remove(atOffsets: offsets) }
                     Button {
-                        presets.append(MealPreset())
+                        // A new meal opens straight on its name and dosing.
+                        let meal = MealPreset()
+                        MealPresetStore.shared.save(meal)
+                        presets = MealPresetStore.shared.presets
+                        newMealId = meal.id
+                        showNewMeal = true
                     } label: { Label("Add a meal", systemImage: "plus") }
                     note("Up to \(MealPresetConfig.maxStarred) starred meals go to the watch, most used first. Swipe a meal to delete it.")
                 }
@@ -199,6 +206,7 @@ struct MealPresetsSettingsView: View {
             if new != MealPresetStore.shared.presets { MealPresetStore.shared.presets = new }
         }
         .onAppear { presets = MealPresetStore.shared.presets }
+        .navigationDestination(isPresented: $showNewMeal) { MealDosingEditView(mealId: newMealId) }
     }
 }
 

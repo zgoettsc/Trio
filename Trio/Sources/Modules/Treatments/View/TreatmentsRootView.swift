@@ -1782,6 +1782,10 @@ struct MealPageView: View {
                         .buttonStyle(.borderless)
                     }
                     Text("meal · " + meal.usedText).font(.footnote).foregroundStyle(.secondary)
+                    NavigationLink(destination: MealDosingEditView(mealId: mealId)) {
+                        Label("Edit this meal: name and dosing", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(Color.accentColor)
+                    }
                 }
                 .listRowBackground(Color.chart)
 
@@ -1812,9 +1816,6 @@ struct MealPageView: View {
                                 Text(results(strategy.letter)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }
-                    NavigationLink(destination: MealDosingEditView(mealId: mealId)) {
-                        Label("Edit the dosing, the name or the star", systemImage: "slider.horizontal.3")
                     }
                 }
                 .listRowBackground(Color.chart)
