@@ -254,3 +254,4 @@
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":3.4},"timestamp":"2026-12-04T17:53:10.594Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.2,"finished":true,"minutes":4.957978751266666,"rate":2.8},"timestamp":"2026-12-04T17:52:05.186Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T17:57:02.666Z"}
+{"kind":"glucoseAlertSent","payload":{"hardStop":1796469888.255491,"stage":1,"type":"podChange"},"timestamp":"2026-12-04T18:02:00.713Z"}
