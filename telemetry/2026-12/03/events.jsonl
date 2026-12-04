@@ -380,3 +380,4 @@
 {"kind":"smbDelivered","payload":{"bg":165,"floorActivated":false,"insulinReq":0.55,"iob":3.594,"minutesSinceWindowOpen":null,"units":0.25},"timestamp":"2026-12-04T01:57:01.204Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.9777698497,"rate":0},"timestamp":"2026-12-04T01:52:02.920Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T01:57:01.587Z"}
+{"kind":"mealPortionShadow","payload":{"action":"held","bg":162,"change15m":-1,"cob":18,"delta5m":-3,"grams":15,"iob":2.9419999999999997,"live":true,"minutesAfterDue":3,"minutesAfterMeal":48,"planId":"D064F692-2B17-464C-832F-1DB278A01EF5","portion":1,"reason":"glucose falling","recordOnly":true,"size":"large","speed":"slow","wasHeld":false},"timestamp":"2026-12-04T02:22:03.072Z"}
