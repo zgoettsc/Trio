@@ -385,3 +385,6 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":39.994137116266664,"rate":0},"timestamp":"2026-12-04T01:57:01.587Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T02:37:01.239Z"}
 {"kind":"settingsChanged","payload":{"changes":"appDefaults.MealPlan.earlyEnabled: (not set) -> off","count":1},"timestamp":"2026-12-04T02:39:30.201Z"}
+{"kind":"mealPlanCancelled","payload":{"grams":45,"portions":3,"source":"phone"},"timestamp":"2026-12-04T02:39:37.366Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.009163465099999,"rate":0},"timestamp":"2026-12-04T02:37:01.239Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T02:47:01.790Z"}
