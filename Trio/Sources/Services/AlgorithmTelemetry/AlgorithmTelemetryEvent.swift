@@ -565,6 +565,17 @@ enum MealPlanConfig {
     static let capLaterKey = "MealPlan.capLaterGrams"
     static let rescueCancelsKey = "MealPlan.rescueCancels"
     static let heldRiseKey = "MealPlan.heldRise"
+    /// Early release (aggressive, off unless switched on): the next waiting portion goes before
+    /// it is due when glucose is high enough and climbing fast enough.
+    static let earlyEnabledKey = "MealPlan.earlyEnabled"
+    static let earlyAtKey = "MealPlan.earlyAt"
+    static let earlyRiseKey = "MealPlan.earlyRise"
+    static let earlyAfterMealKey = "MealPlan.earlyAfterMeal"
+    static let earlyGapKey = "MealPlan.earlyGap"
+    static let earlyAtDefault = 140
+    static let earlyRiseDefault = 25
+    static let earlyAfterMealDefault = 15
+    static let earlyGapDefault = 20
 
     static let gramsSmallDefault = 20
     static let gramsMediumDefault = 45
@@ -595,6 +606,11 @@ enum MealPlanConfig {
         var capLater = MealPlanConfig.capLaterDefault
         var rescueCancels = false
         var heldRise = MealPlanConfig.heldRiseDefault
+        var earlyEnabled = false
+        var earlyAt = MealPlanConfig.earlyAtDefault
+        var earlyRise = MealPlanConfig.earlyRiseDefault
+        var earlyAfterMeal = MealPlanConfig.earlyAfterMealDefault
+        var earlyGap = MealPlanConfig.earlyGapDefault
     }
 
     /// Both off unless switched on by hand.
@@ -625,6 +641,11 @@ enum MealPlanConfig {
         v.capLater = read(capLaterKey, capLaterDefault, 5, 150)
         v.rescueCancels = d.bool(forKey: rescueCancelsKey)
         v.heldRise = read(heldRiseKey, heldRiseDefault, 1, 20)
+        v.earlyEnabled = d.bool(forKey: earlyEnabledKey)
+        v.earlyAt = read(earlyAtKey, earlyAtDefault, 110, 220)
+        v.earlyRise = read(earlyRiseKey, earlyRiseDefault, 10, 60)
+        v.earlyAfterMeal = read(earlyAfterMealKey, earlyAfterMealDefault, 5, 60)
+        v.earlyGap = read(earlyGapKey, earlyGapDefault, 10, 60)
         return v
     }
 }
@@ -722,6 +743,26 @@ enum MealPlanPolicy {
         if (change15 ?? delta) < 0 { return .hold("glucose falling") }
         return .release
     }
+
+    /// Early release: may the next waiting portion go now, before it is due?
+    /// Only when switched on, never after rescue carbs or under the line, and only with a
+    /// reading from fifteen minutes ago to judge the climb by.
+    /// - Parameter lastRelease: when a portion of any meal was last released.
+    static func early(
+        meal: Date,
+        now: Date,
+        bg: Double,
+        change15: Double?,
+        lowOrRescue: Bool,
+        lastRelease: Date?,
+        _ v: MealPlanConfig.Values
+    ) -> Bool {
+        guard v.earlyEnabled, !lowOrRescue, let change15 else { return false }
+        guard bg >= Double(v.earlyAt), change15 >= Double(v.earlyRise) else { return false }
+        guard now.timeIntervalSince(meal) >= Double(v.earlyAfterMeal) * 60 else { return false }
+        if let lastRelease, now.timeIntervalSince(lastRelease) < Double(v.earlyGap) * 60 { return false }
+        return true
+    }
 }
 
 /// Keeps the plan for each labelled meal and applies the release rule every loop.
@@ -738,6 +779,8 @@ final class MealPlanShadow {
     private var recent: [(at: Date, bg: Double)] = []
     private var lastRescue: Date?
     private var lastLiveRelease: Date?
+    /// When a portion of any plan was last released, live or recorded only (spaces early releases).
+    private var lastAnyRelease: Date?
     /// Enters one released portion as carbs. Arguments: plan id, portion number, portions in the
     /// plan, grams, grams still pending after this one.
     var releaseHandler: ((String, Int, Int, Double, Double) -> Void)?
@@ -868,11 +911,25 @@ final class MealPlanShadow {
                 )
                 var action: String
                 var reason = ""
+                var early = false
                 switch step {
                 case .wait: action = ""
                 case .release: action = "released"
                 case .drop: action = "dropped"
                 case let .hold(why): action = "held"; reason = why
+                }
+                // Early release: the first portion still waiting for its time may go now when
+                // glucose is high and climbing fast. One per loop, spaced by the gap set.
+                if action.isEmpty, portion.state == "pending", now < portion.due,
+                   plans[p].portions.firstIndex(where: { $0.state == "pending" }) == i,
+                   MealPlanPolicy.early(
+                       meal: meal, now: now, bg: bg, change15: change15, lowOrRescue: rescued,
+                       lastRelease: lastAnyRelease, v
+                   )
+                {
+                    action = "released"
+                    reason = "early: glucose \(Int(bg)), up \(Int(change15 ?? 0)) in 15 min"
+                    early = true
                 }
                 // Optional: rescue carbs cancel what is still to come instead of holding it.
                 if v.rescueCancels, rescued, action != "dropped" {
@@ -885,7 +942,9 @@ final class MealPlanShadow {
                     // Real carbs: only on a fresh reading, outside a meal window, and never two
                     // portions within 30 minutes (no burst after the phone was off).
                     let fresh = Date().timeIntervalSince(now) <= 10 * 60
-                    let spaced = lastLiveRelease.map { now.timeIntervalSince($0) >= 30 * 60 } ?? true
+                    // An early release has its own, shorter gap; the others keep 30 minutes.
+                    let gap = early ? Double(v.earlyGap) * 60 : 30 * 60
+                    let spaced = lastLiveRelease.map { now.timeIntervalSince($0) >= gap } ?? true
                     guard fresh, spaced, !sample.mealWindowActive else { continue }
                     lastLiveRelease = now
                     let planId = plans[p].id
@@ -898,6 +957,7 @@ final class MealPlanShadow {
                 }
                 let wasHeld = portion.state == "held"
                 plans[p].portions[i].state = action
+                if action == "released" { lastAnyRelease = now }
                 out.append(AlgorithmTelemetryEvent(kind: .mealPortionShadow, timestamp: now, windowId: nil, payload: [
                     "planId": .string(plans[p].id),
                     "recordOnly": .bool(!(live && action == "released")),
@@ -908,6 +968,7 @@ final class MealPlanShadow {
                     "grams": .double(portion.grams),
                     "action": .string(action),
                     "reason": .string(reason),
+                    "early": .bool(early),
                     "wasHeld": .bool(wasHeld),
                     "bg": .double(bg),
                     "delta5m": optional(sample.delta5m),

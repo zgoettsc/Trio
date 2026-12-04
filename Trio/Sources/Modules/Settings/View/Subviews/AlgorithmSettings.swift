@@ -176,6 +176,11 @@ struct MealPlanSettingsView: View {
     @AppStorage(BolusCheckConfig.gapMinutesKey) private var checkGap: Int = BolusCheckConfig.gapMinutesDefault
     @AppStorage(BolusCheckConfig.floorKey) private var checkFloor: Int = BolusCheckConfig.floorDefault
     @AppStorage(MealPlanConfig.heldRiseKey) private var heldRise: Int = MealPlanConfig.heldRiseDefault
+    @AppStorage(MealPlanConfig.earlyEnabledKey) private var earlyEnabled: Bool = false
+    @AppStorage(MealPlanConfig.earlyAtKey) private var earlyAt: Int = MealPlanConfig.earlyAtDefault
+    @AppStorage(MealPlanConfig.earlyRiseKey) private var earlyRise: Int = MealPlanConfig.earlyRiseDefault
+    @AppStorage(MealPlanConfig.earlyAfterMealKey) private var earlyAfterMeal: Int = MealPlanConfig.earlyAfterMealDefault
+    @AppStorage(MealPlanConfig.earlyGapKey) private var earlyGap: Int = MealPlanConfig.earlyGapDefault
     @AppStorage(MealPlanConfig.enabledKey) private var enabled: Bool = true
     @AppStorage(MealPlanConfig.gramsSmallKey) private var gramsSmall: Int = MealPlanConfig.gramsSmallDefault
     @AppStorage(MealPlanConfig.gramsMediumKey) private var gramsMedium: Int = MealPlanConfig.gramsMediumDefault
@@ -291,6 +296,24 @@ struct MealPlanSettingsView: View {
                     note(
                         "A portion is released when it is due, glucose is at least the first number and is not lower than 15 minutes ago. Otherwise it is held, not dropped: it goes once glucose is at least the second number and has risen by the third number over 15 minutes. A hold has no time limit of its own; a portion still held when the give-up time is reached is dropped. Under 70, or after rescue carbs, everything still to come is held the same way."
                     )
+                }
+                Section(header: Text("Early Release (Aggressive)")) {
+                    Toggle(isOn: $earlyEnabled) { MineLabel("Release the next portion early on a fast rise") }
+                    note(
+                        "AGGRESSIVE. On: when glucose is high and climbing fast after a slow meal, the next waiting portion is entered before its time, so Trio gives insulin for it sooner. It brings insulin forward; it adds none: the portions, their sizes and the caps above stay the same. If the climb then stops short, that insulin is already in, which is the risk. It works on meals with later portions entered as carbs (stage 3); for other slow meals it is recorded only. Never after rescue carbs or under 70."
+                    )
+                    if earlyEnabled {
+                        Stepper(value: $earlyAt, in: 110 ... 220, step: 5) { MineLabel("Glucose at least \(earlyAt)") }
+                        note("Lower is more aggressive (acts on smaller rises). Higher is less aggressive.")
+                        Stepper(value: $earlyRise, in: 10 ... 60, step: 5) { MineLabel("Risen at least \(earlyRise) in 15 min") }
+                        note("Lower is more aggressive (acts on slower climbs). Higher is less aggressive.")
+                        Stepper(value: $earlyAfterMeal, in: 5 ... 60, step: 5) { MineLabel("Not in the first \(earlyAfterMeal) min after the meal") }
+                        note("Shorter is more aggressive (acts before the meal bolus has started working). Longer is less aggressive.")
+                        Stepper(value: $earlyGap, in: 10 ... 60, step: 5) { MineLabel("At least \(earlyGap) min between releases") }
+                        note(
+                            "Shorter is more aggressive: with \(portions) portions and \(earlyGap) minutes, everything can be in within about \(earlyAfterMeal + (portions - 1) * earlyGap) minutes of the meal. Longer is less aggressive."
+                        )
+                    }
                 }
             }
             .listRowBackground(Color.chart)
