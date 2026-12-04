@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 
 /// All telemetry payloads are sum-typed under `AlgorithmTelemetryEvent` so a single JSONL stream
@@ -49,6 +50,15 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case pumpSuspended // insulin delivery suspended
     case pumpResumed // insulin delivery resumed
     case watchOverrideRequest // an override was started or cancelled from the Trio Log watch app; payload has action and name
+    case mealPlanShadow // record only: what an Ate label would have counted as carbs, now and later; nothing entered, nothing dosed
+    case mealPortionShadow // a later portion of a slow meal released, held or dropped; payload `live` says whether carbs were really entered
+    case mealPlanConfirmed // an Ate label was confirmed from the watch: carbs entered, and a bolus if `bolus` is true
+    case mealPlanCancelled // pending later portions were cancelled by hand
+    case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
+    case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
+    case rescueHold // the rescue hold changed state; payload state (holding, meal, high, none), live (false: recorded only)
+    case overrideAutoEnded // an override with no end time was ended at night by the rule in Alerts > Overrides
+    case foodChanged // a saved meal or one of its dosing strategies was added, changed, made the default or deleted; payload action, meal, strategy, changes, and `list` (every saved meal as JSON)
 }
 
 struct AlgorithmTelemetryEvent: Codable {
@@ -392,4 +402,1168 @@ enum AlgorithmTelemetryCoding {
         }
         return d
     }()
+}
+
+// MARK: - Rescue hold
+
+/// No automatic boluses (SMBs) for a while after rescue carbs. Off unless switched on. With
+/// the switch off the same rule is still worked out and recorded, so what it would have held
+/// can be counted. Boluses given by hand are never affected, and basal is left alone.
+enum RescueHoldConfig {
+    static let enabledKey = "RescueHold.enabled"
+    static let minutesKey = "RescueHold.minutes"
+    static let endAboveKey = "RescueHold.endAbove"
+    static let mealEndsKey = "RescueHold.mealEnds"
+    static let lastStateKey = "RescueHoldState.last"
+    static let minutesDefault = 90
+    static let endAboveDefault = 180
+
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var minutes: Int {
+        min(max((UserDefaults.standard.object(forKey: minutesKey) as? Int) ?? minutesDefault, 30), 180)
+    }
+
+    static var endAbove: Int {
+        min(max((UserDefaults.standard.object(forKey: endAboveKey) as? Int) ?? endAboveDefault, 120), 300)
+    }
+
+    static var mealEnds: Bool { (UserDefaults.standard.object(forKey: mealEndsKey) as? Bool) ?? true }
+}
+
+struct RescueHoldResult {
+    /// "holding", "meal" (a meal logged after the rescue ended it), "high" (glucose is at or
+    /// above the line) or "none" (no rescue carbs within the minutes set).
+    let state: String
+    let rescueAt: Date?
+
+    var holding: Bool { state == "holding" }
+}
+
+struct RescueHoldCarb {
+    let date: Date
+    let rescue: Bool
+}
+
+enum RescueHoldPolicy {
+    private static let lock = NSLock()
+    private static var queued: [AlgorithmTelemetryEvent] = []
+
+    /// The rule itself. `carbs` are the carb entries of the last `minutes` (fat and protein
+    /// equivalents left out).
+    static func evaluate(
+        now: Date,
+        glucose: Int?,
+        carbs: [RescueHoldCarb],
+        minutes: Int,
+        endAbove: Int,
+        mealEnds: Bool
+    ) -> RescueHoldResult {
+        let start = now.addingTimeInterval(-Double(minutes) * 60)
+        let rescues = carbs.filter { $0.rescue && $0.date > start && $0.date <= now }
+        guard let rescueAt = rescues.map(\.date).max() else { return RescueHoldResult(state: "none", rescueAt: nil) }
+        if mealEnds, carbs.contains(where: { !$0.rescue && $0.date > rescueAt && $0.date <= now }) {
+            return RescueHoldResult(state: "meal", rescueAt: rescueAt)
+        }
+        if let glucose, glucose >= endAbove {
+            return RescueHoldResult(state: "high", rescueAt: rescueAt)
+        }
+        return RescueHoldResult(state: "holding", rescueAt: rescueAt)
+    }
+
+    /// Works the rule out from the carb entries on `context` (call inside `context.perform`),
+    /// and notes a change of state for the record.
+    static func current(context: NSManagedObjectContext, glucose: Int?, now: Date = Date()) -> RescueHoldResult {
+        let minutes = RescueHoldConfig.minutes
+        let request = CarbEntryStored.fetchRequest()
+        request.predicate = NSPredicate(
+            format: "date >= %@ AND isFPU == NO",
+            now.addingTimeInterval(-Double(minutes) * 60) as NSDate
+        )
+        let rows = (try? context.fetch(request)) ?? []
+        let carbs = rows.compactMap { row -> RescueHoldCarb? in
+            guard let date = row.date, row.carbs > 0 else { return nil }
+            return RescueHoldCarb(date: date, rescue: row.isRescueCarbs)
+        }
+        let result = evaluate(
+            now: now,
+            glucose: glucose,
+            carbs: carbs,
+            minutes: minutes,
+            endAbove: RescueHoldConfig.endAbove,
+            mealEnds: RescueHoldConfig.mealEnds
+        )
+        note(result, glucose: glucose, minutes: minutes, now: now)
+        return result
+    }
+
+    private static func note(_ result: RescueHoldResult, glucose: Int?, minutes: Int, now: Date) {
+        let live = RescueHoldConfig.enabled
+        let stamp = result.rescueAt.map { Int($0.timeIntervalSince1970) } ?? 0
+        let key = "\(result.state)|\(stamp)|\(live)"
+        lock.lock()
+        defer { lock.unlock() }
+        let defaults = UserDefaults.standard
+        let last = defaults.string(forKey: RescueHoldConfig.lastStateKey) ?? "none|0|\(live)"
+        guard key != last else { return }
+        defaults.set(key, forKey: RescueHoldConfig.lastStateKey)
+        // Nothing to say when there was no hold before and there is none now.
+        if result.state == "none", last.hasPrefix("none") { return }
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "state": .string(result.state),
+            "live": .bool(live),
+            "minutes": .int(minutes),
+            "endAbove": .int(RescueHoldConfig.endAbove)
+        ]
+        if let glucose { payload["bg"] = .int(glucose) }
+        if let rescueAt = result.rescueAt {
+            payload["rescueAt"] = .double(rescueAt.timeIntervalSince1970)
+            payload["until"] = .double(rescueAt.addingTimeInterval(Double(minutes) * 60).timeIntervalSince1970)
+        }
+        queued.append(AlgorithmTelemetryEvent(kind: .rescueHold, timestamp: now, windowId: nil, payload: payload))
+        guard live else { return }
+        if result.holding, let rescueAt = result.rescueAt {
+            let until = rescueAt.addingTimeInterval(Double(minutes) * 60)
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            AlertStatusStore.shared.noteActivity("Rescue hold: no automatic boluses until \(formatter.string(from: until))")
+        } else if last.hasPrefix("holding") {
+            let why = ["meal": "a meal was logged", "high": "glucose is above \(RescueHoldConfig.endAbove)"]
+            AlertStatusStore.shared.noteActivity("Rescue hold ended" + (why[result.state].map { ": " + $0 } ?? ""))
+        }
+    }
+
+    /// Events noted since the last call, for the telemetry manager to write.
+    static func drainEvents() -> [AlgorithmTelemetryEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        let events = queued
+        queued = []
+        return events
+    }
+}
+
+// MARK: - Meal plan, stage 1: record only
+
+/// Settings for turning an "Ate" label into carbs. In stage 1 these only shape what is
+/// written to the record; no carbs are entered and nothing is dosed.
+enum MealPlanConfig {
+    static let enabledKey = "MealPlan.recordEnabled"
+    static let gramsSmallKey = "MealPlan.gramsSmall"
+    static let gramsMediumKey = "MealPlan.gramsMedium"
+    static let gramsLargeKey = "MealPlan.gramsLarge"
+    static let slowNowPercentKey = "MealPlan.slowNowPercent"
+    static let slowExtraPercentKey = "MealPlan.slowExtraPercent"
+    static let portionsKey = "MealPlan.portions"
+    static let portionMinutesKey = "MealPlan.portionMinutes"
+    static let releaseAtKey = "MealPlan.releaseAt"
+    static let heldReleaseAtKey = "MealPlan.heldReleaseAt"
+    static let expiryHoursKey = "MealPlan.expiryHours"
+    /// Stage 2: an Ate label from the watch enters carbs and offers the calculator's bolus to confirm.
+    static let suggestEnabledKey = "MealPlan.suggestEnabled"
+    /// Stage 3: later portions of a confirmed slow meal are entered as real carbs when released.
+    static let autoEnabledKey = "MealPlan.autoEnabled"
+    static let capPortionKey = "MealPlan.capPortionGrams"
+    static let capLaterKey = "MealPlan.capLaterGrams"
+    static let rescueCancelsKey = "MealPlan.rescueCancels"
+    static let heldRiseKey = "MealPlan.heldRise"
+    /// Early release (aggressive, off unless switched on): the next waiting portion goes before
+    /// it is due when glucose is high enough and climbing fast enough.
+    static let earlyEnabledKey = "MealPlan.earlyEnabled"
+    static let earlyAtKey = "MealPlan.earlyAt"
+    static let earlyRiseKey = "MealPlan.earlyRise"
+    static let earlyAfterMealKey = "MealPlan.earlyAfterMeal"
+    static let earlyGapKey = "MealPlan.earlyGap"
+    static let earlyAtDefault = 140
+    static let earlyRiseDefault = 25
+    static let earlyAfterMealDefault = 15
+    static let earlyGapDefault = 20
+
+    static let gramsSmallDefault = 20
+    static let gramsMediumDefault = 45
+    static let gramsLargeDefault = 75
+    static let slowNowPercentDefault = 40
+    static let slowExtraPercentDefault = 50
+    static let portionsDefault = 3
+    static let portionMinutesDefault = 45
+    static let releaseAtDefault = 100
+    static let heldReleaseAtDefault = 100
+    static let expiryHoursDefault = 5
+    static let capPortionDefault = 20
+    static let capLaterDefault = 60
+    static let heldRiseDefault = 5
+
+    struct Values {
+        var gramsSmall = MealPlanConfig.gramsSmallDefault
+        var gramsMedium = MealPlanConfig.gramsMediumDefault
+        var gramsLarge = MealPlanConfig.gramsLargeDefault
+        var slowNowPercent = MealPlanConfig.slowNowPercentDefault
+        var slowExtraPercent = MealPlanConfig.slowExtraPercentDefault
+        var portions = MealPlanConfig.portionsDefault
+        var portionMinutes = MealPlanConfig.portionMinutesDefault
+        var releaseAt = MealPlanConfig.releaseAtDefault
+        var heldReleaseAt = MealPlanConfig.heldReleaseAtDefault
+        var expiryHours = MealPlanConfig.expiryHoursDefault
+        var capPortion = MealPlanConfig.capPortionDefault
+        var capLater = MealPlanConfig.capLaterDefault
+        var rescueCancels = false
+        var heldRise = MealPlanConfig.heldRiseDefault
+        var earlyEnabled = false
+        var earlyAt = MealPlanConfig.earlyAtDefault
+        var earlyRise = MealPlanConfig.earlyRiseDefault
+        var earlyAfterMeal = MealPlanConfig.earlyAfterMealDefault
+        var earlyGap = MealPlanConfig.earlyGapDefault
+    }
+
+    /// Both off unless switched on by hand.
+    static var suggestEnabled: Bool { UserDefaults.standard.bool(forKey: suggestEnabledKey) }
+    static var autoEnabled: Bool { UserDefaults.standard.bool(forKey: autoEnabledKey) }
+
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+    }
+
+    static var current: Values {
+        let d = UserDefaults.standard
+        func read(_ key: String, _ fallback: Int, _ low: Int, _ high: Int) -> Int {
+            min(max(d.object(forKey: key) as? Int ?? fallback, low), high)
+        }
+        var v = Values()
+        v.gramsSmall = read(gramsSmallKey, gramsSmallDefault, 5, 150)
+        v.gramsMedium = read(gramsMediumKey, gramsMediumDefault, 5, 200)
+        v.gramsLarge = read(gramsLargeKey, gramsLargeDefault, 5, 250)
+        v.slowNowPercent = read(slowNowPercentKey, slowNowPercentDefault, 10, 100)
+        v.slowExtraPercent = read(slowExtraPercentKey, slowExtraPercentDefault, 0, 100)
+        v.portions = read(portionsKey, portionsDefault, 1, 6)
+        v.portionMinutes = read(portionMinutesKey, portionMinutesDefault, 15, 90)
+        v.releaseAt = read(releaseAtKey, releaseAtDefault, 80, 160)
+        v.heldReleaseAt = read(heldReleaseAtKey, heldReleaseAtDefault, 80, 160)
+        v.expiryHours = read(expiryHoursKey, expiryHoursDefault, 2, 8)
+        v.capPortion = read(capPortionKey, capPortionDefault, 5, 60)
+        v.capLater = read(capLaterKey, capLaterDefault, 5, 150)
+        v.rescueCancels = d.bool(forKey: rescueCancelsKey)
+        v.heldRise = read(heldRiseKey, heldRiseDefault, 1, 20)
+        v.earlyEnabled = d.bool(forKey: earlyEnabledKey)
+        v.earlyAt = read(earlyAtKey, earlyAtDefault, 110, 220)
+        v.earlyRise = read(earlyRiseKey, earlyRiseDefault, 10, 60)
+        v.earlyAfterMeal = read(earlyAfterMealKey, earlyAfterMealDefault, 5, 60)
+        v.earlyGap = read(earlyGapKey, earlyGapDefault, 10, 60)
+        return v
+    }
+}
+
+struct MealPlanPortion: Codable {
+    var grams: Double
+    var due: Date
+    /// "pending", "held", "released" or "dropped".
+    var state: String
+}
+
+struct MealPlanRecord: Codable {
+    var id: String
+    var meal: Date
+    var size: String
+    var speed: String
+    var portions: [MealPlanPortion]
+    /// True once the meal was confirmed with stage 3 on: released portions are entered as real carbs.
+    var live: Bool? = nil
+    /// From a meal preset: the preset's name and its own give-up time (hours after the meal).
+    var preset: String? = nil
+    var expiryHours: Int? = nil
+}
+
+// MARK: - Meal presets: a dosing profile per named meal
+
+/// A named meal with its own dosing profile. Picked on the watch (or the phone) in place of
+/// size and speed. The carbs counted now get the calculator's bolus as for any meal; the
+/// later carbs are entered as carbs when released, under the same release rule as a slow meal.
+struct MealPreset: Codable, Identifiable, Equatable, Hashable {
+    var id: String = UUID().uuidString
+    var name: String = "New meal"
+    var starred: Bool = true
+    /// Carbs entered at the meal.
+    var carbsNow: Int = 40
+    /// Minutes after the meal before the first later portion.
+    var laterStart: Int = 60
+    var portions: Int = 0
+    var portionGrams: Int = 15
+    var portionMinutes: Int = 45
+    /// Hours after the meal when a portion still held is dropped.
+    var giveUpHours: Int = 5
+    /// Most later carbs for this meal (the ceiling for all presets still applies).
+    var capLater: Int = 60
+    /// Times it was confirmed with carbs: shown beside the name, it limits nothing.
+    var uses: Int = 0
+    var updatedAt = Date()
+    /// Dosing strategies: every set of dosing numbers this meal has had. Nil until the first
+    /// change (the numbers above are then strategy A). The numbers above always mirror the default.
+    var strategies: [MealStrategy]?
+    var defaultLetter: String?
+    /// The last times it was eaten, newest last.
+    var useLog: [MealUse]?
+    /// Tags: "small", "medium" or "large", and "fast", "normal" or "slow". Labels for the record
+    /// and for comparing like with like; the meal is dosed by its own numbers, not by these.
+    /// Nil: worked out from the numbers.
+    var size: String?
+    var speed: String?
+
+    /// The size tag: as set, or the size whose grams are nearest to this meal's carbs in all.
+    var sizeTag: String {
+        if let size, ["small", "medium", "large"].contains(size) { return size }
+        let v = MealPlanConfig.current
+        let total = Double(carbsTotal)
+        let all: [(String, Double)] = [("small", Double(v.gramsSmall)), ("medium", Double(v.gramsMedium)), ("large", Double(v.gramsLarge))]
+        return all.min { abs($0.1 - total) < abs($1.1 - total) }?.0 ?? "medium"
+    }
+
+    /// The speed tag: as set, or slow when the meal has later carbs.
+    var speedTag: String {
+        if let speed, ["fast", "normal", "slow"].contains(speed) { return speed }
+        return portions > 0 && portionGrams > 0 ? "slow" : "normal"
+    }
+
+    var currentLetter: String { defaultLetter ?? "A" }
+
+    /// The numbers above as a strategy.
+    func asStrategy(_ letter: String) -> MealStrategy {
+        MealStrategy(
+            letter: letter, carbsNow: carbsNow, laterStart: laterStart, portions: portions, portionGrams: portionGrams,
+            portionMinutes: portionMinutes, giveUpHours: giveUpHours, capLater: capLater
+        )
+    }
+
+    /// Every strategy, deleted ones included.
+    var allStrategies: [MealStrategy] { strategies ?? [asStrategy("A")] }
+    /// The ones that can be chosen.
+    var liveStrategies: [MealStrategy] { allStrategies.filter { !$0.deleted } }
+
+    func strategy(_ letter: String) -> MealStrategy? { allStrategies.first { $0.letter == letter } }
+
+    /// This meal dosed with another of its strategies ("use once").
+    func applying(_ letter: String) -> MealPreset {
+        guard let found = strategy(letter), !found.deleted else { return self }
+        var copy = self
+        copy.defaultLetter = letter
+        copy.take(found)
+        return copy
+    }
+
+    private mutating func take(_ found: MealStrategy) {
+        carbsNow = found.carbsNow
+        laterStart = found.laterStart
+        portions = found.portions
+        portionGrams = found.portionGrams
+        portionMinutes = found.portionMinutes
+        giveUpHours = found.giveUpHours
+        capLater = found.capLater
+    }
+
+    /// Saves edited dosing numbers as a new strategy; the old one is kept. Returns the new
+    /// letter, or nil when nothing changed.
+    mutating func addStrategy(edited: MealPreset, source: String, makeDefault: Bool) -> String? {
+        var list = allStrategies
+        let base = strategy(currentLetter) ?? asStrategy(currentLetter)
+        var next = edited.asStrategy("")
+        let changes = base.differences(to: next)
+        guard !changes.isEmpty else { return nil }
+        // A strategy no meal was dosed with yet has no results to keep: it is changed in place.
+        if usesOf(base.letter).isEmpty, uses == 0 || strategies != nil {
+            if let i = list.firstIndex(where: { $0.letter == base.letter }) {
+                next.letter = base.letter
+                next.source = source
+                next.from = list[i].from
+                next.changes = list[i].changes
+                next.createdAt = list[i].createdAt
+                list[i] = next
+                if strategies != nil { strategies = list }
+                if base.letter == currentLetter { take(next) }
+                updatedAt = Date()
+                return base.letter
+            }
+        }
+        // Letters are not reused: the next one after every letter ever given.
+        let count = list.count
+        next.letter = count < 26 ? String(Character(UnicodeScalar(UInt8(65 + count)))) : "S\(count + 1)"
+        next.source = source
+        next.from = base.letter
+        next.changes = changes
+        next.createdAt = Date()
+        list.append(next)
+        strategies = list
+        if defaultLetter == nil { defaultLetter = base.letter }
+        if makeDefault { makeDefaultStrategy(next.letter) }
+        updatedAt = Date()
+        return next.letter
+    }
+
+    mutating func makeDefaultStrategy(_ letter: String) {
+        guard let found = strategy(letter), !found.deleted else { return }
+        if strategies == nil { strategies = allStrategies }
+        defaultLetter = letter
+        take(found)
+        updatedAt = Date()
+    }
+
+    /// Any strategy but the default can be deleted; meals it dosed keep its letter.
+    mutating func deleteStrategy(_ letter: String) {
+        guard letter != currentLetter else { return }
+        var list = allStrategies
+        guard let i = list.firstIndex(where: { $0.letter == letter }) else { return }
+        list[i].deleted = true
+        strategies = list
+        if defaultLetter == nil { defaultLetter = "A" }
+        updatedAt = Date()
+    }
+
+    func usesOf(_ letter: String) -> [MealUse] { (useLog ?? []).filter { $0.strategy == letter } }
+
+    var carbsLater: Int { portions * portionGrams }
+    var carbsTotal: Int { carbsNow + carbsLater }
+    /// "new", "eaten once" or "eaten 4 times".
+    var usedText: String { uses == 0 ? "new" : (uses == 1 ? "eaten once" : "eaten \(uses) times") }
+    /// The first eight characters of the id: what the watch sends back.
+    var shortId: String { String(id.prefix(8)) }
+}
+
+/// One set of dosing numbers for a meal. Changing the dosing never overwrites one: it adds one.
+struct MealStrategy: Codable, Identifiable, Equatable, Hashable {
+    var letter: String
+    var carbsNow: Int
+    var laterStart: Int
+    var portions: Int
+    var portionGrams: Int
+    var portionMinutes: Int
+    var giveUpHours: Int
+    var capLater: Int
+    var createdAt = Date()
+    /// "phone", "watch" or "dashboard".
+    var source: String = "phone"
+    /// The strategy it was changed from.
+    var from: String?
+    /// What changed, in words: "counted now 30 -> 35 g".
+    var changes: [String] = []
+    var deleted: Bool = false
+
+    var id: String { letter }
+
+    var summary: String {
+        let later = portions > 0 && portionGrams > 0
+            ? "\(portions) × \(portionGrams) g from \(MealStrategy.clock(laterStart)), give up \(giveUpHours) h"
+            : "nothing later"
+        return "\(carbsNow) g now · " + later
+    }
+
+    static func clock(_ minutes: Int) -> String {
+        minutes < 60 ? "\(minutes) min" : (minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60)")
+    }
+
+    func differences(to other: MealStrategy) -> [String] {
+        var out: [String] = []
+        if carbsNow != other.carbsNow { out.append("counted now \(carbsNow) -> \(other.carbsNow) g") }
+        if laterStart != other.laterStart {
+            out.append("later carbs start \(MealStrategy.clock(laterStart)) -> \(MealStrategy.clock(other.laterStart))")
+        }
+        if portions != other.portions { out.append("portions \(portions) -> \(other.portions)") }
+        if portionGrams != other.portionGrams { out.append("each \(portionGrams) -> \(other.portionGrams) g") }
+        if portionMinutes != other.portionMinutes { out.append("minutes apart \(portionMinutes) -> \(other.portionMinutes)") }
+        if giveUpHours != other.giveUpHours { out.append("give up after \(giveUpHours) -> \(other.giveUpHours) h") }
+        if capLater != other.capLater { out.append("most later carbs \(capLater) -> \(other.capLater) g") }
+        return out
+    }
+}
+
+/// One time a meal was eaten: how it was dosed, the photo if any, and how it went.
+struct MealUse: Codable, Identifiable, Equatable, Hashable {
+    var id = UUID().uuidString
+    var date: Date
+    var strategy: String
+    var portion: String = "usual"
+    var carbsNow: Double = 0
+    var carbsLater: Double = 0
+    var units: Double = 0
+    var source: String = "phone"
+    /// File name of the photo in the app's MealPhotos folder.
+    var photo: String?
+    /// What the photo estimated, and what was entered.
+    var photoGrams: Double?
+    var enteredGrams: Double?
+    /// The 8 hours after, filled in once they have passed.
+    var peak: Double?
+    var minutesAbove180: Int?
+    var lowest: Double?
+
+    var scored: Bool { peak != nil }
+
+    var outcomeText: String {
+        guard let peak, let minutesAbove180 else { return "not 8 hours ago yet" }
+        let low = (lowest ?? 100) < 70 ? "low \(Int(lowest ?? 0))" : "no low"
+        return "peak \(Int(peak)) · \(minutesAbove180) min above 180 · " + low
+    }
+}
+
+struct MealPhotoRecord: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString
+    var date: Date
+    var meal: String
+    var photoGrams: Double
+    var enteredGrams: Double
+    var photo: String?
+}
+
+enum MealPresetConfig {
+    static let enabledKey = "MealPreset.enabled"
+    static let smallerKey = "MealPreset.smallerPercent"
+    static let biggerKey = "MealPreset.biggerPercent"
+    static let ceilingKey = "MealPreset.ceilingLater"
+    static let listKey = "MealPreset.list"
+    static let smallerDefault = 75
+    static let biggerDefault = 125
+    static let ceilingDefault = 120
+    static let maxStarred = 15
+    static let portionsAllowed = ["smaller", "usual", "bigger"]
+
+    private static func int(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    /// "Use presets for dosing". Off: presets are not offered on the watch or the phone.
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var smallerPercent: Int { int(smallerKey, smallerDefault, 40 ... 95) }
+    static var biggerPercent: Int { int(biggerKey, biggerDefault, 105 ... 200) }
+    static var ceilingLater: Int { int(ceilingKey, ceilingDefault, 0 ... 200) }
+
+    static func factor(_ portion: String) -> Double {
+        switch portion {
+        case "smaller": return Double(smallerPercent) / 100
+        case "bigger": return Double(biggerPercent) / 100
+        default: return 1
+        }
+    }
+}
+
+final class MealPresetStore {
+    static let shared = MealPresetStore()
+    private let lock = NSLock()
+
+    /// The draft from the pad Thai dinner of 2026-12-03 (docs/SPEC_meal_presets_2026-12-04.md).
+    static let seed = [MealPreset(
+        name: "Pad Thai", starred: true, carbsNow: 30, laterStart: 150, portions: 5, portionGrams: 15,
+        portionMinutes: 45, giveUpHours: 8, capLater: 90
+    )]
+
+    var presets: [MealPreset] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = UserDefaults.standard.data(forKey: MealPresetConfig.listKey) else { return MealPresetStore.seed }
+            return (try? JSONDecoder().decode([MealPreset].self, from: data)) ?? []
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: MealPresetConfig.listKey)
+            }
+        }
+    }
+
+    /// Starred presets, most used first, at most the number the watch takes.
+    var starred: [MealPreset] {
+        Array(presets.filter(\.starred).sorted { ($0.uses, $1.name) > ($1.uses, $0.name) }.prefix(MealPresetConfig.maxStarred))
+    }
+
+    /// By full id or by the short id the watch sends.
+    func find(_ id: String) -> MealPreset? {
+        guard !id.isEmpty else { return nil }
+        return presets.first { $0.id == id || $0.shortId == id }
+    }
+
+    func noteUse(_ id: String, use: MealUse? = nil) {
+        var list = presets
+        guard let i = list.firstIndex(where: { $0.id == id || $0.shortId == id }) else { return }
+        list[i].uses += 1
+        if let use {
+            var log = list[i].useLog ?? []
+            log.append(use)
+            list[i].useLog = Array(log.suffix(MealPresetStore.keptUses))
+        }
+        presets = list
+    }
+
+    static let keptUses = 40
+
+    /// Everything saved, starred first, then by name.
+    var all: [MealPreset] {
+        presets.sorted { ($0.starred ? 0 : 1, $0.name.lowercased()) < ($1.starred ? 0 : 1, $1.name.lowercased()) }
+    }
+
+    /// Adds or replaces one meal.
+    func save(_ preset: MealPreset) {
+        var list = presets
+        if let i = list.firstIndex(where: { $0.id == preset.id }) { list[i] = preset } else { list.append(preset) }
+        presets = list
+    }
+
+    func remove(_ id: String) {
+        presets = presets.filter { $0.id != id }
+    }
+
+    struct AppliedEdit {
+        let action: String
+        let meal: MealPreset
+        let strategy: String?
+        let changes: [String]
+    }
+
+    /// Changes made on Z-Score (a JSON list), each applied once. Numbers are held to this
+    /// phone's own ranges whatever was sent; the ceiling on later carbs and the per-portion
+    /// limit still apply when the meal is dosed. Returns what was done, for the record.
+    func apply(dashboardEdits json: String) -> [AppliedEdit] {
+        guard let data = json.data(using: .utf8),
+              let edits = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else { return [] }
+        var done = UserDefaults.standard.stringArray(forKey: "MealPreset.appliedEdits") ?? []
+        var out: [AppliedEdit] = []
+        for edit in edits {
+            guard let id = edit["id"] as? String, !done.contains(id), let kind = edit["kind"] as? String else { continue }
+            done.append(id)
+            let mealId = (edit["mealId"] as? String) ?? ""
+            let tag: (String, [String]) -> String? = { key, allowed in
+                guard let value = edit[key] as? String, allowed.contains(value) else { return nil }
+                return value
+            }
+            switch kind {
+            case "meal":
+                guard let sent = edit["meal"] as? [String: Any],
+                      let rawName = sent["name"] as? String
+                else { continue }
+                let name = String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+                guard !name.isEmpty else { continue }
+                let existing = find(mealId)
+                var draft = existing ?? MealPreset()
+                let number: (String, Int, ClosedRange<Int>) -> Int = { key, fallback, range in
+                    let value = (sent[key] as? NSNumber)?.intValue ?? fallback
+                    return min(max(value, range.lowerBound), range.upperBound)
+                }
+                draft.carbsNow = number("carbsNow", draft.carbsNow, 0 ... 150)
+                draft.portions = number("portions", existing == nil ? 0 : draft.portions, 0 ... 8)
+                draft.portionGrams = number("portionGrams", draft.portionGrams, 5 ... 30)
+                draft.laterStart = number("laterStart", draft.laterStart, 15 ... 360)
+                draft.portionMinutes = number("portionMinutes", draft.portionMinutes, 15 ... 90)
+                draft.giveUpHours = number("giveUpHours", draft.giveUpHours, 3 ... 12)
+                draft.capLater = number("capLater", draft.capLater, 0 ... max(MealPresetConfig.ceilingLater, 10))
+                let sentSize = (sent["size"] as? String).flatMap { ["small", "medium", "large"].contains($0) ? $0 : nil }
+                let sentSpeed = (sent["speed"] as? String).flatMap { ["fast", "normal", "slow"].contains($0) ? $0 : nil }
+                if var meal = existing {
+                    let base = meal.strategy(meal.currentLetter) ?? meal.asStrategy(meal.currentLetter)
+                    let changes = base.differences(to: draft.asStrategy(""))
+                    let letter = meal.addStrategy(
+                        edited: draft, source: "dashboard", makeDefault: (edit["makeDefault"] as? Bool) ?? true
+                    )
+                    if let sentSize { meal.size = sentSize }
+                    if let sentSpeed { meal.speed = sentSpeed }
+                    save(meal)
+                    out.append(AppliedEdit(action: letter == nil ? "renamed" : "strategy", meal: meal, strategy: letter, changes: changes))
+                } else {
+                    draft.id = UUID().uuidString
+                    draft.name = name
+                    draft.starred = (sent["starred"] as? Bool) ?? false
+                    draft.size = sentSize
+                    draft.speed = sentSpeed
+                    draft.uses = 0
+                    draft.updatedAt = Date()
+                    save(draft)
+                    out.append(AppliedEdit(action: "added", meal: draft, strategy: "A", changes: []))
+                }
+            case "label":
+                guard var meal = find(mealId) else { continue }
+                if let name = edit["name"] as? String, !name.trimmingCharacters(in: .whitespaces).isEmpty {
+                    meal.name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+                }
+                if let starred = edit["starred"] as? Bool { meal.starred = starred }
+                if let size = tag("size", ["small", "medium", "large"]) { meal.size = size }
+                if let speed = tag("speed", ["fast", "normal", "slow"]) { meal.speed = speed }
+                save(meal)
+                out.append(AppliedEdit(action: "renamed", meal: meal, strategy: nil, changes: []))
+            case "default":
+                guard var meal = find(mealId), let letter = edit["letter"] as? String else { continue }
+                meal.makeDefaultStrategy(letter)
+                save(meal)
+                out.append(AppliedEdit(action: "default", meal: meal, strategy: letter, changes: []))
+            case "deleteStrategy":
+                guard var meal = find(mealId), let letter = edit["letter"] as? String else { continue }
+                meal.deleteStrategy(letter)
+                save(meal)
+                out.append(AppliedEdit(action: "strategyDeleted", meal: meal, strategy: letter, changes: []))
+            default:
+                continue
+            }
+        }
+        UserDefaults.standard.set(Array(done.suffix(200)), forKey: "MealPreset.appliedEdits")
+        return out
+    }
+
+    /// Fills in how each meal went from glucose readings (date, mg/dL), oldest first.
+    /// Returns true when anything was filled in.
+    @discardableResult func score(glucose: [(date: Date, value: Double)], now: Date = Date()) -> Bool {
+        var list = presets
+        var changed = false
+        for i in list.indices {
+            guard var log = list[i].useLog else { continue }
+            for j in log.indices where !log[j].scored {
+                let start = log[j].date
+                let end = start.addingTimeInterval(8 * 3600)
+                guard end <= now else { continue }
+                let window = glucose.filter { $0.date >= start && $0.date <= end }
+                guard window.count >= 48 else { continue }
+                log[j].peak = window.map(\.value).max()
+                log[j].minutesAbove180 = window.filter { $0.value > 180 }.count * 5
+                log[j].lowest = window.map(\.value).min()
+                changed = true
+            }
+            list[i].useLog = log
+        }
+        if changed { presets = list }
+        return changed
+    }
+
+    /// Every meal with a photo estimate: what the photo said and what was entered.
+    var photoLog: [MealPhotoRecord] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: "MealPreset.photoLog") else { return [] }
+            return (try? JSONDecoder().decode([MealPhotoRecord].self, from: data)) ?? []
+        }
+        set {
+            if let data = try? JSONEncoder().encode(Array(newValue.suffix(200))) {
+                UserDefaults.standard.set(data, forKey: "MealPreset.photoLog")
+            }
+        }
+    }
+
+    static var photoFolder: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("MealPhotos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+}
+
+/// The rules, with no state and no side effects, so they can be read and tested alone.
+enum MealPlanPolicy {
+    struct Split {
+        /// Carbs the size stands for.
+        var counted: Double
+        /// Carbs counted at once.
+        var now: Double
+        /// Carbs for later, each with the minutes after the meal it is due. Empty unless slow.
+        var later: [(grams: Double, minutes: Int)]
+    }
+
+    enum Step: Equatable {
+        case wait
+        case release
+        case hold(String)
+        case drop
+    }
+
+    static func split(size: String, speed: String, _ v: MealPlanConfig.Values) -> Split {
+        let counted: Double
+        switch size {
+        case "small": counted = Double(v.gramsSmall)
+        case "large": counted = Double(v.gramsLarge)
+        default: counted = Double(v.gramsMedium)
+        }
+        return split(counted: counted, speed: speed, v)
+    }
+
+    /// The same split for a known amount of carbs (typed on the phone) instead of a size.
+    static func split(counted: Double, speed: String, _ v: MealPlanConfig.Values) -> Split {
+        guard speed == "slow", v.slowNowPercent < 100 else {
+            return Split(counted: counted, now: counted, later: [])
+        }
+        let now = (counted * Double(v.slowNowPercent) / 100).rounded()
+        // The extra scales the later portions only (0% as counted, 100% doubles them), so it
+        // cannot deepen an early dip.
+        // Two caps on what can arrive later: per meal and per portion.
+        let rest = min((counted - now) * (1 + Double(v.slowExtraPercent) / 100), Double(v.capLater))
+        guard rest >= 1 else { return Split(counted: counted, now: counted, later: []) }
+        let each = min((rest / Double(v.portions) * 10).rounded() / 10, Double(v.capPortion))
+        let later = (1 ... v.portions).map { (grams: each, minutes: $0 * v.portionMinutes) }
+        return Split(counted: counted, now: now, later: later)
+    }
+
+    /// The split for a meal preset. `portion` is "smaller", "usual" or "bigger" and scales every
+    /// carb number. Later carbs are held under two limits, the preset's own and the ceiling for
+    /// all presets; and each portion under the portion cap.
+    static func split(preset: MealPreset, portion: String, _ v: MealPlanConfig.Values) -> Split {
+        let f = MealPresetConfig.factor(portion)
+        let now = (Double(preset.carbsNow) * f).rounded()
+        var later: [(grams: Double, minutes: Int)] = []
+        if preset.portions > 0, preset.portionGrams > 0 {
+            let cap = Double(min(preset.capLater, MealPresetConfig.ceilingLater))
+            let wanted = (Double(preset.portionGrams) * f * 10).rounded() / 10
+            let each = min(wanted, Double(v.capPortion), (cap / Double(preset.portions) * 10).rounded(.down) / 10)
+            if each >= 1 {
+                later = (0 ..< preset.portions).map { (grams: each, minutes: preset.laterStart + $0 * preset.portionMinutes) }
+            }
+        }
+        return Split(counted: now + later.reduce(0) { $0 + $1.grams }, now: now, later: later)
+    }
+
+    /// What to do with one portion this loop.
+    /// - Parameters:
+    ///   - delta: change in glucose over the last five minutes.
+    ///   - change15: change in glucose over the last fifteen minutes; nil when there is no reading from then.
+    ///   - lowOrRescue: glucose is under 70 now, or rescue carbs were logged since the meal.
+    static func step(
+        state: String,
+        due: Date,
+        meal: Date,
+        now: Date,
+        bg: Double,
+        delta: Double,
+        change15: Double?,
+        lowOrRescue: Bool,
+        _ v: MealPlanConfig.Values
+    ) -> Step {
+        guard state == "pending" || state == "held" else { return .wait }
+        if now.timeIntervalSince(meal) >= Double(v.expiryHours) * 3600 { return .drop }
+        if state == "held" {
+            // Held, not dropped: goes as soon as glucose is back up and has risen 5 or more over fifteen minutes.
+            if now >= due, bg >= Double(v.heldReleaseAt), bg >= 70, let change15, change15 >= Double(v.heldRise) { return .release }
+            return .wait
+        }
+        if bg < 70 { return .hold("glucose under 70") }
+        if lowOrRescue { return .hold("rescue carbs logged") }
+        if now < due { return .wait }
+        if bg < Double(v.releaseAt) { return .hold("glucose under \(v.releaseAt)") }
+        // Falling is judged over fifteen minutes, so one noisy reading does not hold a portion.
+        // With no reading from fifteen minutes ago, the last five minutes decide.
+        if (change15 ?? delta) < 0 { return .hold("glucose falling") }
+        return .release
+    }
+
+    /// Early release: may the next waiting portion go now, before it is due?
+    /// Only when switched on, never after rescue carbs or under the line, and only with a
+    /// reading from fifteen minutes ago to judge the climb by.
+    /// - Parameter lastRelease: when a portion of any meal was last released.
+    static func early(
+        meal: Date,
+        now: Date,
+        bg: Double,
+        change15: Double?,
+        lowOrRescue: Bool,
+        lastRelease: Date?,
+        _ v: MealPlanConfig.Values
+    ) -> Bool {
+        guard v.earlyEnabled, !lowOrRescue, let change15 else { return false }
+        guard bg >= Double(v.earlyAt), change15 >= Double(v.earlyRise) else { return false }
+        guard now.timeIntervalSince(meal) >= Double(v.earlyAfterMeal) * 60 else { return false }
+        if let lastRelease, now.timeIntervalSince(lastRelease) < Double(v.earlyGap) * 60 { return false }
+        return true
+    }
+}
+
+/// Keeps the plan for each labelled meal and applies the release rule every loop.
+/// By default it only keeps the record (stage 1): no carbs entered, nothing dosed.
+/// A plan marked live (stage 3: the meal was confirmed on the watch with "Enter later portions"
+/// switched on) has its released portions handed to `releaseHandler`, which enters them as
+/// real carbs. This class never doses; Trio's loop doses for carbs as it always does.
+final class MealPlanShadow {
+    static let shared = MealPlanShadow()
+
+    private static let storeKey = "MealPlan.shadowState"
+    private let lock = NSLock()
+    private var plans: [MealPlanRecord] = []
+    private var recent: [(at: Date, bg: Double)] = []
+    private var lastRescue: Date?
+    private var lastLiveRelease: Date?
+    /// When a portion of any plan was last released, live or recorded only (spaces early releases).
+    private var lastAnyRelease: Date?
+    /// Enters one released portion as carbs. Arguments: plan id, portion number, portions in the
+    /// plan, grams, grams still pending after this one.
+    var releaseHandler: ((String, Int, Int, Double, Double) -> Void)?
+    private var last: (bg: Double?, iob: Double?, cob: Double?, carbRatio: Double?, isf: Double?, target: Double?)
+        = (nil, nil, nil, nil, nil, nil)
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storeKey),
+           let saved = try? JSONDecoder().decode([MealPlanRecord].self, from: data)
+        {
+            plans = saved
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(plans) {
+            UserDefaults.standard.set(data, forKey: Self.storeKey)
+        }
+    }
+
+    private func number(_ value: AlgorithmTelemetryJSONValue?) -> Double? {
+        switch value {
+        case let .double(v): return v
+        case let .int(v): return Double(v)
+        default: return nil
+        }
+    }
+
+    private func optional(_ value: Double?) -> AlgorithmTelemetryJSONValue {
+        if let value { return .double(value) }
+        return .null
+    }
+
+    /// Called for every telemetry event. Returns the events to add to the record.
+    func note(event: AlgorithmTelemetryEvent) -> [AlgorithmTelemetryEvent] {
+        guard MealPlanConfig.enabled else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        switch event.kind {
+        case .rescueCarbsLogged:
+            lastRescue = event.timestamp
+            return []
+        case .watchAteLabel:
+            guard case let .string(size)? = event.payload["size"],
+                  case let .string(speed)? = event.payload["speed"]
+            else { return [] }
+            let v = MealPlanConfig.current
+            // Carbs typed on the phone take the place of the size's grams.
+            var split = MealPlanPolicy.split(size: size, speed: speed, v)
+            var typed = false
+            if let grams = number(event.payload["carbs"]), grams > 0 {
+                split = MealPlanPolicy.split(counted: grams, speed: speed, v)
+                typed = true
+            }
+            // A meal preset brings its own split and give-up time.
+            var preset: MealPreset?
+            if case let .string(presetId)? = event.payload["presetId"], let found = MealPresetStore.shared.find(presetId) {
+                var portion = "usual"
+                if case let .string(given)? = event.payload["portion"] { portion = given }
+                // "Use once": the label names the strategy when it is not the default.
+                var dosed = found
+                if case let .string(letter)? = event.payload["strategy"] { dosed = found.applying(letter) }
+                split = MealPlanPolicy.split(preset: dosed, portion: portion, v)
+                preset = dosed
+                typed = false
+            }
+            var id = UUID().uuidString
+            if case let .string(given)? = event.payload["planId"], !given.isEmpty { id = given }
+            let portions = split.later.map {
+                MealPlanPortion(grams: $0.grams, due: event.timestamp.addingTimeInterval(Double($0.minutes) * 60), state: "pending")
+            }
+            if !portions.isEmpty {
+                plans.append(MealPlanRecord(
+                    id: id, meal: event.timestamp, size: size, speed: speed, portions: portions,
+                    preset: preset?.name, expiryHours: preset?.giveUpHours
+                ))
+                save()
+            }
+            var payload: [String: AlgorithmTelemetryJSONValue] = [
+                "planId": .string(id),
+                "recordOnly": .bool(true),
+                "size": .string(size),
+                "speed": .string(speed),
+                "carbsTyped": .bool(typed),
+                "carbsCounted": .double(split.counted),
+                "carbsNow": .double(split.now),
+                "carbsLater": .double(split.later.reduce(0) { $0 + $1.grams }),
+                "portions": .int(split.later.count),
+                "portionMinutes": .int(v.portionMinutes),
+                "slowNowPercent": .int(v.slowNowPercent),
+                "slowExtraPercent": .int(v.slowExtraPercent),
+                "releaseAt": .int(v.releaseAt),
+                "heldReleaseAt": .int(v.heldReleaseAt),
+                "expiryHours": .int(preset?.giveUpHours ?? v.expiryHours),
+                "preset": preset.map { AlgorithmTelemetryJSONValue.string($0.name) } ?? .null,
+                "presetUses": .int(preset?.uses ?? 0),
+                "bg": optional(number(event.payload["bgAtLog"]) ?? last.bg),
+                "iob": optional(last.iob),
+                "cob": optional(last.cob),
+                "carbRatio": optional(last.carbRatio),
+                "isf": optional(last.isf),
+                "target": optional(last.target)
+            ]
+            // Carbs counted now over the carb ratio: the carb part only. The bolus calculator's
+            // full suggestion (correction, insulin on board, his bolus percentage) is not rebuilt here.
+            if let ratio = last.carbRatio, ratio > 0 {
+                payload["carbUnitsNow"] = .double((split.now / ratio * 100).rounded() / 100)
+            }
+            return [AlgorithmTelemetryEvent(kind: .mealPlanShadow, timestamp: event.timestamp, windowId: nil, payload: payload)]
+        default:
+            return []
+        }
+    }
+
+    /// Called once per loop. Returns the events to add to the record.
+    func note(sample: AlgorithmTelemetryLoopSample) -> [AlgorithmTelemetryEvent] {
+        guard MealPlanConfig.enabled else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        last = (sample.bg, sample.iob, sample.cob, sample.carbRatio, sample.isf, sample.target)
+        guard let bg = sample.bg else { return [] }
+        let now = sample.timestamp
+        let delta = sample.delta5m ?? 0
+        // Change over fifteen minutes: against the reading closest to fifteen minutes ago (12 to 18).
+        let before = recent
+            .filter { abs(now.timeIntervalSince($0.at) - 900) <= 180 }
+            .min { abs(now.timeIntervalSince($0.at) - 900) < abs(now.timeIntervalSince($1.at) - 900) }
+        let change15: Double? = before.map { bg - $0.bg }
+        recent.append((at: now, bg: bg))
+        recent.removeAll { now.timeIntervalSince($0.at) > 30 * 60 }
+        guard !plans.isEmpty else { return [] }
+
+        let v = MealPlanConfig.current
+        let auto = MealPlanConfig.autoEnabled
+        var out: [AlgorithmTelemetryEvent] = []
+        var enter: [() -> Void] = []
+        let general = v
+        for p in plans.indices {
+            let meal = plans[p].meal
+            let rescued = lastRescue.map { $0 > meal } ?? false
+            // A preset's meal keeps its own give-up time.
+            var v = general
+            if let hours = plans[p].expiryHours { v.expiryHours = min(max(hours, 2), 12) }
+            for i in plans[p].portions.indices {
+                let portion = plans[p].portions[i]
+                let step = MealPlanPolicy.step(
+                    state: portion.state, due: portion.due, meal: meal, now: now, bg: bg, delta: delta,
+                    change15: change15, lowOrRescue: rescued, v
+                )
+                var action: String
+                var reason = ""
+                var early = false
+                switch step {
+                case .wait: action = ""
+                case .release: action = "released"
+                case .drop: action = "dropped"
+                case let .hold(why): action = "held"; reason = why
+                }
+                // Early release: the first portion still waiting for its time may go now when
+                // glucose is high and climbing fast. One per loop, spaced by the gap set.
+                if action.isEmpty, portion.state == "pending", now < portion.due,
+                   plans[p].portions.firstIndex(where: { $0.state == "pending" }) == i,
+                   MealPlanPolicy.early(
+                       meal: meal, now: now, bg: bg, change15: change15, lowOrRescue: rescued,
+                       lastRelease: lastAnyRelease, v
+                   )
+                {
+                    action = "released"
+                    reason = "early: glucose \(Int(bg)), up \(Int(change15 ?? 0)) in 15 min"
+                    early = true
+                }
+                // Optional: rescue carbs cancel what is still to come instead of holding it.
+                if v.rescueCancels, rescued, action != "dropped" {
+                    action = "dropped"
+                    reason = "rescue carbs logged"
+                }
+                if action.isEmpty { continue }
+                let live = auto && plans[p].live == true
+                if live, action == "released" {
+                    // Real carbs: only on a fresh reading, outside a meal window, and never two
+                    // portions within 30 minutes (no burst after the phone was off).
+                    let fresh = Date().timeIntervalSince(now) <= 10 * 60
+                    // An early release has its own, shorter gap; the others keep 30 minutes.
+                    let gap = early ? Double(v.earlyGap) * 60 : 30 * 60
+                    let spaced = lastLiveRelease.map { now.timeIntervalSince($0) >= gap } ?? true
+                    guard fresh, spaced, !sample.mealWindowActive else { continue }
+                    lastLiveRelease = now
+                    let planId = plans[p].id
+                    let count = plans[p].portions.count
+                    let pendingAfter = plans[p].portions.enumerated()
+                        .filter { $0.offset != i && ($0.element.state == "pending" || $0.element.state == "held") }
+                        .reduce(0.0) { $0 + $1.element.grams }
+                    let handler = releaseHandler
+                    enter.append { handler?(planId, i + 1, count, portion.grams, pendingAfter) }
+                }
+                let wasHeld = portion.state == "held"
+                plans[p].portions[i].state = action
+                if action == "released" { lastAnyRelease = now }
+                out.append(AlgorithmTelemetryEvent(kind: .mealPortionShadow, timestamp: now, windowId: nil, payload: [
+                    "planId": .string(plans[p].id),
+                    "recordOnly": .bool(!(live && action == "released")),
+                    "live": .bool(live),
+                    "size": .string(plans[p].size),
+                    "speed": .string(plans[p].speed),
+                    "portion": .int(i + 1),
+                    "grams": .double(portion.grams),
+                    "action": .string(action),
+                    "reason": .string(reason),
+                    "early": .bool(early),
+                    "wasHeld": .bool(wasHeld),
+                    "bg": .double(bg),
+                    "delta5m": optional(sample.delta5m),
+                    "change15m": optional(change15),
+                    "iob": optional(sample.iob),
+                    "cob": optional(sample.cob),
+                    "minutesAfterMeal": .double((now.timeIntervalSince(meal) / 60).rounded()),
+                    "minutesAfterDue": .double((now.timeIntervalSince(portion.due) / 60).rounded())
+                ]))
+            }
+        }
+        plans.removeAll { plan in plan.portions.allSatisfy { $0.state == "released" || $0.state == "dropped" } }
+        if !out.isEmpty { save() }
+        lock.unlock()
+        for run in enter { run() }
+        lock.lock()
+        return out
+    }
+
+    /// The label behind this plan was taken back before anything was entered for it.
+    func remove(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        plans.removeAll { $0.id == id && $0.live != true }
+        save()
+    }
+
+    /// Stage 3: the meal behind this plan was confirmed, so its released portions are real carbs.
+    func markLive(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let p = plans.firstIndex(where: { $0.id == id }) else { return }
+        plans[p].live = true
+        save()
+    }
+
+    /// Portions still to come: how many, their grams, and how many of them would be entered for real.
+    func pending() -> (portions: Int, grams: Double, live: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let auto = MealPlanConfig.autoEnabled
+        var count = 0
+        var grams = 0.0
+        var live = 0
+        for plan in plans {
+            for portion in plan.portions where portion.state == "pending" || portion.state == "held" {
+                count += 1
+                grams += portion.grams
+                if auto, plan.live == true { live += 1 }
+            }
+        }
+        return (count, grams, live)
+    }
+
+    /// Cancels everything still to come. Returns the event to add to the record, if anything was pending.
+    func cancelPending(source: String) -> AlgorithmTelemetryEvent? {
+        lock.lock()
+        defer { lock.unlock() }
+        var count = 0
+        var grams = 0.0
+        for p in plans.indices {
+            for i in plans[p].portions.indices
+                where plans[p].portions[i].state == "pending" || plans[p].portions[i].state == "held"
+            {
+                count += 1
+                grams += plans[p].portions[i].grams
+                plans[p].portions[i].state = "dropped"
+            }
+        }
+        plans.removeAll()
+        save()
+        guard count > 0 else { return nil }
+        return AlgorithmTelemetryEvent(kind: .mealPlanCancelled, timestamp: Date(), windowId: nil, payload: [
+            "portions": .int(count),
+            "grams": .double(grams),
+            "source": .string(source)
+        ])
+    }
 }

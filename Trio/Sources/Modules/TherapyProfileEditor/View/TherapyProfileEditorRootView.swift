@@ -15,6 +15,7 @@ extension TherapyProfileEditor {
                 therapySettingsSection
                 optionsSection
             }
+            .trioSettingsBackground()
             .navigationTitle(state.name.isEmpty ? "New Profile" : state.name)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(state.hasChanges)

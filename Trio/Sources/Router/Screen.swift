@@ -59,6 +59,8 @@ enum Screen: Identifiable, Hashable {
     case alertsPage(AlertsPage)
     case medications
     case zscoreUpload
+    case mealsAndRescue
+    case aboutAndHelp
 
     var id: Int { String(reflecting: self).hashValue }
 }
@@ -192,6 +194,10 @@ extension Screen {
             MedicationsHubView()
         case .zscoreUpload:
             TelemetryConfigView()
+        case .mealsAndRescue:
+            MealsRescueView(resolver: resolver, state: Settings.StateModel())
+        case .aboutAndHelp:
+            AboutHelpView(resolver: resolver, state: Settings.StateModel())
         }
     }
 

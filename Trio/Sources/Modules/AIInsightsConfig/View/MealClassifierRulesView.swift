@@ -23,7 +23,7 @@ struct MealClassifierRulesView: View {
                     "Watches BG during an active meal window for a three-phase pattern (initial rise → stable recovery → late re-rise). When the late re-rise pattern fires it upgrades the window to Complex, extends to the maximum duration, and enables phantom-COB injection. Designed for fat-heavy meals (Indian, pizza, Chinese) whose absorption outlasts the default 4-hour extended window."
                 )
             ) {
-                Toggle("Enable classifier", isOn: $vm.enabled)
+                Toggle(isOn: $vm.enabled) { MineLabel("Enable classifier") }
                     .onChange(of: vm.enabled) { _, v in vm.save(\.mealClassifierEnabled, v) }
             }
             .listRowBackground(Color.chart)

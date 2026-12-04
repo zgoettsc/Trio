@@ -22,6 +22,28 @@ extension Treatments {
         @State private var showPresetSheet = false
         @State private var showSavedMealSheet = false
         @State private var showRescueSheet = false
+        /// Version C of the page: one tab per thing you came to do.
+        enum TreatmentTab: String, CaseIterable {
+            case meal = "Meal"
+            case carbs = "Carbs"
+            case bolus = "Bolus"
+            case rescue = "Rescue"
+        }
+
+        @State private var tab: TreatmentTab = .meal
+        @State private var showSavedMeals = false
+        @State private var mealPageId: String?
+        @State private var newMealMode = false
+        @State private var rescuePick: RescuePick?
+        @State private var rescueEditing: RescuePreset?
+        @State private var showRescueAdd = false
+        @State private var rescueList: [RescuePreset] = []
+        /// A photo taken straight from the Meal tab (no estimator screen).
+        @State private var showMealCamera = false
+        @State private var mealPhoto: UIImage?
+        @State private var photoPending = false
+        @State private var photoNote: String?
+        @State private var photoMatch: MealPreset?
         @State private var autofocus: Bool = true
         @State private var calculatorDetent = PresentationDetent.large
         @State private var pushed: Bool = false
@@ -177,7 +199,7 @@ extension Treatments {
                         } else {
                             showAPIKeyRequiredAlert = true
                         }
-                    }) {
+                    }) { // the Carbs tab keeps the full estimator
                         HStack(spacing: 4) {
                             Image(systemName: "camera.fill")
                                 .font(.caption)
@@ -193,12 +215,40 @@ extension Treatments {
                     .buttonStyle(.plain)
 
                     Button(action: {
+                        state.carbs = max(0, state.carbs - 10)
+                        handleDebouncedInput()
+                    }) {
+                        Text("−10")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color.blue.opacity(0.15))
+                            .foregroundColor(.blue)
+                            .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: {
+                        state.carbs = max(0, state.carbs - 5)
+                        handleDebouncedInput()
+                    }) {
+                        Text("−5")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(Color.blue.opacity(0.15))
+                            .foregroundColor(.blue)
+                            .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: {
                         state.carbs += 5
                         handleDebouncedInput()
                     }) {
-                        Text("+5g")
+                        Text("+5")
                             .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 9)
                             .padding(.vertical, 6)
                             .background(Color.blue.opacity(0.15))
                             .foregroundColor(.blue)
@@ -210,9 +260,9 @@ extension Treatments {
                         state.carbs += 10
                         handleDebouncedInput()
                     }) {
-                        Text("+10g")
+                        Text("+10")
                             .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 9)
                             .padding(.vertical, 6)
                             .background(Color.blue.opacity(0.15))
                             .foregroundColor(.blue)
@@ -283,15 +333,237 @@ extension Treatments {
             }
         }
 
+
+        @ViewBuilder private var timeRow: some View {
+            HStack {
+                // Semi-hacky workaround to make sure the List renders the horizontal divider properly between the `Time` and `Note` rows within the Section
+                HStack {
+                    Text("")
+                    Image(systemName: "clock").padding(.leading, -7)
+                }
+
+                Spacer()
+                if !pushed {
+                    Button {
+                        pushed = true
+                    } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
+                        .padding(.trailing, 5)
+                } else {
+                    Button { state.date = state.date.addingTimeInterval(-15.minutes.timeInterval) } label: { Image(systemName: "minus.circle") }.tint(.blue).buttonStyle(.borderless)
+
+                    DatePicker(
+                        "Time",
+                        selection: $state.date,
+                        displayedComponents: [.hourAndMinute]
+                    ).controlSize(.mini)
+                        .labelsHidden()
+                        .onChange(of: state.date) { _, _ in
+                            // Trigger simulation when date changes to update forecasts for backdated carbs
+                            Task {
+                                // `updateForecasts()` does update the `simulatedDetermination` of type `Determination?` var on the main thread, so I can use this to pass its cob value into the bolus calc manager
+                                await state.updateForecasts()
+                                state.insulinCalculated = await state.calculateInsulin()
+                            }
+                        }
+                    Button {
+                        state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
+                    } label: { Image(systemName: "plus.circle") }.tint(.blue).buttonStyle(.borderless)
+                }
+            }
+        }
+
+        @ViewBuilder private var doseBanners: some View {
+            // Tough Meal auto-suggestion banner
+            if state.toughMeals, state.toughMealAutoSuggested, !state.useToughMeal {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("High fat & protein meal detected")
+                            .font(.footnote.bold())
+                        Text(
+                            "This meal has \(NSDecimalNumber(decimal: state.fat + state.protein))g combined fat & protein. Enable Tough Meal for extended coverage?"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Enable") {
+                        state.useToughMeal = true
+                        state.evaluateToughMealGates()
+                    }
+                    .font(.footnote.bold())
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                }
+                .padding(.vertical, 4)
+            }
+
+            // Tough Meal high BG warning
+            if state.toughMealHighBGWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("High Starting BG")
+                            .font(.footnote.bold())
+                        Text(
+                            "BG is \(NSDecimalNumber(decimal: state.currentBG)) mg/dL. Consider a correction first. Tough Meal works best when starting in range."
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            // Tough Meal high IOB warning
+            if state.toughMealHighIOBWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(.yellow)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Active Insulin Present")
+                            .font(.footnote.bold())
+                        Text(
+                            "IOB is \(NSDecimalNumber(decimal: state.iob))u. Enhanced delivery will activate once active insulin decreases."
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if state.fattyMeals || state.sweetMeals || state.toughMeals {
+                HStack(spacing: 10) {
+                    if state.fattyMeals {
+                        Toggle(isOn: $state.useFattyMealCorrectionFactor) {
+                            Text("Reduced Bolus")
+                        }
+                        .toggleStyle(RadioButtonToggleStyle())
+                        .font(.footnote)
+                        .onChange(of: state.useFattyMealCorrectionFactor) {
+                            Task {
+                                state.insulinCalculated = await state.calculateInsulin()
+                                if state.useFattyMealCorrectionFactor {
+                                    state.useSuperBolus = false
+                                }
+                            }
+                        }
+                    }
+                    if state.sweetMeals {
+                        Toggle(isOn: $state.useSuperBolus) {
+                            Text("Super Bolus")
+                        }
+                        .toggleStyle(RadioButtonToggleStyle())
+                        .font(.footnote)
+                        .onChange(of: state.useSuperBolus) {
+                            Task {
+                                state.insulinCalculated = await state.calculateInsulin()
+                                if state.useSuperBolus {
+                                    state.useFattyMealCorrectionFactor = false
+                                }
+                            }
+                        }
+                    }
+                    if state.toughMeals {
+                        Toggle(isOn: $state.useToughMeal) {
+                            Text("Tough Meal")
+                        }
+                        .toggleStyle(RadioButtonToggleStyle())
+                        .font(.footnote)
+                        .onChange(of: state.useToughMeal) {
+                            state.evaluateToughMealGates()
+                        }
+                    }
+                }
+            }
+        }
+
+        @ViewBuilder private var recommendationAndBolus: some View {
+            HStack {
+                HStack {
+                    Text("Recommendation")
+                    Button(action: {
+                        state.showInfo.toggle()
+                    }, label: {
+                        Image(systemName: "info.circle")
+                    })
+                        .foregroundStyle(.blue)
+                        .buttonStyle(PlainButtonStyle())
+                }
+                Spacer()
+                Button {
+                    state.amount = state.insulinCalculated
+                } label: {
+                    HStack {
+                        Text(
+                            formatter
+                                .string(from: Double(state.insulinCalculated) as NSNumber) ?? ""
+                        )
+
+                        Text(
+                            String(
+                                localized:
+                                " U",
+                                comment: "Unit in number of units delivered (keep the space character!)"
+                            )
+                        ).foregroundColor(.secondary)
+                    }
+                }
+                .disabled(state.insulinCalculated == 0 || state.amount == state.insulinCalculated)
+                .buttonStyle(.bordered).padding(.trailing, -10)
+            }
+
+            HStack {
+                Text("Bolus")
+                Spacer()
+                TextFieldWithToolBar(
+                    text: $state.amount,
+                    placeholder: "0",
+                    textColor: colorScheme == .dark ? .white : .blue,
+                    maxLength: 5,
+                    numberFormatter: formatter,
+                    showArrows: true,
+                    previousTextField: { focusedField = previousField(from: .bolus) },
+                    nextTextField: { focusedField = nextField(from: .bolus) },
+                    unitsText: String(localized: "U", comment: "Units for bolus amount")
+                ).focused($focusedField, equals: .bolus)
+                    .onChange(of: state.amount) {
+                        Task {
+                            await state.updateForecasts()
+                        }
+                    }
+            }
+        }
+
+        @ViewBuilder private var externalRow: some View {
+            HStack {
+                Text("External Insulin")
+                Spacer()
+                Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
+            }
+        }
+
         var body: some View {
             ZStack(alignment: .center) {
                 VStack {
                     List {
                         Section {
-                            ForecastChart(state: state)
-                                .padding(.vertical)
-                        }.listRowBackground(Color.chart)
+                            Picker("", selection: $tab) {
+                                ForEach(TreatmentTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
 
+                        if tab == .meal {
+                            mealSection
+                        }
+
+                        if tab == .carbs {
                         // SmartSense sensitivity widget
                         if state.smartSenseEnabled, let result = state.smartSenseResult {
                             Section {
@@ -323,9 +595,7 @@ extension Treatments {
                             .listRowInsets(EdgeInsets())
                         }
 
-                        ateSection
-
-                        Section {
+                            Section {
                             carbsTextField()
 
                             if state.useFPUconversion {
@@ -349,44 +619,7 @@ extension Treatments {
                                 }
                             }
 
-                            // Time
-                            HStack {
-                                // Semi-hacky workaround to make sure the List renders the horizontal divider properly between the `Time` and `Note` rows within the Section
-                                HStack {
-                                    Text("")
-                                    Image(systemName: "clock").padding(.leading, -7)
-                                }
-
-                                Spacer()
-                                if !pushed {
-                                    Button {
-                                        pushed = true
-                                    } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
-                                        .padding(.trailing, 5)
-                                } else {
-                                    Button { state.date = state.date.addingTimeInterval(-15.minutes.timeInterval) }
-                                    label: { Image(systemName: "minus.circle") }.tint(.blue).buttonStyle(.borderless)
-
-                                    DatePicker(
-                                        "Time",
-                                        selection: $state.date,
-                                        displayedComponents: [.hourAndMinute]
-                                    ).controlSize(.mini)
-                                        .labelsHidden()
-                                        .onChange(of: state.date) { _, _ in
-                                            // Trigger simulation when date changes to update forecasts for backdated carbs
-                                            Task {
-                                                // `updateForecasts()` does update the `simulatedDetermination` of type `Determination?` var on the main thread, so I can use this to pass its cob value into the bolus calc manager
-                                                await state.updateForecasts()
-                                                state.insulinCalculated = await state.calculateInsulin()
-                                            }
-                                        }
-                                    Button {
-                                        state.date = state.date.addingTimeInterval(15.minutes.timeInterval)
-                                    }
-                                    label: { Image(systemName: "plus.circle") }.tint(.blue).buttonStyle(.borderless)
-                                }
-                            }
+                                timeRow
 
                             // Notes
                             HStack {
@@ -397,179 +630,33 @@ extension Treatments {
                                     maxLength: 25
                                 )
                             }
-                        }.listRowBackground(Color.chart)
+                            }.listRowBackground(Color.chart)
+                        }
 
-                        Section {
-                            // Tough Meal auto-suggestion banner
-                            if state.toughMeals, state.toughMealAutoSuggested, !state.useToughMeal {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .foregroundStyle(.orange)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("High fat & protein meal detected")
-                                            .font(.footnote.bold())
-                                        Text(
-                                            "This meal has \(NSDecimalNumber(decimal: state.fat + state.protein))g combined fat & protein. Enable Tough Meal for extended coverage?"
-                                        )
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Button("Enable") {
-                                        state.useToughMeal = true
-                                        state.evaluateToughMealGates()
-                                    }
-                                    .font(.footnote.bold())
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.orange)
+                        if tab == .rescue {
+                            rescueSection
+                        } else {
+                            // The last hours and the forecast with this dose, on every tab that can give insulin.
+                            Section {
+                                ForecastChart(state: state, chartHeight: 70)
+                                    .padding(.vertical, 2)
+                            }.listRowBackground(Color.chart)
+
+                            Section {
+                                if tab == .carbs {
+                                    doseBanners
                                 }
-                                .padding(.vertical, 4)
-                            }
-
-                            // Tough Meal high BG warning
-                            if state.toughMealHighBGWarning {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .foregroundStyle(.red)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("High Starting BG")
-                                            .font(.footnote.bold())
-                                        Text(
-                                            "BG is \(NSDecimalNumber(decimal: state.currentBG)) mg/dL. Consider a correction first. Tough Meal works best when starting in range."
-                                        )
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    }
+                                recommendationAndBolus
+                                if tab != .carbs {
+                                    timeRow
                                 }
-                                .padding(.vertical, 4)
-                            }
-
-                            // Tough Meal high IOB warning
-                            if state.toughMealHighIOBWarning {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "info.circle.fill")
-                                        .foregroundStyle(.yellow)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Active Insulin Present")
-                                            .font(.footnote.bold())
-                                        Text(
-                                            "IOB is \(NSDecimalNumber(decimal: state.iob))u. Enhanced delivery will activate once active insulin decreases."
-                                        )
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    }
+                                if tab != .meal {
+                                    externalRow
                                 }
-                                .padding(.vertical, 4)
-                            }
+                            }.listRowBackground(Color.chart)
 
-                            if state.fattyMeals || state.sweetMeals || state.toughMeals {
-                                HStack(spacing: 10) {
-                                    if state.fattyMeals {
-                                        Toggle(isOn: $state.useFattyMealCorrectionFactor) {
-                                            Text("Reduced Bolus")
-                                        }
-                                        .toggleStyle(RadioButtonToggleStyle())
-                                        .font(.footnote)
-                                        .onChange(of: state.useFattyMealCorrectionFactor) {
-                                            Task {
-                                                state.insulinCalculated = await state.calculateInsulin()
-                                                if state.useFattyMealCorrectionFactor {
-                                                    state.useSuperBolus = false
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if state.sweetMeals {
-                                        Toggle(isOn: $state.useSuperBolus) {
-                                            Text("Super Bolus")
-                                        }
-                                        .toggleStyle(RadioButtonToggleStyle())
-                                        .font(.footnote)
-                                        .onChange(of: state.useSuperBolus) {
-                                            Task {
-                                                state.insulinCalculated = await state.calculateInsulin()
-                                                if state.useSuperBolus {
-                                                    state.useFattyMealCorrectionFactor = false
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if state.toughMeals {
-                                        Toggle(isOn: $state.useToughMeal) {
-                                            Text("Tough Meal")
-                                        }
-                                        .toggleStyle(RadioButtonToggleStyle())
-                                        .font(.footnote)
-                                        .onChange(of: state.useToughMeal) {
-                                            state.evaluateToughMealGates()
-                                        }
-                                    }
-                                }
-                            }
-
-                            HStack {
-                                HStack {
-                                    Text("Recommendation")
-                                    Button(action: {
-                                        state.showInfo.toggle()
-                                    }, label: {
-                                        Image(systemName: "info.circle")
-                                    })
-                                        .foregroundStyle(.blue)
-                                        .buttonStyle(PlainButtonStyle())
-                                }
-                                Spacer()
-                                Button {
-                                    state.amount = state.insulinCalculated
-                                } label: {
-                                    HStack {
-                                        Text(
-                                            formatter
-                                                .string(from: Double(state.insulinCalculated) as NSNumber) ?? ""
-                                        )
-
-                                        Text(
-                                            String(
-                                                localized:
-                                                " U",
-                                                comment: "Unit in number of units delivered (keep the space character!)"
-                                            )
-                                        ).foregroundColor(.secondary)
-                                    }
-                                }
-                                .disabled(state.insulinCalculated == 0 || state.amount == state.insulinCalculated)
-                                .buttonStyle(.bordered).padding(.trailing, -10)
-                            }
-
-                            HStack {
-                                Text("Bolus")
-                                Spacer()
-                                TextFieldWithToolBar(
-                                    text: $state.amount,
-                                    placeholder: "0",
-                                    textColor: colorScheme == .dark ? .white : .blue,
-                                    maxLength: 5,
-                                    numberFormatter: formatter,
-                                    showArrows: true,
-                                    previousTextField: { focusedField = previousField(from: .bolus) },
-                                    nextTextField: { focusedField = nextField(from: .bolus) },
-                                    unitsText: String(localized: "U", comment: "Units for bolus amount")
-                                ).focused($focusedField, equals: .bolus)
-                                    .onChange(of: state.amount) {
-                                        Task {
-                                            await state.updateForecasts()
-                                        }
-                                    }
-                            }
-
-                            HStack {
-                                Text("External Insulin")
-                                Spacer()
-                                Toggle("", isOn: $state.externalInsulin).toggleStyle(CheckboxToggleStyle())
-                            }
-                        }.listRowBackground(Color.chart)
-
-                        treatmentButton
+                            treatmentButton
+                        }
                     }
                     .listSectionSpacing(sectionSpacing)
                 }
@@ -593,39 +680,8 @@ extension Treatments {
                         Text("Close")
                     }
                 }
-                if state.displayPresets {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: {
-                            showPresetSheet = true
-                        }, label: {
-                            HStack {
-                                Text("Presets")
-                                Image(systemName: "plus")
-                            }
-                        })
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: {
-                        showSavedMealSheet = true
-                    }, label: {
-                        HStack {
-                            Text("Meals")
-                            Image(systemName: "bookmark")
-                        }
-                    })
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: {
-                        showRescueSheet = true
-                    }, label: {
-                        HStack {
-                            Text("Rescue")
-                            Image(systemName: "shield.fill")
-                        }
-                    })
-                    .tint(.red)
-                }
+                // Rescue is a tab now; the stock "Presets" and the older "Meals" buttons are gone:
+                // a meal is one thing, the saved meals on the Meal tab.
             })
             .onAppear {
                 configureView {
@@ -638,6 +694,9 @@ extension Treatments {
                         showFatProteinOrderBanner = true
                     }
                 }
+                // After configureView: the page's own services are only there once it has run.
+                rescueList = resolver.resolve(SettingsManager.self)?.settings.rescuePresets ?? []
+                state.reloadAtePresets()
             }
             .onDisappear {
                 state.isActive = false
@@ -662,6 +721,36 @@ extension Treatments {
             }
             .sheet(isPresented: $showRescueSheet) {
                 RescueCarbsSheet()
+            }
+            .sheet(item: $rescuePick) { pick in
+                RescueCarbsSheet(initialPreset: pick.preset, initialCarbs: pick.grams)
+            }
+            .sheet(item: $rescueEditing) { preset in
+                RescuePresetEditSheet(preset: preset) { saveRescue($0) }
+            }
+            .sheet(isPresented: $showRescueAdd) {
+                RescuePresetEditSheet(preset: nil) { saveRescue($0) }
+            }
+            .sheet(isPresented: $showSavedMeals, onDismiss: { state.reloadAtePresets() }) {
+                SavedMealsSheet { meal in
+                    state.ateStrategyOnce = nil
+                    state.atePresetId = meal.id
+                    newMealMode = false
+                }
+            }
+            .sheet(
+                isPresented: Binding(get: { mealPageId != nil }, set: { if !$0 { mealPageId = nil } }),
+                onDismiss: {
+                    state.reloadAtePresets()
+                    Task { await state.ateSelectionChanged() }
+                }
+            ) {
+                NavigationStack {
+                    MealPageView(mealId: mealPageId ?? "", onUseOnce: { letter in
+                        state.ateStrategyOnce = letter
+                        mealPageId = nil
+                    })
+                }
             }
             .alert("Error while processing Treatment", isPresented: $state.showDeterminationFailureAlert) {
                 Button("OK", role: .cancel) {
@@ -705,15 +794,56 @@ extension Treatments {
             } message: {
                 Text("Please configure your Claude API key in Settings → AI Insights → API Configuration to use Photo Carb Estimation.")
             }
+            .fullScreenCover(isPresented: $showMealCamera) {
+                AIInsightsConfig.ImagePicker(
+                    image: $mealPhoto,
+                    sourceType: UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+                )
+                .ignoresSafeArea()
+            }
+            .onChange(of: mealPhoto) { _, image in
+                if let image { mealPhotoTaken(image) }
+            }
             .sheet(isPresented: $showPhotoCarbSheet) {
+                NavigationStack {
                 AIInsightsConfig.PhotoCarbEstimateView(
                     state: aiInsightsState,
                     onAcceptCarbs: { carbs in
-                        state.carbs = carbs
-                        handleDebouncedInput()
-                    }
+                        keepPhoto()
+                        // On a saved meal the photo is a second opinion: the meal's own dosing stays.
+                        if state.atePresetId == nil || tab != .meal {
+                            state.carbs = carbs
+                            handleDebouncedInput()
+                        }
+                    },
+                    onPickMeal: presetsOn && state.atePresetId == nil ? pickFromPhoto : nil,
+                    onKeepPhotoOnly: { keepPhoto() }
                 )
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { showPhotoCarbSheet = false }
+                    }
+                }
+                }
             }
+        }
+
+        /// The photo looked like a saved meal and that meal was chosen.
+        private func pickFromPhoto(_ meal: MealPreset) {
+            keepPhoto()
+            state.ateStrategyOnce = nil
+            state.atePresetId = meal.id
+            newMealMode = false
+            tab = .meal
+        }
+
+        /// Keeps the photo just taken with this meal, with what it estimated.
+        private func keepPhoto() {
+            guard let image = aiInsightsState.selectedFoodImage else { return }
+            state.keepAtePhoto(
+                image,
+                grams: aiInsightsState.carbEstimateResult.map { Double(truncating: $0.totalCarbs as NSNumber) }
+            )
         }
 
         var progressText: ProgressText {
@@ -927,38 +1057,371 @@ extension Treatments {
             case (false, false, true):
                 return Text("Log FPU")
             default:
-                return Text(state.ateSize != nil ? "Log Ate Label" : "Continue Without Treatment")
+                return Text(state.ateSize != nil || state.atePresetId != nil ? "Log Ate Label" : "Continue Without Treatment")
             }
         }
 
-        /// "Ate": one size and one speed, each a tap to select and a tap again to clear.
-        /// A label for the record; carbs and dose are still entered below as before.
-        private var ateSection: some View {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: "fork.knife")
-                            .foregroundStyle(.orange)
-                        Text("Ate")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(ateSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        private var presetsOn: Bool { MealPresetConfig.enabled && MealPlanConfig.suggestEnabled }
+
+        private func mealPill(_ text: String, on: Bool = false) -> some View {
+            Text(text)
+                .font(.subheadline)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color.accentColor : Color(.tertiarySystemFill)))
+                .foregroundStyle(on ? Color.white : Color.primary)
+        }
+
+        /// Meal tab: straight to the camera. The photo is kept with the meal and the estimate
+        /// arrives a few seconds later; nothing has to be decided on another screen.
+        private func openPhoto() {
+            mealPhoto = nil
+            showMealCamera = true
+        }
+
+        /// What to ask besides the carbs, so a new meal's size and speed can be filled in.
+        private static let photoAsk =
+            "Also give, each on a line of its own: FAT_GRAMS: number, PROTEIN_GRAMS: number, ABSORPTION: fast, normal or slow (slow when fat plus protein is high or the meal is large and mixed; fast for mostly sugar or refined starch with little fat)."
+
+        /// The photo was taken: keep it, then fetch the estimate in the background.
+        private func mealPhotoTaken(_ image: UIImage) {
+            state.keepAtePhoto(image, grams: nil)
+            photoNote = nil
+            photoMatch = nil
+            guard AIInsightsConfig.Config.isAPIKeyConfigured else {
+                photoNote = "Photo kept. No estimate: the Claude API key is not set (Settings > AI Insights)."
+                return
+            }
+            photoPending = true
+            Task { @MainActor in
+                aiInsightsState.selectedFoodImage = image
+                aiInsightsState.foodDescription = Self.photoAsk
+                await aiInsightsState.estimateCarbsFromPhoto()
+                aiInsightsState.foodDescription = ""
+                photoPending = false
+                guard let result = aiInsightsState.carbEstimateResult else {
+                    photoNote = "Photo kept. The estimate did not come back" + (aiInsightsState.carbEstimateError.map { ": \($0)" } ?? ".")
+                    return
+                }
+                let grams = Double(truncating: result.totalCarbs as NSNumber)
+                state.atePhotoGrams = grams
+                let raw = result.rawResponse.lowercased()
+                var speed = "normal"
+                if let range = raw.range(of: "absorption:") {
+                    let tail = raw[range.upperBound...].prefix(20)
+                    if tail.contains("slow") { speed = "slow" } else if tail.contains("fast") { speed = "fast" }
+                }
+                // A new meal: the photo picks the nearest size and the speed. Both stay yours to change.
+                if state.atePresetId == nil {
+                    let sizes = ["small", "medium", "large"]
+                    let nearest = sizes.min {
+                        abs(Double(truncating: state.ateSizeCarbs($0) as NSNumber) - grams)
+                            < abs(Double(truncating: state.ateSizeCarbs($1) as NSNumber) - grams)
+                    } ?? "medium"
+                    state.ateSize = nearest
+                    state.ateSpeed = speed
+                    photoNote = "Photo: about \(Int(grams.rounded())) g, \(speed). Set to \(nearest), \(speed); change either if you disagree."
+                    let text = (result.items.map(\.name).joined(separator: " ") + " " + (result.notes ?? "")).lowercased()
+                    photoMatch = presetsOn ? MealPresetStore.shared.all.first { meal in
+                        let name = meal.name.lowercased().trimmingCharacters(in: .whitespaces)
+                        return name.count >= 4 && text.contains(name)
+                    } : nil
+                }
+            }
+        }
+
+        private func strategyLine(_ preset: MealPreset) -> String {
+            guard preset.allStrategies.count > 1 else { return preset.usedText }
+            let which = state.ateStrategyOnce != nil ? "this meal only" : "default"
+            return "Strategy \(preset.currentLetter) (\(which)) · \(preset.usedText)"
+        }
+
+        /// The chosen saved meal: its photo button, which strategy doses it, and the way to its page.
+        @ViewBuilder private func chosenMealLine(_ preset: MealPreset) -> some View {
+            HStack(spacing: 10) {
+                Button {
+                    openPhoto()
+                } label: {
+                    if let file = state.atePhotoFile,
+                       let image = UIImage(contentsOfFile: MealPresetStore.photoFolder.appendingPathComponent(file).path)
+                    {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                    } else {
+                        VStack(spacing: 2) {
+                            Image(systemName: "camera")
+                            Text("Photo").font(.system(size: 9))
+                        }
+                        .frame(width: 46, height: 46)
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3])))
                     }
-                    ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
-                    ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                }
+                .buttonStyle(.borderless)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Image(systemName: preset.starred ? "star.fill" : "fork.knife")
+                            .font(.caption)
+                            .foregroundStyle(preset.starred ? Color.yellow : Color.secondary)
+                        Text(preset.name).font(.subheadline.weight(.semibold))
+                    }
+                    Text(strategyLine(preset))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Details") { mealPageId = preset.id }
+                    .font(.subheadline)
+                    .buttonStyle(.borderless)
+                Button {
+                    state.ateStrategyOnce = nil
+                    state.atePresetId = nil
+                    state.atePhotoFile = nil
+                    state.atePhotoGrams = nil
+                    photoNote = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove this meal")
+            }
+            if photoPending {
+                Text("Estimating from the photo…").font(.caption).foregroundStyle(.secondary)
+            } else if state.atePhotoGrams == nil, let photoNote {
+                Text(photoNote).font(.caption).foregroundStyle(.secondary)
+            }
+            if let grams = state.atePhotoGrams {
+                let setGrams = Double(preset.carbsTotal)
+                HStack {
+                    Text("Photo says about \(Int(grams.rounded())) g. \(preset.name) is set at \(Int(setGrams)) g.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if setGrams > 0, grams < setGrams * 0.85, state.atePortion != "smaller" {
+                        Button("Use Smaller") { state.atePortion = "smaller" }.font(.caption).buttonStyle(.borderless)
+                    } else if setGrams > 0, grams > setGrams * 1.15, state.atePortion != "bigger" {
+                        Button("Use Bigger") { state.atePortion = "bigger" }.font(.caption).buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+
+        /// The Meal tab: a saved meal (starred chips, or the whole list), or a new one by size and
+        /// speed, with a photo for either.
+        private var mealSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    if presetsOn {
+                        if !state.atePresets.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(state.atePresets) { preset in
+                                        let isSelected = state.atePresetId == preset.id
+                                        Button {
+                                            state.ateStrategyOnce = nil
+                                            state.atePresetId = isSelected ? nil : preset.id
+                                            newMealMode = false
+                                        } label: {
+                                            Label(preset.name, systemImage: "star.fill")
+                                                .font(.subheadline)
+                                                .padding(.vertical, 8)
+                                                .padding(.horizontal, 12)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 8)
+                                                        .fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
+                                                )
+                                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
+                                }
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Button {
+                                showSavedMeals = true
+                            } label: { mealPill("All saved meals…") }
+                                .buttonStyle(.borderless)
+                            Button {
+                                state.ateStrategyOnce = nil
+                                state.atePresetId = nil
+                                newMealMode = true
+                            } label: { mealPill("New meal…", on: newMealMode && state.atePresetId == nil) }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                    if let preset = state.atePreset {
+                        chosenMealLine(preset)
+                        ateChipRow(["smaller", "usual", "bigger"], selection: $state.atePortion)
+                    } else if !presetsOn || newMealMode {
+                        Button {
+                            openPhoto()
+                        } label: {
+                            HStack {
+                                Image(systemName: state.atePhotoFile == nil ? "camera" : "checkmark.circle.fill")
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(state.atePhotoFile == nil ? "Take a photo" : "Photo kept with this meal")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(
+                                        photoPending ? "Estimating from the photo…"
+                                            : (photoNote ?? "picks a size and speed for you, and is kept with the meal")
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        if let match = photoMatch {
+                            Button {
+                                state.ateSize = nil
+                                state.ateSpeed = nil
+                                state.ateStrategyOnce = nil
+                                state.atePresetId = match.id
+                                newMealMode = false
+                                photoMatch = nil
+                            } label: {
+                                mealPill("Looks like \(match.name): use it", on: true)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
+                        ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                        if presetsOn {
+                            TextField("Name it to save it (optional)", text: $state.ateNewName)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.subheadline)
+                        }
+                    }
+                    Text(ateSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
+                .onChange(of: state.atePresetId) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
+                .onChange(of: state.ateStrategyOnce) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
+                .onChange(of: state.atePortion) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
+                // A size fills in its carbs and the recommended bolus (stage 2 on); a slow label
+                // changes how many carbs count now. Either way the recommendation is redone.
+                .onChange(of: state.ateSpeed) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
+                .onChange(of: state.ateSize) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+
+        private func saveRescue(_ preset: RescuePreset) {
+            var settings = state.settingsManager.settings
+            if let index = settings.rescuePresets.firstIndex(where: { $0.id == preset.id }) {
+                settings.rescuePresets[index] = preset
+            } else {
+                settings.rescuePresets.append(preset)
+            }
+            state.settingsManager.settings = settings
+            rescueList = settings.rescuePresets
+        }
+
+        private func deleteRescue(_ preset: RescuePreset) {
+            var settings = state.settingsManager.settings
+            settings.rescuePresets.removeAll { $0.id == preset.id }
+            state.settingsManager.settings = settings
+            rescueList = settings.rescuePresets
+        }
+
+        /// The Rescue tab: log a rescue food or an amount, and add or edit the foods here.
+        @ViewBuilder private var rescueSection: some View {
+            Section(
+                header: Text("Rescue foods"),
+                footer: Text(
+                    "Tap a food or an amount to log it. Rescue carbs are not counted or dosed. Starred foods are on the watch. Swipe a food to delete it."
+                )
+            ) {
+                ForEach(rescueList) { preset in
+                    HStack {
+                        Button {
+                            rescuePick = RescuePick(preset: preset, grams: nil)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(preset.emoji ?? "🍬")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.name).foregroundStyle(Color.primary)
+                                    Text("\(NSDecimalNumber(decimal: preset.carbs).intValue) g" + (preset.onWatch ? " · starred" : ""))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        Button("Edit") { rescueEditing = preset }
+                            .buttonStyle(.borderless)
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            deleteRescue(preset)
+                        } label: { Label("Delete", systemImage: "trash") }
+                    }
+                }
+                HStack(spacing: 8) {
+                    ForEach([10, 15, 20, 30], id: \.self) { grams in
+                        Button {
+                            rescuePick = RescuePick(preset: nil, grams: Decimal(grams))
+                        } label: {
+                            Text("\(grams) g")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemFill)))
+                                .foregroundStyle(Color.primary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Button {
+                    showRescueAdd = true
+                } label: { Label("Add a rescue food", systemImage: "plus") }
             }
             .listRowBackground(Color.chart)
         }
 
         private var ateSummary: String {
+            if let preset = state.atePreset, let split = state.atePresetSplit {
+                let later = Int(split.later.reduce(0.0) { $0 + $1.grams }.rounded())
+                let tail = later > 0
+                    ? (MealPlanConfig.autoEnabled ? ", \(later) g entered later" : ", \(later) g later recorded only")
+                    : ""
+                return "\(Int(split.now)) g now" + tail + " · " + preset.usedText
+            }
             if let size = state.ateSize {
+                if let split = state.slowMealSplit {
+                    let later = Int(split.later.reduce(0.0) { $0 + $1.grams }.rounded())
+                    return "slow: \(Int(split.now)) g now, \(later) g entered later"
+                }
+                if MealPlanConfig.suggestEnabled {
+                    let grams = Int(truncating: state.ateSizeCarbs(size) as NSNumber)
+                    let changed = state.carbs != state.ateFilledCarbs || state.amount != state.ateFilledBolus
+                    return "\(size): \(grams) g" + (changed ? ", changed by you" : ", bolus as recommended")
+                }
                 return "label: \(size), \(state.ateSpeed ?? "normal")"
             }
-            return state.ateSpeed != nil ? "pick a size too" : "label only, no dose"
+            if state.ateSpeed != nil { return "pick a size too" }
+            if presetsOn, !newMealMode { return "pick a saved meal, or New meal" }
+            return MealPlanConfig.suggestEnabled ? "pick a size to fill in carbs and bolus" : "label only, no dose"
         }
 
         private func ateChipRow(_ options: [String], selection: Binding<String?>) -> some View {
@@ -1038,5 +1501,669 @@ extension Treatments {
                 .foregroundColor(.gray.opacity(0.65))
                 .padding(.vertical)
         }
+    }
+}
+
+/// A rescue food or a plain amount picked on the Rescue tab.
+struct RescuePick: Identifiable {
+    let id = UUID()
+    let preset: RescuePreset?
+    let grams: Decimal?
+}
+
+/// Every change to a saved meal goes to the record, with the whole list as it then stands,
+/// so the dashboard shows the same foods and strategies as the phone.
+enum FoodLog {
+    static func changed(
+        _ action: String,
+        meal: MealPreset,
+        strategy: String? = nil,
+        changes: [String] = [],
+        source: String = "phone"
+    ) {
+        var slim = MealPresetStore.shared.presets
+        for index in slim.indices {
+            slim[index].useLog = slim[index].useLog.map { Array($0.suffix(10)) }
+            // The tags as they stand, worked out where not set, so the dashboard shows the same.
+            slim[index].size = slim[index].sizeTag
+            slim[index].speed = slim[index].speedTag
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let list = (try? encoder.encode(slim)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .foodChanged,
+            timestamp: Date(),
+            windowId: nil,
+            payload: [
+                "action": .string(action),
+                "meal": .string(meal.name),
+                "mealId": .string(meal.id),
+                "strategy": .string(strategy ?? meal.currentLetter),
+                "changes": .string(changes.joined(separator: "; ")),
+                "source": .string(source),
+                "list": .string(list)
+            ]
+        ))
+    }
+}
+
+struct MealReading: Identifiable {
+    let date: Date
+    let value: Double
+    var id: Date { date }
+}
+
+enum MealGlucose {
+    /// Glucose readings since a date, oldest first.
+    static func load(since: Date) async -> [MealReading] {
+        let context = CoreDataStack.shared.newTaskContext()
+        guard let results = try? await CoreDataStack.shared.fetchEntitiesAsync(
+            ofType: GlucoseStored.self,
+            onContext: context,
+            predicate: NSPredicate(format: "date >= %@", since as NSDate),
+            key: "date",
+            ascending: true
+        ) else { return [] }
+        return await context.perform { () -> [MealReading] in
+            guard let rows = results as? [GlucoseStored] else { return [] }
+            return rows.compactMap { row in
+                guard let date = row.date else { return nil }
+                return MealReading(date: date, value: Double(row.glucose))
+            }
+        }
+    }
+}
+
+/// Meal tab > All saved meals: starred, eaten in the last 7 days, everything else.
+struct SavedMealsSheet: View {
+    let onPick: (MealPreset) -> Void
+
+    @Environment(\.dismiss) var dismiss
+    @State var meals: [MealPreset] = MealPresetStore.shared.all
+    @State var search = ""
+    @State var openId = ""
+    @State var showOpen = false
+
+    init(onPick: @escaping (MealPreset) -> Void) {
+        self.onPick = onPick
+    }
+
+    private func shown(_ list: [MealPreset]) -> [MealPreset] {
+        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
+        return query.isEmpty ? list : list.filter { $0.name.lowercased().contains(query) }
+    }
+
+    private func lastEaten(_ meal: MealPreset) -> Date {
+        meal.useLog?.last?.date ?? .distantPast
+    }
+
+    private var weekAgo: Date { Date().addingTimeInterval(-7 * 24 * 3600) }
+    private var starred: [MealPreset] { shown(meals.filter(\.starred)) }
+    private var recent: [MealPreset] {
+        shown(meals.filter { !$0.starred && lastEaten($0) >= weekAgo }).sorted { lastEaten($0) > lastEaten($1) }
+    }
+
+    private var rest: [MealPreset] { shown(meals.filter { !$0.starred && lastEaten($0) < weekAgo }) }
+
+    private func detail(_ meal: MealPreset) -> String {
+        var text = "\(meal.carbsNow) g now"
+        if meal.carbsLater > 0 { text += ", \(meal.carbsLater) g later" }
+        if meal.allStrategies.count > 1 { text += " · \(meal.currentLetter)" }
+        return text + " · \(meal.sizeTag), \(meal.speedTag) · " + meal.usedText
+    }
+
+    private func reload() { meals = MealPresetStore.shared.all }
+
+    private func row(_ meal: MealPreset) -> some View {
+        Button {
+            onPick(meal)
+            dismiss()
+        } label: {
+            HStack {
+                Image(systemName: meal.starred ? "star.fill" : "fork.knife")
+                    .foregroundStyle(meal.starred ? Color.yellow : Color.secondary)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(meal.name).foregroundStyle(Color.primary)
+                    Text(detail(meal)).font(.caption).foregroundStyle(Color.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                openId = meal.id
+                showOpen = true
+            } label: { Label("Details", systemImage: "info.circle") }
+            Button {
+                var changed = meal
+                changed.starred.toggle()
+                MealPresetStore.shared.save(changed)
+                reload()
+            } label: { Label(meal.starred ? "Remove the star" : "Star", systemImage: "star") }
+            Button(role: .destructive) {
+                MealPresetStore.shared.remove(meal.id)
+                FoodLog.changed("deleted", meal: meal)
+                reload()
+            } label: { Label("Delete", systemImage: "trash") }
+        }
+        .swipeActions(edge: .trailing) {
+            Button {
+                openId = meal.id
+                showOpen = true
+            } label: { Label("Details", systemImage: "info.circle") }
+                .tint(.blue)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !starred.isEmpty {
+                    Section(header: Text("Starred")) { ForEach(starred) { row($0) } }
+                        .listRowBackground(Color.chart)
+                }
+                if !recent.isEmpty {
+                    Section(header: Text("Eaten in the last 7 days")) { ForEach(recent) { row($0) } }
+                        .listRowBackground(Color.chart)
+                }
+                if !rest.isEmpty {
+                    Section(header: Text("Everything else")) { ForEach(rest) { row($0) } }
+                        .listRowBackground(Color.chart)
+                }
+                Section(
+                    footer: Text(
+                        "Tap a meal to choose it. Swipe it, or press and hold, for its page with the dosing strategies, and to star or delete it. A new meal is saved from the Meal tab by giving it a name."
+                    )
+                ) {
+                    NavigationLink(destination: PhotoAgainstYouView()) {
+                        Label("Photo against you", systemImage: "camera").foregroundStyle(Color.primary)
+                    }
+                }
+                .listRowBackground(Color.chart)
+            }
+            .searchable(text: $search, prompt: "Search your foods")
+            .trioSettingsBackground()
+            .navigationTitle("Saved meals")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .navigationDestination(isPresented: $showOpen) {
+                MealPageView(mealId: openId, onUseOnce: nil)
+            }
+            .onChange(of: showOpen) { _, open in
+                if !open { reload() }
+            }
+        }
+    }
+}
+
+/// What the photo said against what was entered, meal by meal.
+struct PhotoAgainstYouView: View {
+    @State var log: [MealPhotoRecord] = MealPresetStore.shared.photoLog.reversed()
+
+    init() {}
+
+    private var average: String {
+        guard !log.isEmpty else { return "" }
+        let gap = log.reduce(0.0) { $0 + ($1.photoGrams - $1.enteredGrams) } / Double(log.count)
+        let grams = Int(abs(gap).rounded())
+        return grams == 0 ? "On average the photo and you agree." :
+            "On average the photo is \(grams) g \(gap < 0 ? "under" : "over") you."
+    }
+
+    var body: some View {
+        List {
+            if log.isEmpty {
+                Text("No meals with a photo yet. Take a photo on the Meal tab; what it estimated and what you entered are both kept here.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.chart)
+            } else {
+                Section(footer: Text("Which of the two was closer to how the meal went is worked out on the dashboard.")) {
+                    Text("\(log.count) meal\(log.count == 1 ? "" : "s") with both numbers. " + average)
+                        .font(.footnote)
+                }
+                .listRowBackground(Color.chart)
+                Section(header: Text("Photo · you")) {
+                    ForEach(log) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.meal)
+                                Text(item.date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(Int(item.photoGrams.rounded()))").foregroundStyle(.secondary)
+                            Text("\(Int(item.enteredGrams.rounded())) g").fontWeight(.semibold)
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .trioSettingsBackground()
+        .navigationTitle("Photo against you")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One saved meal: what it did each time it was eaten, and its dosing strategies.
+struct MealPageView: View {
+    let mealId: String
+    let onUseOnce: ((String) -> Void)?
+
+    @Environment(\.dismiss) var dismiss
+    @State var meal: MealPreset?
+    @State var readings: [MealReading] = []
+    @State var useIndex = 0
+    @State var confirmDelete = false
+
+    init(mealId: String, onUseOnce: ((String) -> Void)?) {
+        self.mealId = mealId
+        self.onUseOnce = onUseOnce
+    }
+
+    private func reload() { meal = MealPresetStore.shared.find(mealId) }
+
+    /// Newest first.
+    private var uses: [MealUse] { (meal?.useLog ?? []).reversed() }
+
+    private func window(_ use: MealUse) -> [MealReading] {
+        let from = use.date.addingTimeInterval(-30 * 60)
+        let to = use.date.addingTimeInterval(8 * 3600)
+        return readings.filter { $0.date >= from && $0.date <= to }
+    }
+
+    private func dosed(_ use: MealUse) -> String {
+        var text = "\(Int(use.carbsNow)) g now"
+        if use.carbsLater > 0 { text += ", \(Int(use.carbsLater)) g later" }
+        text += ", " + String(format: "%.2f", use.units) + " U · " + use.outcomeText
+        return text
+    }
+
+    private func results(_ letter: String) -> String {
+        guard let meal else { return "" }
+        let all = meal.usesOf(letter)
+        let scored = all.filter(\.scored)
+        var text = all.isEmpty ? "not used yet" : (all.count == 1 ? "used once" : "used \(all.count) times")
+        if !scored.isEmpty {
+            let above = scored.reduce(0) { $0 + ($1.minutesAbove180 ?? 0) } / scored.count
+            let peaks = scored.compactMap(\.peak).map { Int($0) }
+            let lows = scored.filter { ($0.lowest ?? 100) < 70 }.count
+            text += " · \(above) min above 180 on average"
+            if let low = peaks.min(), let high = peaks.max() { text += low == high ? " · peak \(high)" : " · peaks \(low) to \(high)" }
+            text += lows == 0 ? " · no low" : " · \(lows) with a low"
+        }
+        return text
+    }
+
+    @ViewBuilder private func photos(_ meal: MealPreset) -> some View {
+        let withPhoto = uses.filter { $0.photo != nil }
+        if !withPhoto.isEmpty {
+            Section(header: Text("Photos")) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(withPhoto) { use in
+                            VStack(spacing: 3) {
+                                if let file = use.photo,
+                                   let image = UIImage(contentsOfFile: MealPresetStore.photoFolder.appendingPathComponent(file).path)
+                                {
+                                    Image(uiImage: image)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 96, height: 72)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                Text(use.date.formatted(.dateTime.day().month(.abbreviated)) + " · " + use.strategy)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .onTapGesture {
+                                if let index = uses.firstIndex(where: { $0.id == use.id }) { useIndex = index }
+                            }
+                        }
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+    }
+
+    @ViewBuilder private var history: some View {
+        if uses.isEmpty {
+            Section {
+                Text("Nothing logged with this meal yet. Its chart and results appear here after the first time.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .listRowBackground(Color.chart)
+        } else {
+            let use = uses[min(useIndex, uses.count - 1)]
+            let points = window(use)
+            Section(header: Text("How it went")) {
+                HStack {
+                    Text(use.date.formatted(date: .abbreviated, time: .shortened) + " · strategy " + use.strategy)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("‹ older") { useIndex = min(useIndex + 1, uses.count - 1) }
+                        .buttonStyle(.borderless)
+                        .disabled(useIndex >= uses.count - 1)
+                    Button("newer ›") { useIndex = max(useIndex - 1, 0) }
+                        .buttonStyle(.borderless)
+                        .disabled(useIndex == 0)
+                }
+                .font(.caption)
+                if points.count > 3 {
+                    Chart {
+                        RuleMark(y: .value("High", 180))
+                            .foregroundStyle(Color.secondary.opacity(0.5))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3]))
+                        RuleMark(x: .value("Meal", use.date))
+                            .foregroundStyle(Color.orange.opacity(0.6))
+                        ForEach(points) { point in
+                            LineMark(x: .value("Time", point.date), y: .value("Glucose", point.value))
+                        }
+                    }
+                    .chartYScale(domain: 50 ... max(220, (points.map(\.value).max() ?? 220) + 10))
+                    .frame(height: 140)
+                } else {
+                    Text("No glucose readings kept for this meal.").font(.footnote).foregroundStyle(.secondary)
+                }
+                Text(dosed(use)).font(.footnote)
+                if let photo = use.photoGrams {
+                    Text("Photo said about \(Int(photo.rounded())) g.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+    }
+
+    var body: some View {
+        Form {
+            if let meal {
+                Section {
+                    HStack {
+                        Label(meal.name, systemImage: meal.starred ? "star.fill" : "fork.knife").font(.headline)
+                        Spacer()
+                        Button(meal.starred ? "Starred" : "Star") {
+                            var changed = meal
+                            changed.starred.toggle()
+                            MealPresetStore.shared.save(changed)
+                            reload()
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    Text("meal · \(meal.sizeTag), \(meal.speedTag) · " + meal.usedText).font(.footnote).foregroundStyle(.secondary)
+                    NavigationLink(destination: MealDosingEditView(mealId: mealId)) {
+                        Label("Edit this meal: name and dosing", systemImage: "slider.horizontal.3")
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .listRowBackground(Color.chart)
+
+                photos(meal)
+                history
+
+                Section(
+                    header: Text("Dosing strategies"),
+                    footer: Text(
+                        "A change to the dosing is saved as a new strategy; the old one stays with the meals it dosed. The default is what the watch and the Meal tab use. Results cover the 8 hours after each meal and are a hint, not proof: portions differ."
+                    )
+                ) {
+                    ForEach(meal.liveStrategies.reversed()) { strategy in
+                        NavigationLink(destination: MealStrategyView(mealId: mealId, letter: strategy.letter, onUseOnce: onUseOnce)) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text("Strategy " + strategy.letter).fontWeight(.semibold)
+                                    if strategy.letter == meal.currentLetter {
+                                        Text("DEFAULT")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor))
+                                            .foregroundStyle(Color.white)
+                                    }
+                                }
+                                Text(strategy.summary).font(.caption)
+                                Text(results(strategy.letter)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+
+                Section {
+                    Button("Delete this meal", role: .destructive) { confirmDelete = true }
+                }
+                .listRowBackground(Color.chart)
+            } else {
+                Text("This meal is no longer saved.").listRowBackground(Color.chart)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .trioSettingsBackground()
+        .navigationTitle(meal?.name ?? "Meal")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { reload() }
+        .task {
+            let oldest = (MealPresetStore.shared.find(mealId)?.useLog ?? []).map(\.date).min() ?? Date()
+            let since = max(oldest.addingTimeInterval(-3600), Date().addingTimeInterval(-90 * 24 * 3600))
+            let loaded = await MealGlucose.load(since: since)
+            readings = loaded
+            if MealPresetStore.shared.score(glucose: loaded.map { (date: $0.date, value: $0.value) }) { reload() }
+        }
+        .confirmationDialog("Delete \(meal?.name ?? "this meal")?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                if let meal {
+                    MealPresetStore.shared.remove(meal.id)
+                    FoodLog.changed("deleted", meal: meal)
+                }
+                dismiss()
+            }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("The meals you logged with it stay in your record under its name.")
+        }
+    }
+}
+
+/// One dosing strategy of a meal: its numbers, every meal it dosed, and what can be done with it.
+struct MealStrategyView: View {
+    let mealId: String
+    let letter: String
+    let onUseOnce: ((String) -> Void)?
+
+    @Environment(\.dismiss) var dismiss
+    @State var meal: MealPreset?
+    @State var confirmDelete = false
+
+    init(mealId: String, letter: String, onUseOnce: ((String) -> Void)?) {
+        self.mealId = mealId
+        self.letter = letter
+        self.onUseOnce = onUseOnce
+    }
+
+    var body: some View {
+        Form {
+            if let meal, let strategy = meal.strategy(letter) {
+                let isDefault = meal.currentLetter == letter
+                let uses = Array(meal.usesOf(letter).reversed())
+                Section(header: Text("The dosing")) {
+                    LabeledContent("Counted now", value: "\(strategy.carbsNow) g")
+                    if strategy.portions > 0 {
+                        LabeledContent("Later carbs", value: "\(strategy.portions) × \(strategy.portionGrams) g")
+                        LabeledContent("First one after", value: MealStrategy.clock(strategy.laterStart))
+                        LabeledContent("Then every", value: "\(strategy.portionMinutes) min")
+                        LabeledContent("Give up after", value: "\(strategy.giveUpHours) h")
+                        LabeledContent("Most later carbs", value: "\(strategy.capLater) g")
+                    } else {
+                        LabeledContent("Later carbs", value: "none")
+                    }
+                    if let from = strategy.from, !strategy.changes.isEmpty {
+                        Text(
+                            "Made from \(from) on \(strategy.createdAt.formatted(date: .abbreviated, time: .omitted)) (\(strategy.source)): "
+                                + strategy.changes.joined(separator: "; ") + "."
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .listRowBackground(Color.chart)
+
+                Section(header: Text("Each time it was used")) {
+                    if uses.isEmpty {
+                        Text("Not used yet.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(uses) { use in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                use.date.formatted(date: .abbreviated, time: .shortened)
+                                    + (use.portion == "usual" ? "" : " · \(use.portion)") + " · \(use.source)"
+                            )
+                            Text(use.outcomeText).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+
+                Section(
+                    footer: Text(
+                        isDefault
+                            ? "This is the default. To delete it, make another strategy the default first."
+                            : "Deleting keeps the meals it dosed in your record, marked with its letter. The letter is not used again."
+                    )
+                ) {
+                    if !isDefault {
+                        Button("Make this the default") {
+                            var changed = meal
+                            changed.makeDefaultStrategy(letter)
+                            MealPresetStore.shared.save(changed)
+                            FoodLog.changed("default", meal: changed, strategy: letter)
+                            dismiss()
+                        }
+                    }
+                    if let onUseOnce, !isDefault {
+                        Button("Use once for this meal") { onUseOnce(letter) }
+                    }
+                    if !isDefault {
+                        Button("Delete this strategy", role: .destructive) { confirmDelete = true }
+                    }
+                }
+                .listRowBackground(Color.chart)
+            } else {
+                Text("This strategy is no longer there.").listRowBackground(Color.chart)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .trioSettingsBackground()
+        .navigationTitle("Strategy " + letter)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { meal = MealPresetStore.shared.find(mealId) }
+        .confirmationDialog("Delete strategy \(letter)?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                if var changed = MealPresetStore.shared.find(mealId) {
+                    changed.deleteStrategy(letter)
+                    MealPresetStore.shared.save(changed)
+                    FoodLog.changed("strategyDeleted", meal: changed, strategy: letter)
+                }
+                dismiss()
+            }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("Its meals stay in your record with their charts. It leaves the comparison and cannot be chosen again.")
+        }
+    }
+}
+
+/// Editing a meal's dosing. Saving never overwrites a strategy that has dosed a meal: it adds one.
+struct MealDosingEditView: View {
+    let mealId: String
+
+    @Environment(\.dismiss) var dismiss
+    @State var draft = MealPreset()
+    @State var loaded = false
+    @State var makeDefault = true
+
+    init(mealId: String) {
+        self.mealId = mealId
+    }
+
+    private var stored: MealPreset? { MealPresetStore.shared.find(mealId) }
+
+    private var changes: [String] {
+        guard let stored else { return [] }
+        return (stored.strategy(stored.currentLetter) ?? stored.asStrategy(stored.currentLetter)).differences(to: draft.asStrategy(""))
+    }
+
+    private var inPlace: Bool {
+        guard let stored else { return true }
+        return stored.usesOf(stored.currentLetter).isEmpty && (stored.uses == 0 || stored.strategies != nil)
+    }
+
+    private var nextLetter: String {
+        let count = stored?.allStrategies.count ?? 1
+        return count < 26 ? String(Character(UnicodeScalar(UInt8(65 + count)))) : "S\(count + 1)"
+    }
+
+    private func save() {
+        guard var meal = stored else { return }
+        meal.name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        if meal.name.isEmpty { meal.name = "Meal" }
+        meal.starred = draft.starred
+        meal.size = draft.size
+        meal.speed = draft.speed
+        let made = changes
+        let letter = meal.addStrategy(edited: draft, source: "phone", makeDefault: makeDefault)
+        MealPresetStore.shared.save(meal)
+        FoodLog.changed(letter == nil ? "renamed" : "strategy", meal: meal, strategy: letter, changes: made)
+        dismiss()
+    }
+
+    var body: some View {
+        MealPresetEditView(preset: $draft, ceiling: MealPresetConfig.ceilingLater)
+            .safeAreaInset(edge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if changes.isEmpty {
+                        Text("No dosing number changed.").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("What changes: " + changes.joined(separator: "; ") + ".").font(.footnote)
+                        if inPlace {
+                            Text("This strategy has not dosed a meal yet, so it is changed as it is.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Toggle("Make strategy \(nextLetter) the default", isOn: $makeDefault).font(.footnote)
+                        }
+                    }
+                    Button {
+                        save()
+                    } label: {
+                        Text(changes.isEmpty ? "Save" : (inPlace ? "Save the dosing" : "Save as strategy \(nextLetter)"))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding()
+                .background(.bar)
+            }
+            .onAppear {
+                if !loaded, let stored {
+                    draft = stored
+                    loaded = true
+                }
+            }
     }
 }

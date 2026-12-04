@@ -588,6 +588,15 @@ final class OpenAPS {
 
             let glucose = try self.fetchGlucose()
 
+            // Rescue hold: no automatic boluses for a while after rescue carbs. Worked out
+            // every time so the record shows what it would have held; it only switches SMBs
+            // off when the setting is on. Uses the flag an override's "SMBs off" uses.
+            let rescueHold = RescueHoldPolicy.current(
+                context: self.context,
+                glucose: glucose.first.map { Int($0.glucose) }
+            )
+            let rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
+
             // Compute tough meal state from persisted settings
             let trioSettings = self.storage.retrieve(OpenAPS.Trio.settings, as: TrioSettings.self) ?? TrioSettings()
             var toughMealActive = false
@@ -644,7 +653,7 @@ final class OpenAPS {
                 duration: activeOverrides.first?.duration?.decimalValue ?? 0,
                 unlimited: isOverrideIndefinite,
                 overrideTarget: overrideTargetBG,
-                smbIsOff: disableSMBs,
+                smbIsOff: disableSMBs || rescueHoldsSMBs,
                 advancedSettings: activeOverrides.first?.advancedSettings ?? false,
                 isfAndCr: activeOverrides.first?.isfAndCr ?? false,
                 isf: activeOverrides.first?.isf ?? false,

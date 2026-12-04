@@ -24,6 +24,10 @@ struct RescuePreset: Codable, Equatable, Identifiable {
     /// Free-text notes shown beneath the name in the picker
     /// (e.g. "fast onset, ~20 min absorption", "may rebound").
     var notes: String?
+    /// On the watch's Rescue carbs list. Nil (presets saved before this existed) counts as on.
+    var starred: Bool?
+
+    var onWatch: Bool { starred ?? true }
 
     init(
         id: UUID = UUID(),
@@ -32,7 +36,8 @@ struct RescuePreset: Codable, Equatable, Identifiable {
         fat: Decimal? = nil,
         protein: Decimal? = nil,
         emoji: String? = nil,
-        notes: String? = nil
+        notes: String? = nil,
+        starred: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -41,6 +46,7 @@ struct RescuePreset: Codable, Equatable, Identifiable {
         self.protein = protein
         self.emoji = emoji
         self.notes = notes
+        self.starred = starred
     }
 
     /// Empty by design. The rescue-preset list is user-owned — the

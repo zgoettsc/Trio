@@ -15,7 +15,9 @@ extension WatchConfig {
                     header: Text("Smartwatch Configuration"),
                     content: {
                         NavigationLink("Apple Watch", destination: WatchConfigAppleWatchView(resolver: resolver, state: state))
-                        NavigationLink("Garmin", destination: WatchConfigGarminView(state: state))
+                        NavigationLink(destination: WatchConfigGarminView(state: state)) {
+                            SettingsMenuRow(title: "Garmin", mark: .some)
+                        }
                     }
                 ).listRowBackground(Color.chart)
             }

@@ -28,14 +28,63 @@ struct SettingItem: Identifiable {
     }
 }
 
+/// Marks what exists only in this build and not in stock Trio. A filled dot: the setting, or
+/// everything behind the row, is this build's own. A ring: the page behind the row has some.
+enum SettingsMark {
+    case none
+    case mine
+    case some
+}
+
+struct MineDot: View {
+    var filled = true
+    static let color = Color(red: 0.71, green: 0.55, blue: 1.0)
+
+    var body: some View {
+        Group {
+            if filled {
+                Circle().fill(MineDot.color)
+            } else {
+                Circle().strokeBorder(MineDot.color, lineWidth: 2)
+            }
+        }
+        .frame(width: 9, height: 9)
+        .accessibilityLabel(filled ? "Only in this build" : "Some settings only in this build")
+    }
+}
+
+/// The label of one of this build's own settings: its name with the filled dot after it.
+struct MineLabel: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+            MineDot()
+        }
+    }
+}
+
 /// A menu row with a second line saying what is inside or what is set now.
 struct SettingsMenuRow: View {
     let title: String
-    let detail: String
+    var detail: String = ""
+    var mark: SettingsMark = .none
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
+            HStack(spacing: 6) {
+                Text(title)
+                if mark == .mine {
+                    MineDot()
+                } else if mark == .some {
+                    MineDot(filled: false)
+                }
+            }
             if !detail.isEmpty {
                 Text(detail)
                     .font(.footnote)
@@ -43,6 +92,31 @@ struct SettingsMenuRow: View {
             }
         }
     }
+}
+
+/// The gradient page background every settings page has, for pages that are plain views.
+struct TrioSettingsBackground: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppState.self) private var appState
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(appState.trioBackgroundColor(for: colorScheme))
+    }
+}
+
+extension View {
+    func trioSettingsBackground() -> some View {
+        modifier(TrioSettingsBackground())
+    }
+}
+
+/// One group of rows on the first screen of Settings.
+struct SettingsMenuGroup: Identifiable {
+    let id = UUID()
+    let title: String
+    let items: [SettingItem]
 }
 
 struct FilteredSettingItem: Identifiable {
@@ -57,28 +131,45 @@ struct FilteredSettingItem: Identifiable {
 }
 
 enum SettingItems {
-    /// The first screen of Settings: seven rows by what he came to do.
-    static let trioConfig = [
-        SettingItem(
-            title: String(localized: "Therapy", comment: "Therapy menu item in the Settings main view."),
-            view: .therapySettings
-        ),
-        SettingItem(title: String(localized: "Alerts", comment: "Alerts menu item in the Settings main view."), view: .notificationSettings),
-        SettingItem(
-            title: String(localized: "Medications and Log", comment: "Medications menu item in the Settings main view."),
-            view: .medications
-        ),
-        SettingItem(title: String(localized: "Devices", comment: "Devices menu item in the Settings main view."), view: .devices),
-        SettingItem(
-            title: String(localized: "Data and Services", comment: "Services menu item in the Settings main view."),
-            view: .serviceSettings
-        ),
-        SettingItem(
-            title: String(localized: "Algorithm", comment: "Algorithm menu item in the Settings main view."),
-            view: .algorithmSettings
-        ),
-        SettingItem(title: String(localized: "App", comment: "App menu item in the Settings main view."), view: .featureSettings)
+    /// The first screen of Settings: nine rows in four groups.
+    static let menuGroups: [SettingsMenuGroup] = [
+        SettingsMenuGroup(title: "Therapy", items: [
+            SettingItem(title: "Insulin and Targets", view: .therapySettings),
+            SettingItem(title: "Automation", view: .algorithmSettings),
+            SettingItem(title: "Meals and Rescue", view: .mealsAndRescue)
+        ]),
+        SettingsMenuGroup(title: "Awareness", items: [
+            SettingItem(title: "Alerts", view: .notificationSettings),
+            SettingItem(title: "Medications and Log", view: .medications)
+        ]),
+        SettingsMenuGroup(title: "Connections", items: [
+            SettingItem(title: "Devices", view: .devices),
+            SettingItem(title: "Data and Sharing", view: .serviceSettings)
+        ]),
+        SettingsMenuGroup(title: "App", items: [
+            SettingItem(title: "Display", view: .featureSettings),
+            SettingItem(title: "About and Help", view: .aboutAndHelp)
+        ])
     ]
+
+    static let trioConfig: [SettingItem] = menuGroups.flatMap(\.items)
+
+    /// Whether the page behind a first-screen row is this build's own, partly or wholly.
+    static func mark(for screen: Screen) -> SettingsMark {
+        switch screen {
+        case .medications:
+            return .mine
+        case .algorithmSettings,
+             .devices,
+             .mealsAndRescue,
+             .notificationSettings,
+             .serviceSettings,
+             .therapySettings:
+            return .some
+        default:
+            return .none
+        }
+    }
 
     /// The line under each row of the first screen: what is inside, or what is set now.
     static func detail(for screen: Screen) -> String {
@@ -86,17 +177,21 @@ enum SettingItems {
         switch screen {
         case .therapySettings:
             return "Profiles, basal, ratios, sensitivity, targets, limits"
+        case .algorithmSettings:
+            return "SMB, autosens, dynamic ISF, Smart Sense"
+        case .mealsAndRescue:
+            return "Calculator, meal entry, rescue presets"
         case .notificationSettings:
             let levels = (defaults.object(forKey: LowAlertConfig.levelsEnabledKey) as? Bool) ?? true
             let nightOn = (defaults.object(forKey: NightConfig.enabledKey) as? Bool) ?? true
             let start = (defaults.object(forKey: NightConfig.startHourKey) as? Int) ?? 21
             let end = (defaults.object(forKey: NightConfig.endHourKey) as? Int) ?? 7
             let lows = levels ? "3 low levels" : "1 low level"
-            let night = nightOn ? "night \(MedStore.hourText(start)) to \(MedStore.hourText(end))" : "night hours off"
-            return lows + " · " + night
+            let night = nightOn ? "night \(MedStore.hourText(start)) to \(MedStore.hourText(end))" : "quiet hours off"
+            return lows + ", " + night
         case .medications:
             let items = MedStore.plan?.items ?? []
-            guard !items.isEmpty else { return "Groups, reminders, health record" }
+            guard !items.isEmpty else { return "Schedules, reminders, health record" }
             let now = Date()
             let taken = items.filter { MedStore.takenAt($0.id, on: now) != nil }.count
             return "\(taken) of \(items.count) logged today"
@@ -104,10 +199,10 @@ enum SettingItems {
             return "Pump, CGM, watch"
         case .serviceSettings:
             return "Z-Score upload, Nightscout, Apple Health, AI"
-        case .algorithmSettings:
-            return "SMB, autosens, dynamic, Smart Sense, meals"
         case .featureSettings:
-            return "Look, icon, shortcuts, remote control, export, help"
+            return "Look, app icon, Live Activity, calendar"
+        case .aboutAndHelp:
+            return "Documentation and community"
         default:
             return ""
         }
@@ -155,7 +250,7 @@ enum SettingItems {
                 "Max Basal": "Maximum Basal Rate",
                 "Max COB": "Maximum Carbs on Board (COB)"
             ],
-            path: ["Therapy Settings", "Units and Limits"]
+            path: ["Insulin and Targets", "Units and Limits"]
         ),
         SettingItem(
             title: "Therapy Profiles",
@@ -166,14 +261,14 @@ enum SettingItems {
                 "Profile Schedule",
                 "Automatic Profile Switch"
             ],
-            path: ["Therapy Settings", "Therapy Profiles"]
+            path: ["Insulin and Targets", "Therapy Profiles"]
         ),
-        SettingItem(title: "Basal Rates", view: .basalProfileEditor, path: ["Therapy Settings"]),
-        SettingItem(title: "Insulin Sensitivities", view: .isfEditor, path: ["Therapy Settings"]),
-        SettingItem(title: "ISF", view: .isfEditor, path: ["Therapy Settings"]),
-        SettingItem(title: "Carb Ratios", view: .crEditor, path: ["Therapy Settings"]),
-        SettingItem(title: "CR", view: .crEditor, path: ["Therapy Settings"]),
-        SettingItem(title: "Glucose Targets", view: .targetsEditor, path: ["Therapy Settings"])
+        SettingItem(title: "Basal Rates", view: .basalProfileEditor, path: ["Insulin and Targets"]),
+        SettingItem(title: "Insulin Sensitivities", view: .isfEditor, path: ["Insulin and Targets"]),
+        SettingItem(title: "ISF", view: .isfEditor, path: ["Insulin and Targets"]),
+        SettingItem(title: "Carb Ratios", view: .crEditor, path: ["Insulin and Targets"]),
+        SettingItem(title: "CR", view: .crEditor, path: ["Insulin and Targets"]),
+        SettingItem(title: "Glucose Targets", view: .targetsEditor, path: ["Insulin and Targets"])
     ]
 
     static let algorithmItems = [
@@ -181,7 +276,7 @@ enum SettingItems {
             title: "Autosens",
             view: .autosensSettings,
             searchContents: ["Autosens Max", "Autosens Min", "Rewind Resets Autosens"],
-            path: ["Algorithm", "Autosens"]
+            path: ["Automation", "Autosens"]
         ),
         SettingItem(
             title: "Super Micro Bolus (SMB)",
@@ -205,7 +300,7 @@ enum SettingItems {
                 "Max UAM SMB Basal Minutes": "Max UAM Basal Minutes",
                 "High Glucose Target": "Enable SMB With High Glucose"
             ],
-            path: ["Algorithm", "Super Micro Bolus (SMB)"]
+            path: ["Automation", "Super Micro Bolus (SMB)"]
         ),
         SettingItem(
             title: "Dynamic Settings",
@@ -219,7 +314,7 @@ enum SettingItems {
                 "Weighted Average of TDD",
                 "Adjust Basal"
             ],
-            path: ["Algorithm", "Dynamic Sensitivity"]
+            path: ["Automation", "Dynamic Sensitivity"]
         ),
         SettingItem(
             title: "Target Behavior",
@@ -235,7 +330,7 @@ enum SettingItems {
                 "High Temptarget Raises Sensitivity": "High Temp Target Raises Sensitivity",
                 "Low Temptarget Lowers Sensitivity": "Low Temp Target Lowers Sensitivity"
             ],
-            path: ["Algorithm", "Target Behavior"]
+            path: ["Automation", "Target Behavior"]
         ),
         SettingItem(
             title: "Additionals",
@@ -260,7 +355,7 @@ enum SettingItems {
                 "Remaining Carbs Fraction": "Remaining Carbs Percentage",
                 "Noisy CGM Target Multiplier": "Noisy CGM Target Increase"
             ],
-            path: ["Algorithm", "Additionals"]
+            path: ["Automation", "Additionals"]
         )
     ]
 
@@ -283,7 +378,7 @@ enum SettingItems {
                 "Enable Super Bolus": "Enable Super Bolus Option",
                 "Super Bolus Factor": "Enable Super Bolus Option"
             ],
-            path: ["Algorithm", "Bolus Calculator"]
+            path: ["Meals and Rescue", "Bolus Calculator"]
         ),
         SettingItem(
             title: "Meal Settings",
@@ -307,19 +402,19 @@ enum SettingItems {
                 "Fat and Protein Percentage": "Enable Fat and Protein Entries",
                 "FPU": "Enable Fat and Protein Entries"
             ],
-            path: ["Algorithm", "Meal Settings"]
+            path: ["Meals and Rescue", "Meal Entry"]
         ),
         SettingItem(
             title: "Shortcuts",
             view: .shortcutsConfig,
             searchContents: ["Allow Bolusing with Shortcuts"],
-            path: ["App", "Shortcuts"]
+            path: ["Data and Sharing", "Shortcuts"]
         ),
         SettingItem(
             title: "Remote Control",
             view: .remoteControlConfig,
             searchContents: ["Remote Control"],
-            path: ["App", "Remote Control"]
+            path: ["Data and Sharing", "Remote Control"]
         ),
         SettingItem(
             title: "User Interface",
@@ -363,19 +458,19 @@ enum SettingItems {
                 "X-Axis Interval Step": "Show X-Axis Grid Lines",
                 "Carbs Required Threshold": "Show Carbs Required Badge"
             ],
-            path: ["App", "User Interface"]
+            path: ["Display", "Home Screen and Charts"]
         ),
         SettingItem(
             title: "App Icons",
             view: .iconConfig,
             searchContents: ["Trio Icon"],
-            path: ["App", "App Icons"]
+            path: ["Display", "App Icon"]
         ),
         SettingItem(
             title: "App Diagnostics",
             view: .appDiagnostics,
             searchContents: ["Anonymized Data Sharing"],
-            path: ["Data and Services", "App Diagnostics"]
+            path: ["Data and Sharing", "App Diagnostics"]
         ),
         SettingItem(
             title: "Physio Testing",
@@ -389,7 +484,7 @@ enum SettingItems {
                 "Pure Carbs",
                 "Mixed Meal"
             ],
-            path: ["Algorithm", "Physio Testing"]
+            path: ["Meals and Rescue", "Physio Testing"]
         ),
         SettingItem(
             title: "Smart Sense",
@@ -407,7 +502,7 @@ enum SettingItems {
                 "Sensitivity Slider",
                 "Factor Weights"
             ],
-            path: ["Algorithm", "Smart Sense"]
+            path: ["Automation", "Smart Sense"]
         )
     ]
 
@@ -440,7 +535,7 @@ enum SettingItems {
                 "Enable Live Activity",
                 "Lock Screen Widget Style"
             ],
-            path: ["Alerts", "How Alerts Arrive", "Live Activity"]
+            path: ["Display", "Live Activity"]
         ),
         SettingItem(
             title: "Calendar Events",
@@ -451,7 +546,7 @@ enum SettingItems {
                 "Display Emojis as Labels",
                 "Display IOB and COB"
             ],
-            path: ["Alerts", "How Alerts Arrive", "Calendar Events"]
+            path: ["Display", "Calendar Events"]
         )
     ]
 
@@ -463,7 +558,7 @@ enum SettingItems {
                 "Import Settings",
                 "Backfill Glucose"
             ],
-            path: ["Data and Services", "Nightscout"]
+            path: ["Data and Sharing", "Nightscout"]
         ),
         SettingItem(
             title: "Nightscout Upload",
@@ -472,7 +567,7 @@ enum SettingItems {
                 "Allow Uploading to Nightscout",
                 "Upload Glucose"
             ],
-            path: ["Data and Services", "Nightscout", "Upload"]
+            path: ["Data and Sharing", "Nightscout", "Upload"]
         ),
         SettingItem(
             title: "Nightscout Fetch & Remote Control",
@@ -480,10 +575,10 @@ enum SettingItems {
             searchContents: [
                 "Allow Fetching From Nightscout"
             ],
-            path: ["Data and Services", "Nightscout", "Fetch and Remote Control"]
+            path: ["Data and Sharing", "Nightscout", "Fetch and Remote Control"]
         ),
-        SettingItem(title: "Tidepool", view: .serviceSettings, path: ["Data and Services"]),
-        SettingItem(title: "Apple Health", view: .healthkit, path: ["Data and Services"]),
+        SettingItem(title: "Tidepool", view: .serviceSettings, path: ["Data and Sharing"]),
+        SettingItem(title: "Apple Health", view: .healthkit, path: ["Data and Sharing"]),
         SettingItem(
             title: "AI Analysis",
             view: .aiInsightsConfig,
@@ -494,7 +589,7 @@ enum SettingItems {
                 "Weekly Report",
                 "AI Insights"
             ],
-            path: ["Data and Services", "AI Analysis"]
+            path: ["Data and Sharing", "AI Analysis"]
         )
     ]
 

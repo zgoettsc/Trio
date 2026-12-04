@@ -19,23 +19,16 @@ struct TherapySettingsView: BaseView {
     var body: some View {
         Form {
             Section(
-                header: Text("Basic Settings"),
+                header: Text("Profiles"),
                 content: {
-                    Text("Units and Limits").navigationLink(to: .unitsAndLimits, from: self)
+                    SettingsMenuRow(title: "Therapy Profiles", detail: "Weekday and weekend, automatic switch", mark: .mine)
+                        .navigationLink(to: .therapyProfileList, from: self)
                 }
             )
             .listRowBackground(Color.chart)
 
             Section(
-                header: Text("Therapy Profiles"),
-                content: {
-                    Text("Therapy Profiles").navigationLink(to: .therapyProfileList, from: self)
-                }
-            )
-            .listRowBackground(Color.chart)
-
-            Section(
-                header: Text("Basic Insulin Rates & Targets"),
+                header: Text("In the Active Profile"),
                 content: {
                     Text("Glucose Targets").navigationLink(to: .targetsEditor, from: self)
                     Text("Basal Rates").navigationLink(to: .basalProfileEditor, from: self)
@@ -44,10 +37,23 @@ struct TherapySettingsView: BaseView {
                 }
             )
             .listRowBackground(Color.chart)
+
+            Section(
+                header: Text("Limits and Units"),
+                content: {
+                    NavigationLink(destination: UnitsLimitsSettings.RootView(resolver: resolver, showUnits: false)) {
+                        SettingsMenuRow(title: "Safety Limits", detail: "Max IOB, bolus, basal, COB, safety threshold")
+                    }
+                    NavigationLink(destination: UnitsLimitsSettings.RootView(resolver: resolver, showLimits: false)) {
+                        SettingsMenuRow(title: "Glucose Units", detail: "mg/dL or mmol/L")
+                    }
+                }
+            )
+            .listRowBackground(Color.chart)
         }
         .scrollContentBackground(.hidden)
         .background(appState.trioBackgroundColor(for: colorScheme))
-        .navigationTitle("Therapy Settings")
+        .navigationTitle("Insulin and Targets")
         .navigationBarTitleDisplayMode(.automatic)
     }
 }

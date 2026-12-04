@@ -200,7 +200,10 @@ struct WatchConfigGarminAppConfigView: View {
             // MARK: - Trio Log Alert Test Section
 
             Section(
-                header: Text("Trio Log Watch App: Alert Test"),
+                header: HStack(spacing: 6) {
+                    Text("Trio Log Watch App: Alert Test")
+                    MineDot()
+                },
                 content: {
                     VStack(alignment: .leading, spacing: 12) {
                         Text(

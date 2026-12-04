@@ -55,6 +55,7 @@ struct NotificationsView: BaseView {
         var parts: [String] = []
         if highStepEnabled { parts.append("again every \(highStepSize) mg/dL") }
         if highTimeEnabled { parts.append("again after \(highRepeatHours) h") }
+        if unexplainedHighEnabled { parts.append("long-high question") }
         return parts.isEmpty ? "Once per high" : parts.joined(separator: " · ")
     }
 
@@ -62,7 +63,6 @@ struct NotificationsView: BaseView {
         var parts: [String] = []
         if riseCheckEnabled { parts.append("Did you eat?") }
         if overrideReminderEnabled { parts.append("override still on") }
-        if unexplainedHighEnabled { parts.append("long high") }
         return parts.isEmpty ? "All off" : parts.joined(separator: " · ")
     }
 
@@ -74,22 +74,27 @@ struct NotificationsView: BaseView {
         var parts: [String] = []
         if watchFirst { parts.append("Watch first") }
         if alertSoundsEnabled { parts.append("own sounds") }
-        parts.append("Live Activity, calendar")
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? "Phone notifications" : parts.joined(separator: " · ")
     }
 
     var body: some View {
         List {
             Section(
-                header: Text("Glucose Alerts"),
+                header: Text("Glucose"),
                 content: {
-                    SettingsMenuRow(title: "Lows", detail: lowsDetail)
+                    SettingsMenuRow(title: "Low Glucose", detail: lowsDetail, mark: .some)
                         .navigationLink(to: .alertsPage(.lows), from: self)
-                    SettingsMenuRow(title: "Highs", detail: highsDetail)
+                    SettingsMenuRow(title: "High Glucose", detail: highsDetail, mark: .some)
                         .navigationLink(to: .alertsPage(.highs), from: self)
-                    SettingsMenuRow(title: "Check-ins", detail: checkInsDetail)
+                }
+            ).listRowBackground(Color.chart)
+
+            Section(
+                header: Text("Questions and Nights"),
+                content: {
+                    SettingsMenuRow(title: "Check-ins", detail: checkInsDetail, mark: .mine)
                         .navigationLink(to: .alertsPage(.checkIns), from: self)
-                    SettingsMenuRow(title: "Night Hours", detail: nightDetail)
+                    SettingsMenuRow(title: "Quiet Hours", detail: nightDetail, mark: .mine)
                         .navigationLink(to: .alertsPage(.night), from: self)
                 }
             ).listRowBackground(Color.chart)
@@ -97,21 +102,21 @@ struct NotificationsView: BaseView {
             Section(
                 header: Text("Devices and Delivery"),
                 content: {
-                    SettingsMenuRow(title: "Pod and Devices", detail: "Pod before bed, pump, CGM, carb and algorithm notices")
+                    SettingsMenuRow(title: "Pod, Pump and Sensor", detail: "Pod before bed, device notices", mark: .some)
                         .navigationLink(to: .alertsPage(.devices), from: self)
-                    SettingsMenuRow(title: "How Alerts Arrive", detail: deliveryDetail)
+                    SettingsMenuRow(title: "How Alerts Reach You", detail: deliveryDetail, mark: .some)
                         .navigationLink(to: .alertsPage(.delivery), from: self)
                 }
             ).listRowBackground(Color.chart)
 
             Section {
                 NavigationLink(destination: AlertHistoryView(background: appState.trioBackgroundColor(for: colorScheme))) {
-                    SettingsMenuRow(title: "Alert History", detail: "What alerted, why, and how it was answered")
+                    SettingsMenuRow(title: "Alert History", detail: "What alerted, why, and how it was answered", mark: .mine)
                 }
             }.listRowBackground(Color.chart)
 
             Section(
-                header: Text("Manage iOS Preferences"),
+                header: Text("iPhone Notification Permissions"),
                 content: {
                     manageNotifications
                 }
