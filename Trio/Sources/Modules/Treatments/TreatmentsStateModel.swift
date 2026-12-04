@@ -23,6 +23,7 @@ extension Treatments {
         @ObservationIgnored @Injected() var smartSenseManager: SmartSenseManager!
         @ObservationIgnored @Injected() var cronometerMealDetector: CronometerMealDetector!
         @ObservationIgnored @Injected() var signalPipeline: OrefSignalPipeline!
+        @ObservationIgnored @Injected() var algorithmTelemetryManager: AlgorithmTelemetryManager!
 
         var lowGlucose: Decimal = 70
         var highGlucose: Decimal = 180
@@ -102,9 +103,15 @@ extension Treatments {
         let defaultDate = Date()
 
         /// "Ate" label chosen on this screen: small / medium / large and fast / normal / slow.
-        /// Saved as a label at the entry's time. It does not enter carbs and never doses.
+        /// Saved as a label at the entry's time. With stage 2 on (Meals and Bolus on the Watch)
+        /// choosing a size also fills in that size's carbs and the recommended bolus, as the
+        /// watch does; both stay editable and nothing is given until the button is pressed.
         var ateSize: String?
         var ateSpeed: String?
+        /// What the size last filled in. Carbs or a bolus that differ from these were typed,
+        /// and are left alone when the size or speed changes.
+        var ateFilledCarbs: Decimal?
+        var ateFilledBolus: Decimal?
 
         var carbsRequired: Decimal?
         var useFPUconversion: Bool = false
@@ -538,6 +545,71 @@ extension Treatments {
             return apsManager.roundBolus(amount: result.insulinCalculated)
         }
 
+        /// Carbs a size stands for (Settings > Meals and Bolus on the Watch).
+        func ateSizeCarbs(_ size: String) -> Decimal {
+            Decimal(MealPlanPolicy.split(size: size, speed: "normal", MealPlanConfig.current).counted)
+        }
+
+        /// Called when the Ate size or speed changes: fills in the size's carbs and the
+        /// recommended bolus (stage 2 on), then redoes the forecast and the recommendation.
+        @MainActor func ateSelectionChanged() async {
+            let fills = MealPlanConfig.suggestEnabled
+            if fills, let size = ateSize {
+                if carbs == 0 || carbs == ateFilledCarbs {
+                    carbs = min(ateSizeCarbs(size), maxCarbs)
+                    ateFilledCarbs = carbs
+                }
+            } else if let filled = ateFilledCarbs {
+                // size cleared: take back what it filled in, unless the carbs were changed since
+                if carbs == filled { carbs = 0 }
+                ateFilledCarbs = nil
+            }
+            await updateForecasts()
+            insulinCalculated = await calculateInsulin()
+            if fills, ateSize != nil, ateFilledCarbs != nil {
+                if amount == 0 || amount == ateFilledBolus {
+                    amount = insulinCalculated
+                    ateFilledBolus = amount
+                }
+            } else if let filled = ateFilledBolus {
+                if amount == filled { amount = 0 }
+                ateFilledBolus = nil
+            }
+        }
+
+        /// For the record: a meal entered on the phone from an Ate size, with what was filled in
+        /// and what was actually entered and given.
+        private func logAteMealConfirmed(size: String, planId: String, split: MealPlanPolicy.Split?) {
+            guard MealPlanConfig.suggestEnabled else { return }
+            let sizeCarbs = Double(truncating: ateSizeCarbs(size) as NSNumber)
+            let entered = Double(truncating: carbs as NSNumber)
+            let recommended = Double(truncating: insulinCalculated as NSNumber)
+            let given = Double(truncating: amount as NSNumber)
+            let later = split?.later.reduce(0.0) { $0 + $1.grams } ?? 0
+            algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
+                kind: .mealPlanConfirmed,
+                timestamp: Date(),
+                windowId: nil,
+                payload: [
+                    "planId": .string(planId),
+                    "size": .string(size),
+                    "speed": .string(ateSpeed ?? "normal"),
+                    "carbs": .double(split?.now ?? entered),
+                    "units": .double(given),
+                    "offeredUnits": .double(recommended),
+                    "bolus": .bool(given > 0),
+                    "laterLive": .bool(split != nil),
+                    "carbsLater": .double(later),
+                    "source": .string("phone"),
+                    "sizeCarbs": .double(sizeCarbs),
+                    "enteredCarbs": .double(entered),
+                    "carbsChanged": .bool(abs(entered - sizeCarbs) >= 0.5),
+                    "bolusChanged": .bool(abs(given - recommended) >= 0.025),
+                    "external": .bool(externalInsulin)
+                ]
+            ))
+        }
+
         // MARK: - Button tasks
 
         func invokeTreatmentsTask() {
@@ -559,6 +631,7 @@ extension Treatments {
                         planId: planId, carbs: split != nil ? Double(truncating: carbs as NSNumber) : nil
                     )
                     if split != nil { MealPlanShadow.shared.markLive(planId) }
+                    logAteMealConfirmed(size: size, planId: planId, split: split)
                 }
 
                 // Activate tough meal mode if toggled on

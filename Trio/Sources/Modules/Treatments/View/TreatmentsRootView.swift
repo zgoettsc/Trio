@@ -950,18 +950,13 @@ extension Treatments {
                     ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
                 }
                 .padding(.vertical, 4)
-                // A slow label can change how many carbs count now, so the recommendation is redone.
+                // A size fills in its carbs and the recommended bolus (stage 2 on); a slow label
+                // changes how many carbs count now. Either way the recommendation is redone.
                 .onChange(of: state.ateSpeed) { _, _ in
-                    Task {
-                        await state.updateForecasts()
-                        state.insulinCalculated = await state.calculateInsulin()
-                    }
+                    Task { await state.ateSelectionChanged() }
                 }
                 .onChange(of: state.ateSize) { _, _ in
-                    Task {
-                        await state.updateForecasts()
-                        state.insulinCalculated = await state.calculateInsulin()
-                    }
+                    Task { await state.ateSelectionChanged() }
                 }
             }
             .listRowBackground(Color.chart)
@@ -973,9 +968,15 @@ extension Treatments {
                     let later = Int(split.later.reduce(0.0) { $0 + $1.grams }.rounded())
                     return "slow: \(Int(split.now)) g now, \(later) g entered later"
                 }
+                if MealPlanConfig.suggestEnabled {
+                    let grams = Int(truncating: state.ateSizeCarbs(size) as NSNumber)
+                    let changed = state.carbs != state.ateFilledCarbs || state.amount != state.ateFilledBolus
+                    return "\(size): \(grams) g" + (changed ? ", changed by you" : ", bolus as recommended")
+                }
                 return "label: \(size), \(state.ateSpeed ?? "normal")"
             }
-            return state.ateSpeed != nil ? "pick a size too" : "label only, no dose"
+            if state.ateSpeed != nil { return "pick a size too" }
+            return MealPlanConfig.suggestEnabled ? "pick a size to fill in carbs and bolus" : "label only, no dose"
         }
 
         private func ateChipRow(_ options: [String], selection: Binding<String?>) -> some View {
