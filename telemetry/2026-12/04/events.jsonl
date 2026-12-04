@@ -190,3 +190,6 @@
 {"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-04T14:47:30.000Z"}
 {"kind":"rescueCarbsLogged","payload":{"bgAtLog":94,"carbs":15,"custom":true,"presetName":null,"source":"watch"},"timestamp":"2026-12-04T14:47:30.000Z"}
 {"kind":"glucoseAlertSnoozed","payload":{"bg":94,"minutes":20,"source":"rescue","type":"low","until":1796396852.0118961},"timestamp":"2026-12-04T14:47:32.019Z"}
+{"kind":"rescueHold","payload":{"bg":81,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796395650,"state":"holding","until":1796400150},"timestamp":"2026-12-04T14:52:02.332Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.03129289945,"rate":0},"timestamp":"2026-12-04T14:42:02.986Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-04T14:52:04.866Z"}
