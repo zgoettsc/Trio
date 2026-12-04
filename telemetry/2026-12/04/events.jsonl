@@ -255,3 +255,7 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.2,"finished":true,"minutes":4.957978751266666,"rate":2.8},"timestamp":"2026-12-04T17:52:05.186Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T17:57:02.666Z"}
 {"kind":"glucoseAlertSent","payload":{"hardStop":1796469888.255491,"stage":1,"type":"podChange"},"timestamp":"2026-12-04T18:02:00.713Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.0157904009,"rate":0},"timestamp":"2026-12-04T17:57:02.666Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-04T18:02:03.614Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"3B6EB0FC-5D05-427B-992D-5D31314EFF3D","type":"watchSeen"},"timestamp":"2026-12-04T18:02:06.571Z"}
+{"kind":"settingsChanged","payload":{"changes":"appDefaults.PodChange.lastReminder: 1796210292-3 -> 1796469888-1","count":1},"timestamp":"2026-12-04T18:10:59.577Z"}
