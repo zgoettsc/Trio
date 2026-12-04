@@ -112,6 +112,16 @@ extension Treatments {
         /// and are left alone when the size or speed changes.
         var ateFilledCarbs: Decimal?
         var ateFilledBolus: Decimal?
+        /// A starred meal preset chosen in place of a size, and today's portion of it.
+        var atePresetId: String?
+        var atePortion: String? = "usual"
+        var atePresets: [MealPreset] = MealPresetConfig.enabled && MealPlanConfig.suggestEnabled ? MealPresetStore.shared.starred : []
+
+        var atePreset: MealPreset? { atePresetId.flatMap { id in atePresets.first { $0.id == id } } }
+        /// What the chosen preset enters: carbs now, and the later portions.
+        var atePresetSplit: MealPlanPolicy.Split? {
+            atePreset.map { MealPlanPolicy.split(preset: $0, portion: atePortion ?? "usual", MealPlanConfig.current) }
+        }
 
         var carbsRequired: Decimal?
         var useFPUconversion: Bool = false
@@ -486,6 +496,8 @@ extension Treatments {
         /// only part of the typed carbs counts now; the rest is entered later by the meal plan.
         /// Nil when that does not apply, and everything counts now as before.
         var slowMealSplit: MealPlanPolicy.Split? {
+            // A preset has its own later carbs; the carbs field then holds only what counts now.
+            guard atePresetId == nil else { return nil }
             guard MealPlanConfig.autoEnabled, ateSize != nil, ateSpeed == "slow", carbs > 0 else { return nil }
             let split = MealPlanPolicy.split(
                 counted: Double(truncating: min(carbs, maxCarbs) as NSNumber), speed: "slow", MealPlanConfig.current
@@ -554,7 +566,14 @@ extension Treatments {
         /// recommended bolus (stage 2 on), then redoes the forecast and the recommendation.
         @MainActor func ateSelectionChanged() async {
             let fills = MealPlanConfig.suggestEnabled
-            if fills, let size = ateSize {
+            if let split = atePresetSplit {
+                // A preset and a size are one or the other.
+                if ateSize != nil { ateSize = nil; ateSpeed = nil }
+                if carbs == 0 || carbs == ateFilledCarbs {
+                    carbs = min(Decimal(split.now), maxCarbs)
+                    ateFilledCarbs = carbs
+                }
+            } else if fills, let size = ateSize {
                 if carbs == 0 || carbs == ateFilledCarbs {
                     carbs = min(ateSizeCarbs(size), maxCarbs)
                     ateFilledCarbs = carbs
@@ -566,7 +585,7 @@ extension Treatments {
             }
             await updateForecasts()
             insulinCalculated = await calculateInsulin()
-            if fills, ateSize != nil, ateFilledCarbs != nil {
+            if fills, ateSize != nil || atePresetId != nil, ateFilledCarbs != nil {
                 if amount == 0 || amount == ateFilledBolus {
                     amount = insulinCalculated
                     ateFilledBolus = amount
@@ -579,9 +598,9 @@ extension Treatments {
 
         /// For the record: a meal entered on the phone from an Ate size, with what was filled in
         /// and what was actually entered and given.
-        private func logAteMealConfirmed(size: String, planId: String, split: MealPlanPolicy.Split?) {
+        private func logAteMealConfirmed(size: String, planId: String, split: MealPlanPolicy.Split?, sizeCarbs filled: Decimal? = nil) {
             guard MealPlanConfig.suggestEnabled else { return }
-            let sizeCarbs = Double(truncating: ateSizeCarbs(size) as NSNumber)
+            let sizeCarbs = Double(truncating: (filled ?? ateSizeCarbs(size)) as NSNumber)
             let entered = Double(truncating: carbs as NSNumber)
             let recommended = Double(truncating: insulinCalculated as NSNumber)
             let given = Double(truncating: amount as NSNumber)
@@ -594,7 +613,7 @@ extension Treatments {
                     "planId": .string(planId),
                     "size": .string(size),
                     "speed": .string(ateSpeed ?? "normal"),
-                    "carbs": .double(split?.now ?? entered),
+                    "carbs": .double(filled != nil ? entered : (split?.now ?? entered)),
                     "units": .double(given),
                     "offeredUnits": .double(recommended),
                     "bolus": .bool(given > 0),
@@ -621,7 +640,22 @@ extension Treatments {
 
                 // "Ate" label: recorded at the entry's time, whatever else is entered. A size is
                 // needed; the speed is "normal" unless one was chosen.
-                if let size = ateSize {
+                if let preset = atePreset, let split = atePresetSplit {
+                    // A meal preset: the label carries the preset, and the plan with its later
+                    // portions is made from the preset's profile (real with stage 3 on).
+                    let planId = UUID().uuidString
+                    let portion = atePortion ?? "usual"
+                    garminManager.logPresetLabel(
+                        preset: preset, portion: portion, date: date, source: "phone", id: "", planId: planId
+                    )
+                    let live = MealPlanConfig.autoEnabled && !split.later.isEmpty
+                    if live { MealPlanShadow.shared.markLive(planId) }
+                    if carbs > 0 { MealPresetStore.shared.noteUse(preset.id) }
+                    logAteMealConfirmed(
+                        size: preset.name + (portion == "usual" ? "" : " (\(portion))"), planId: planId,
+                        split: live ? split : nil, sizeCarbs: Decimal(split.now)
+                    )
+                } else if let size = ateSize {
                     // A slow meal with stage 3 on: the plan is made from the typed carbs and its
                     // later portions are real (the carbs entry below holds only the share counted now).
                     let split = slowMealSplit

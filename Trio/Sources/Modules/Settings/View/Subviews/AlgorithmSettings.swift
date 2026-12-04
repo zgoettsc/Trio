@@ -80,6 +80,9 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: RescuePresetsConfigView()) {
                         SettingsMenuRow(title: "Rescue Carb Presets", detail: "The amounts offered on the phone and watch", mark: .mine)
                     }
+                    NavigationLink(destination: MealPresetsSettingsView()) {
+                        SettingsMenuRow(title: "Meal Presets", detail: "A dosing profile per named meal, starred onto the watch", mark: .mine)
+                    }
                     NavigationLink(destination: RescueHoldSettingsView()) {
                         SettingsMenuRow(title: "Rescue Hold", detail: "No automatic boluses for a while after rescue carbs", mark: .mine)
                     }
@@ -115,6 +118,139 @@ struct MealsRescueView: BaseView {
         }
         .navigationTitle("Meals and Rescue")
         .navigationBarTitleDisplayMode(.automatic)
+    }
+}
+
+/// Meal presets: the list, the switch that makes them dose, and the limits for all of them.
+struct MealPresetsSettingsView: View {
+    @AppStorage(MealPresetConfig.enabledKey) private var enabled: Bool = false
+    @AppStorage(MealPresetConfig.smallerKey) private var smaller: Int = MealPresetConfig.smallerDefault
+    @AppStorage(MealPresetConfig.biggerKey) private var bigger: Int = MealPresetConfig.biggerDefault
+    @AppStorage(MealPresetConfig.ceilingKey) private var ceiling: Int = MealPresetConfig.ceilingDefault
+    @AppStorage(MealPlanConfig.suggestEnabledKey) private var stage2: Bool = false
+    @AppStorage(MealPlanConfig.autoEnabledKey) private var stage3: Bool = false
+    @State private var presets: [MealPreset] = MealPresetStore.shared.presets
+
+    private func note(_ text: String) -> some View {
+        Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
+    }
+
+    private func summary(_ preset: MealPreset) -> String {
+        var text = "\(preset.carbsNow) g now"
+        if preset.carbsLater > 0 { text += ", \(preset.carbsLater) g later" }
+        return (preset.isDraft ? "Draft · " : "Eaten \(preset.uses) times · ") + text
+    }
+
+    var body: some View {
+        Form {
+            Group {
+                Section {
+                    Toggle(isOn: $enabled) { MineLabel("Use presets for dosing") }
+                    note(
+                        "On: your starred meals appear on the watch (Meal) and on the treatment page. Picking one enters the carbs it counts now and offers the calculator's bolus for them, as a size does; its later carbs are entered as carbs when released, under the release rule in Meals and Bolus on the Watch. Nothing is entered without your confirmation. Off: presets are not offered anywhere."
+                    )
+                    if enabled, !stage2 {
+                        note("Needs \"Offer carbs and a bolus\" (stage 2) in Meals and Bolus on the Watch, which is off.")
+                    }
+                    if enabled, !stage3 {
+                        note("Later carbs are recorded only until \"Enter later portions as carbs\" (stage 3) is on in Meals and Bolus on the Watch.")
+                    }
+                }
+                Section(header: Text("Meals")) {
+                    ForEach($presets) { $preset in
+                        NavigationLink(destination: MealPresetEditView(preset: $preset, ceiling: ceiling)) {
+                            HStack {
+                                Image(systemName: preset.starred ? "star.fill" : "star").foregroundColor(preset.starred ? .yellow : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.name)
+                                    Text(summary(preset)).font(.footnote).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { presets.remove(atOffsets: $0) }
+                    Button {
+                        presets.append(MealPreset())
+                    } label: { Label("Add a meal", systemImage: "plus") }
+                    note("Up to \(MealPresetConfig.maxStarred) starred meals go to the watch, most used first. Swipe a meal to delete it.")
+                }
+                Section(header: Text("For All Presets")) {
+                    Stepper(value: $ceiling, in: 0 ... 200, step: 10) { MineLabel("Ceiling on later carbs: \(ceiling) g") }
+                    note("No preset can schedule more later carbs than this, whatever its own limit says. Lower is more cautious.")
+                    Stepper(value: $smaller, in: 40 ... 95, step: 5) { MineLabel("Smaller portion: \(smaller)%") }
+                    Stepper(value: $bigger, in: 105 ... 200, step: 5) { MineLabel("Bigger portion: \(bigger)%") }
+                    note("\"Portion today\" on the watch and the phone: Smaller and Bigger scale every carb number of the meal by these.")
+                    note(
+                        "A new preset is a draft until it has been confirmed with carbs \(MealPresetConfig.draftUses) times: its later carbs are held to the slow-meal limit (\(MealPlanConfig.current.capLater) g) and the watch says draft. Each portion is also held to the per-portion limit (\(MealPlanConfig.current.capPortion) g)."
+                    )
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .navigationTitle("Meal Presets")
+        .navigationBarTitleDisplayMode(.automatic)
+        .onChange(of: presets) { _, new in MealPresetStore.shared.presets = new }
+    }
+}
+
+/// One preset: the whole dosing profile of a meal on a page.
+struct MealPresetEditView: View {
+    @Binding var preset: MealPreset
+    let ceiling: Int
+
+    private func note(_ text: String) -> some View {
+        Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
+    }
+
+    private var times: String {
+        guard preset.portions > 0 else { return "No later carbs: everything is counted at the meal." }
+        let first = preset.laterStart
+        let last = preset.laterStart + (preset.portions - 1) * preset.portionMinutes
+        func clock(_ m: Int) -> String { m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min" }
+        let split = MealPlanPolicy.split(preset: preset, portion: "usual", MealPlanConfig.current)
+        let entered = Int(split.later.reduce(0) { $0 + $1.grams }.rounded())
+        var text = "Later carbs from \(clock(first)) to \(clock(last)) after the meal: \(preset.carbsTotal) g in all."
+        if entered < preset.carbsLater { text += " With the limits as they are, \(entered) g of the \(preset.carbsLater) g would be entered." }
+        return text
+    }
+
+    var body: some View {
+        Form {
+            Group {
+                Section {
+                    TextField("Name", text: $preset.name)
+                    Toggle(isOn: $preset.starred) { MineLabel("Starred") }
+                    note(preset.isDraft ? "Draft: confirmed with carbs \(preset.uses) of \(MealPresetConfig.draftUses) times." : "Confirmed with carbs \(preset.uses) times.")
+                }
+                Section(header: Text("At the Meal")) {
+                    Stepper(value: $preset.carbsNow, in: 0 ... 150, step: 5) { MineLabel("Counted now: \(preset.carbsNow) g") }
+                    note("The carbs entered at the meal. The bolus offered is the calculator's amount for these. More carbs here means more insulin up front.")
+                }
+                Section(header: Text("Later Carbs")) {
+                    Stepper(value: $preset.portions, in: 0 ... 8) { MineLabel("Portions: \(preset.portions)") }
+                    if preset.portions > 0 {
+                        Stepper(value: $preset.portionGrams, in: 5 ... 30, step: 1) { MineLabel("Each: \(preset.portionGrams) g") }
+                        Stepper(value: $preset.laterStart, in: 15 ... 360, step: 15) { MineLabel("First one after \(preset.laterStart) min") }
+                        Stepper(value: $preset.portionMinutes, in: 15 ... 90, step: 5) { MineLabel("Then every \(preset.portionMinutes) min") }
+                        Stepper(value: $preset.giveUpHours, in: 3 ... 12) { MineLabel("Give up after \(preset.giveUpHours) h") }
+                        Stepper(value: $preset.capLater, in: 0 ... max(ceiling, 10), step: 10) { MineLabel("Most later carbs: \(preset.capLater) g") }
+                    }
+                    note(times)
+                    note(
+                        "Each later portion is entered as carbs when its time comes and glucose is not falling; Trio then doses for it as for any carbs. A portion held because glucose was falling waits and goes in on the next rise. More or bigger portions, or an earlier start, mean more insulin and sooner."
+                    )
+                }
+                Section {
+                    Toggle(isOn: $preset.trusted) { MineLabel("Skip the draft limit") }
+                    note("On: this preset's own limit applies from the first meal, where a draft is held to the slow-meal limit. More aggressive for a meal you have not tried with it yet.")
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .navigationTitle(preset.name)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -69,6 +69,17 @@ protocol GarminManager {
 
     /// Records a "didn't eat" label.
     func logDidNotEat(source: String, id: String)
+
+    /// The label for a meal preset with today's portion ("smaller", "usual", "bigger"); the
+    /// meal plan is made from the preset's own profile.
+    @discardableResult func logPresetLabel(
+        preset: MealPreset,
+        portion: String,
+        date: Date,
+        source: String,
+        id: String,
+        planId: String
+    ) -> String
 }
 
 extension GarminManager {
@@ -1491,6 +1502,48 @@ extension BaseGarminManager {
                 }
             }
 
+        case "ateMeal":
+            // A starred meal preset picked on the watch, with today's portion. Like "ate":
+            // the label is saved and Trio answers with what it offers; nothing is entered
+            // until the watch confirms.
+            let portion = (dict["portion"] as? String) ?? "usual"
+            guard MealPresetConfig.enabled, MealPlanConfig.suggestEnabled,
+                  let preset = MealPresetStore.shared.find((dict["meal"] as? String) ?? ""),
+                  MealPresetConfig.portionsAllowed.contains(portion)
+            else {
+                sendMessage(["ack": id, "ok": false, "text": "Meal not accepted"] as [String: Any], to: app, appName: name)
+                return
+            }
+            var minutesAgo = (dict["ago"] as? NSNumber)?.intValue ?? 0
+            if !BaseGarminManager.allowedMinutesAgo.contains(minutesAgo) { minutesAgo = 0 }
+            rememberWatchLog(id)
+            if let replaced = dict["replaces"] as? String, !replaced.isEmpty,
+               let old = pendingMealOffer, old.planId == replaced
+            {
+                pendingMealOffer = nil
+                WatchLabelStore.shared.remove(id: old.labelId)
+                MealPlanShadow.shared.remove(replaced)
+                logWatchTelemetry(kind: .watchAteLabelRemoved, payload: ["planId": .string(replaced)], at: Date())
+            }
+            let planId = UUID().uuidString
+            let text = logPresetLabel(
+                preset: preset, portion: portion,
+                date: Date().addingTimeInterval(TimeInterval(-minutesAgo * 60)),
+                source: "watch", id: id, planId: planId
+            )
+            Task { [weak self] in
+                guard let self = self else { return }
+                let offer = await self.makeMealOffer(
+                    planId: planId, size: BaseGarminManager.presetSize(portion), speed: "preset", minutesAgo: minutesAgo,
+                    labelId: id, preset: preset, portion: portion
+                )
+                DispatchQueue.main.async {
+                    self.sendMessage(
+                        ["ack": id, "ok": true, "text": text, "meal": offer] as [String: Any], to: app, appName: name
+                    )
+                }
+            }
+
         case "mealBolus", "mealCarbs":
             // Confirmed on the watch with the 3-second hold. Only the offer Trio made counts:
             // the amounts are Trio's own, never numbers sent by the watch.
@@ -1746,12 +1799,23 @@ extension BaseGarminManager {
                 // With the numbers goes how the watch should confirm, and the slow-meal carbs
                 // still to come (the watch shows "Cancel later carbs" only when there are some).
                 let pending = MealPlanShadow.shared.pending()
+                // Starred meal presets, most used first: [short id, name, what it enters]. Empty
+                // when presets are switched off, which takes them off the watch.
+                let meals: [[String]] = MealPresetConfig.enabled
+                    ? MealPresetStore.shared.starred.map { preset -> [String] in
+                        let split = MealPlanPolicy.split(preset: preset, portion: "usual", MealPlanConfig.current)
+                        let later = Int(split.later.reduce(0) { $0 + $1.grams }.rounded())
+                        let detail = "\(Int(split.now)) g" + (later > 0 ? " now, \(later) g later" : "") + (preset.isDraft ? " · draft" : "")
+                        return [preset.shortId, String(preset.name.prefix(22)), detail]
+                    }
+                    : []
                 let cfg: [String: Any] = [
                     "confirm": WatchConfirmConfig.message,
-                    "later": pending.live > 0 ? Int(pending.grams.rounded()) : 0
+                    "later": pending.live > 0 ? Int(pending.grams.rounded()) : 0,
+                    "meals": meals
                 ]
                 // Only when it changed, or every ten minutes, to keep the link quiet.
-                let stamp = "\(WatchConfirmConfig.message) \(cfg["later"] ?? 0)"
+                let stamp = "\(WatchConfirmConfig.message) \(cfg["later"] ?? 0) \(meals)"
                 if stamp != self.lastWatchCfg || Date().timeIntervalSince(self.lastWatchCfgAt) > 600 {
                     self.lastWatchCfg = stamp
                     self.lastWatchCfgAt = Date()
@@ -1967,6 +2031,9 @@ struct MealOffer {
     let mealDate: Date
     /// The id of the label on Trio's chart, so the label can be taken back if the meal is changed.
     let labelId: String
+    /// From a meal preset: its id and the name to put on the carb entry.
+    var presetId: String?
+    var presetName: String?
 }
 
 extension BaseGarminManager {
@@ -1974,8 +2041,17 @@ extension BaseGarminManager {
     /// worked out the way the bolus screen does it: a forecast with those carbs at the meal's
     /// time gives the lowest predicted glucose and, for a meal eaten earlier, the carbs still
     /// on board; the calculator then doses for what is left, not for the full amount.
-    func makeMealOffer(planId: String, size: String, speed: String, minutesAgo: Int, labelId: String) async -> [String: Any] {
-        let split = MealPlanPolicy.split(size: size, speed: speed, MealPlanConfig.current)
+    func makeMealOffer(
+        planId: String,
+        size: String,
+        speed: String,
+        minutesAgo: Int,
+        labelId: String,
+        preset: MealPreset? = nil,
+        portion: String = "usual"
+    ) async -> [String: Any] {
+        let split = preset.map { MealPlanPolicy.split(preset: $0, portion: portion, MealPlanConfig.current) }
+            ?? MealPlanPolicy.split(size: size, speed: speed, MealPlanConfig.current)
         let later = split.later.reduce(0.0) { $0 + $1.grams }
         let made = Date()
         let mealDate = made.addingTimeInterval(TimeInterval(-minutesAgo * 60))
@@ -2009,14 +2085,61 @@ extension BaseGarminManager {
         let autoLater = MealPlanConfig.autoEnabled && later > 0
         pendingMealOffer = MealOffer(
             planId: planId, size: size, speed: speed, carbsNow: split.now,
-            carbsLater: autoLater ? later : 0, units: units, made: made, mealDate: mealDate, labelId: labelId
+            carbsLater: autoLater ? later : 0, units: units, made: made, mealDate: mealDate, labelId: labelId,
+            presetId: preset?.id,
+            presetName: preset.map { $0.name + (portion == "usual" ? "" : " (\(portion))") }
         )
-        return [
+        var answer: [String: Any] = [
             "plan": planId,
             "carbs": Int(split.now.rounded()),
             "later": autoLater ? Int(later.rounded()) : 0,
             "units": units
         ]
+        if let preset {
+            // For the watch's dose screen: the name, and when the later carbs begin.
+            answer["name"] = String(preset.name.prefix(22))
+            answer["draft"] = preset.isDraft
+            if autoLater, let first = split.later.first {
+                let formatter = DateFormatter()
+                formatter.timeStyle = .short
+                answer["from"] = formatter.string(from: mealDate.addingTimeInterval(Double(first.minutes) * 60))
+            }
+        }
+        return answer
+    }
+
+    /// The size the record keeps for a preset's portion, so everything that reads labels still works.
+    static func presetSize(_ portion: String) -> String {
+        portion == "smaller" ? "small" : (portion == "bigger" ? "large" : "medium")
+    }
+
+    /// The label for a meal preset: like an Ate label, with the preset and today's portion.
+    @discardableResult func logPresetLabel(
+        preset: MealPreset,
+        portion: String,
+        date: Date,
+        source: String,
+        id: String,
+        planId: String
+    ) -> String {
+        let minutesAgo = max(0, Int((Date().timeIntervalSince(date) / 60).rounded()))
+        let speed = preset.portions > 0 ? "slow" : "normal"
+        logWatchTelemetry(kind: .watchAteLabel, payload: [
+            "size": .string(BaseGarminManager.presetSize(portion)),
+            "speed": .string(speed),
+            "minutesAgo": .double(Double(minutesAgo)),
+            "source": .string(source),
+            "planId": .string(planId),
+            "presetId": .string(preset.id),
+            "preset": .string(preset.name),
+            "portion": .string(portion)
+        ], at: date)
+        WatchLabelStore.shared.add(id: id, date: date, text: String(preset.name.prefix(12)), planId: planId)
+        let what = preset.name + (portion == "usual" ? "" : ", \(portion)")
+        if source == "watch" {
+            AlertStatusStore.shared.noteActivity(minutesAgo > 0 ? "Watch: \(what), \(minutesAgo) min ago" : "Watch: \(what)")
+        }
+        return minutesAgo > 0 ? "Logged: \(what), \(minutesAgo) min ago" : "Logged: \(what)"
     }
 
     /// Enters the carbs counted now and, if asked, gives the offered bolus. With stage 3 on,
@@ -2033,7 +2156,7 @@ extension BaseGarminManager {
             carbs: Decimal(offer.carbsNow),
             fat: nil,
             protein: nil,
-            note: "Ate label: \(offer.size), \(offer.speed)",
+            note: offer.presetName ?? "Ate label: \(offer.size), \(offer.speed)",
             enteredBy: CarbsEntry.local,
             isFPU: false,
             fpuID: nil,
@@ -2049,6 +2172,8 @@ extension BaseGarminManager {
         }
         let live = MealPlanConfig.autoEnabled && offer.carbsLater > 0
         if live { MealPlanShadow.shared.markLive(offer.planId) }
+        // A preset stops being a draft after it has been confirmed with carbs a few times.
+        if let presetId = offer.presetId { MealPresetStore.shared.noteUse(presetId) }
         serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
             kind: .mealPlanConfirmed,
             timestamp: now,
@@ -2063,7 +2188,8 @@ extension BaseGarminManager {
                 "bolus": .bool(bolus),
                 "laterLive": .bool(live),
                 "carbsLater": .double(offer.carbsLater),
-                "source": .string("watch")
+                "source": .string("watch"),
+                "preset": offer.presetName.map { AlgorithmTelemetryJSONValue.string($0) } ?? .null
             ]
         ))
         let grams = Int(offer.carbsNow.rounded())

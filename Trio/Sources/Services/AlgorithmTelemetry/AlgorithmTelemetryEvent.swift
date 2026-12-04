@@ -665,6 +665,119 @@ struct MealPlanRecord: Codable {
     var portions: [MealPlanPortion]
     /// True once the meal was confirmed with stage 3 on: released portions are entered as real carbs.
     var live: Bool? = nil
+    /// From a meal preset: the preset's name and its own give-up time (hours after the meal).
+    var preset: String? = nil
+    var expiryHours: Int? = nil
+}
+
+// MARK: - Meal presets: a dosing profile per named meal
+
+/// A named meal with its own dosing profile. Picked on the watch (or the phone) in place of
+/// size and speed. The carbs counted now get the calculator's bolus as for any meal; the
+/// later carbs are entered as carbs when released, under the same release rule as a slow meal.
+struct MealPreset: Codable, Identifiable, Equatable, Hashable {
+    var id: String = UUID().uuidString
+    var name: String = "New meal"
+    var starred: Bool = true
+    /// Carbs entered at the meal.
+    var carbsNow: Int = 40
+    /// Minutes after the meal before the first later portion.
+    var laterStart: Int = 60
+    var portions: Int = 0
+    var portionGrams: Int = 15
+    var portionMinutes: Int = 45
+    /// Hours after the meal when a portion still held is dropped.
+    var giveUpHours: Int = 5
+    /// Most later carbs for this meal (the ceiling for all presets still applies).
+    var capLater: Int = 60
+    /// Times it was confirmed with carbs. Under `MealPresetConfig.draftUses` it is a draft.
+    var uses: Int = 0
+    /// "Skip the draft limit": set by hand to treat a new preset as learned.
+    var trusted: Bool = false
+    var updatedAt = Date()
+
+    var carbsLater: Int { portions * portionGrams }
+    var carbsTotal: Int { carbsNow + carbsLater }
+    var isDraft: Bool { !trusted && uses < MealPresetConfig.draftUses }
+    /// The first eight characters of the id: what the watch sends back.
+    var shortId: String { String(id.prefix(8)) }
+}
+
+enum MealPresetConfig {
+    static let enabledKey = "MealPreset.enabled"
+    static let smallerKey = "MealPreset.smallerPercent"
+    static let biggerKey = "MealPreset.biggerPercent"
+    static let ceilingKey = "MealPreset.ceilingLater"
+    static let listKey = "MealPreset.list"
+    static let smallerDefault = 75
+    static let biggerDefault = 125
+    static let ceilingDefault = 120
+    static let draftUses = 3
+    static let maxStarred = 15
+    static let portionsAllowed = ["smaller", "usual", "bigger"]
+
+    private static func int(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    /// "Use presets for dosing". Off: presets are not offered on the watch or the phone.
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var smallerPercent: Int { int(smallerKey, smallerDefault, 40 ... 95) }
+    static var biggerPercent: Int { int(biggerKey, biggerDefault, 105 ... 200) }
+    static var ceilingLater: Int { int(ceilingKey, ceilingDefault, 0 ... 200) }
+
+    static func factor(_ portion: String) -> Double {
+        switch portion {
+        case "smaller": return Double(smallerPercent) / 100
+        case "bigger": return Double(biggerPercent) / 100
+        default: return 1
+        }
+    }
+}
+
+final class MealPresetStore {
+    static let shared = MealPresetStore()
+    private let lock = NSLock()
+
+    /// The draft from the pad Thai dinner of 2026-12-03 (docs/SPEC_meal_presets_2026-12-04.md).
+    static let seed = [MealPreset(
+        name: "Pad Thai", starred: true, carbsNow: 30, laterStart: 150, portions: 5, portionGrams: 15,
+        portionMinutes: 45, giveUpHours: 8, capLater: 90
+    )]
+
+    var presets: [MealPreset] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let data = UserDefaults.standard.data(forKey: MealPresetConfig.listKey) else { return MealPresetStore.seed }
+            return (try? JSONDecoder().decode([MealPreset].self, from: data)) ?? []
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: MealPresetConfig.listKey)
+            }
+        }
+    }
+
+    /// Starred presets, most used first, at most the number the watch takes.
+    var starred: [MealPreset] {
+        Array(presets.filter(\.starred).sorted { ($0.uses, $1.name) > ($1.uses, $0.name) }.prefix(MealPresetConfig.maxStarred))
+    }
+
+    /// By full id or by the short id the watch sends.
+    func find(_ id: String) -> MealPreset? {
+        guard !id.isEmpty else { return nil }
+        return presets.first { $0.id == id || $0.shortId == id }
+    }
+
+    func noteUse(_ id: String) {
+        var list = presets
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        list[i].uses += 1
+        presets = list
+    }
 }
 
 /// The rules, with no state and no side effects, so they can be read and tested alone.
@@ -709,6 +822,25 @@ enum MealPlanPolicy {
         let each = min((rest / Double(v.portions) * 10).rounded() / 10, Double(v.capPortion))
         let later = (1 ... v.portions).map { (grams: each, minutes: $0 * v.portionMinutes) }
         return Split(counted: counted, now: now, later: later)
+    }
+
+    /// The split for a meal preset. `portion` is "smaller", "usual" or "bigger" and scales every
+    /// carb number. Later carbs are held under three limits: the preset's own, the ceiling for
+    /// all presets, and for a draft the slow-meal limit; and each portion under the portion cap.
+    static func split(preset: MealPreset, portion: String, _ v: MealPlanConfig.Values) -> Split {
+        let f = MealPresetConfig.factor(portion)
+        let now = (Double(preset.carbsNow) * f).rounded()
+        var later: [(grams: Double, minutes: Int)] = []
+        if preset.portions > 0, preset.portionGrams > 0 {
+            var cap = Double(min(preset.capLater, MealPresetConfig.ceilingLater))
+            if preset.isDraft { cap = min(cap, Double(v.capLater)) }
+            let wanted = (Double(preset.portionGrams) * f * 10).rounded() / 10
+            let each = min(wanted, Double(v.capPortion), (cap / Double(preset.portions) * 10).rounded(.down) / 10)
+            if each >= 1 {
+                later = (0 ..< preset.portions).map { (grams: each, minutes: preset.laterStart + $0 * preset.portionMinutes) }
+            }
+        }
+        return Split(counted: now + later.reduce(0) { $0 + $1.grams }, now: now, later: later)
     }
 
     /// What to do with one portion this loop.
@@ -835,13 +967,25 @@ final class MealPlanShadow {
                 split = MealPlanPolicy.split(counted: grams, speed: speed, v)
                 typed = true
             }
+            // A meal preset brings its own split and give-up time.
+            var preset: MealPreset?
+            if case let .string(presetId)? = event.payload["presetId"], let found = MealPresetStore.shared.find(presetId) {
+                var portion = "usual"
+                if case let .string(given)? = event.payload["portion"] { portion = given }
+                split = MealPlanPolicy.split(preset: found, portion: portion, v)
+                preset = found
+                typed = false
+            }
             var id = UUID().uuidString
             if case let .string(given)? = event.payload["planId"], !given.isEmpty { id = given }
             let portions = split.later.map {
                 MealPlanPortion(grams: $0.grams, due: event.timestamp.addingTimeInterval(Double($0.minutes) * 60), state: "pending")
             }
             if !portions.isEmpty {
-                plans.append(MealPlanRecord(id: id, meal: event.timestamp, size: size, speed: speed, portions: portions))
+                plans.append(MealPlanRecord(
+                    id: id, meal: event.timestamp, size: size, speed: speed, portions: portions,
+                    preset: preset?.name, expiryHours: preset?.giveUpHours
+                ))
                 save()
             }
             var payload: [String: AlgorithmTelemetryJSONValue] = [
@@ -859,7 +1003,9 @@ final class MealPlanShadow {
                 "slowExtraPercent": .int(v.slowExtraPercent),
                 "releaseAt": .int(v.releaseAt),
                 "heldReleaseAt": .int(v.heldReleaseAt),
-                "expiryHours": .int(v.expiryHours),
+                "expiryHours": .int(preset?.giveUpHours ?? v.expiryHours),
+                "preset": preset.map { AlgorithmTelemetryJSONValue.string($0.name) } ?? .null,
+                "presetDraft": .bool(preset?.isDraft ?? false),
                 "bg": optional(number(event.payload["bgAtLog"]) ?? last.bg),
                 "iob": optional(last.iob),
                 "cob": optional(last.cob),
@@ -900,9 +1046,13 @@ final class MealPlanShadow {
         let auto = MealPlanConfig.autoEnabled
         var out: [AlgorithmTelemetryEvent] = []
         var enter: [() -> Void] = []
+        let general = v
         for p in plans.indices {
             let meal = plans[p].meal
             let rescued = lastRescue.map { $0 > meal } ?? false
+            // A preset's meal keeps its own give-up time.
+            var v = general
+            if let hours = plans[p].expiryHours { v.expiryHours = min(max(hours, 2), 12) }
             for i in plans[p].portions.indices {
                 let portion = plans[p].portions[i]
                 let step = MealPlanPolicy.step(

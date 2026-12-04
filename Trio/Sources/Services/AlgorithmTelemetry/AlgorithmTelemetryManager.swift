@@ -1118,7 +1118,8 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
     private static let trackedDefaultPrefixes = [
         "HighAlert.", "LowAlert.", "AlertNight.", "AlertDelivery.", "AlertSounds.", "RiseCheck.", "PodChange.",
         "RescueHold.", "OverrideNightEnd.", "OverrideReminder.enabled", "OverrideReminder.hours", "MealPlan.",
-        "BolusCheck.enabled", "BolusCheck.gapMinutes", "BolusCheck.floor", "WatchConfirm.", "WatchVibe."
+        "BolusCheck.enabled", "BolusCheck.gapMinutes", "BolusCheck.floor", "WatchConfirm.", "WatchVibe.",
+        "MealPreset.enabled", "MealPreset.smallerPercent", "MealPreset.biggerPercent", "MealPreset.ceilingLater"
     ]
 
     private static func looksSecret(_ name: String) -> Bool {

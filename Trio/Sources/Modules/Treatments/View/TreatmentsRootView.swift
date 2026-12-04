@@ -927,7 +927,7 @@ extension Treatments {
             case (false, false, true):
                 return Text("Log FPU")
             default:
-                return Text(state.ateSize != nil ? "Log Ate Label" : "Continue Without Treatment")
+                return Text(state.ateSize != nil || state.atePresetId != nil ? "Log Ate Label" : "Continue Without Treatment")
             }
         }
 
@@ -946,10 +946,44 @@ extension Treatments {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
-                    ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                    if !state.atePresets.isEmpty {
+                        // Starred meal presets: one replaces size and speed.
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(state.atePresets) { preset in
+                                    let isSelected = state.atePresetId == preset.id
+                                    Button {
+                                        state.atePresetId = isSelected ? nil : preset.id
+                                    } label: {
+                                        Label(preset.name, systemImage: "star.fill")
+                                            .font(.subheadline)
+                                            .padding(.vertical, 8)
+                                            .padding(.horizontal, 12)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
+                                            )
+                                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+                    if state.atePresetId != nil {
+                        ateChipRow(["smaller", "usual", "bigger"], selection: $state.atePortion)
+                    } else {
+                        ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
+                        ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                    }
                 }
                 .padding(.vertical, 4)
+                .onChange(of: state.atePresetId) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
+                .onChange(of: state.atePortion) { _, _ in
+                    Task { await state.ateSelectionChanged() }
+                }
                 // A size fills in its carbs and the recommended bolus (stage 2 on); a slow label
                 // changes how many carbs count now. Either way the recommendation is redone.
                 .onChange(of: state.ateSpeed) { _, _ in
@@ -963,6 +997,13 @@ extension Treatments {
         }
 
         private var ateSummary: String {
+            if let preset = state.atePreset, let split = state.atePresetSplit {
+                let later = Int(split.later.reduce(0.0) { $0 + $1.grams }.rounded())
+                let tail = later > 0
+                    ? (MealPlanConfig.autoEnabled ? ", \(later) g entered later" : ", \(later) g later recorded only")
+                    : ""
+                return "\(Int(split.now)) g now" + tail + (preset.isDraft ? " · draft" : "")
+            }
             if let size = state.ateSize {
                 if let split = state.slowMealSplit {
                     let later = Int(split.later.reduce(0.0) { $0 + $1.grams }.rounded())
