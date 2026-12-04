@@ -373,3 +373,12 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.75},"timestamp":"2026-12-04T22:57:04.657Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.1,"finished":true,"minutes":10.0587860326,"rate":0.75},"timestamp":"2026-12-04T22:57:04.657Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.15},"timestamp":"2026-12-04T23:07:08.186Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":4.904947282866667,"rate":1.15},"timestamp":"2026-12-04T23:07:08.186Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T23:12:02.483Z"}
+{"kind":"watchAteLabel","payload":{"bgAtLog":118,"carbs":40,"minutesAgo":1,"planId":"1C8AAF4B-74D3-462F-BAD2-A30C67F62126","size":"medium","source":"phone","speed":"slow"},"timestamp":"2026-12-04T23:11:44.334Z"}
+{"kind":"mealPlanShadow","payload":{"bg":118,"carbRatio":8.5,"carbUnitsNow":2.35,"carbsCounted":40,"carbsLater":30,"carbsNow":20,"carbsTyped":true,"cob":7,"expiryHours":5,"heldReleaseAt":100,"iob":1.49,"isf":64,"planId":"1C8AAF4B-74D3-462F-BAD2-A30C67F62126","portionMinutes":45,"portions":3,"preset":null,"presetUses":0,"recordOnly":true,"releaseAt":100,"size":"medium","slowExtraPercent":50,"slowNowPercent":50,"speed":"slow","target":90},"timestamp":"2026-12-04T23:11:44.334Z"}
+{"kind":"mealPlanConfirmed","payload":{"bolus":true,"bolusChanged":false,"carbs":20,"carbsChanged":false,"carbsLater":30,"enteredCarbs":40,"external":false,"laterLive":true,"offeredUnits":1.5,"planId":"1C8AAF4B-74D3-462F-BAD2-A30C67F62126","size":"medium","sizeCarbs":40,"source":"phone","speed":"slow","units":1.5},"timestamp":"2026-12-04T23:12:43.172Z"}
+{"kind":"foodChanged","payload":{"action":"added","meal":"Sweet Potato Black Bean ","source":"phone"},"timestamp":"2026-12-04T23:12:43.172Z"}
+{"kind":"foodChanged","payload":{"action":"photo","enteredGrams":40,"meal":"Sweet Potato Black Bean Quesadilla ","photoGrams":45},"timestamp":"2026-12-04T23:12:43.173Z"}
+{"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-04T23:11:44.334Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":1.5},"timestamp":"2026-12-04T23:12:44.466Z"}
