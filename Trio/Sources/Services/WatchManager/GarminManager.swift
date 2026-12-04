@@ -1439,16 +1439,28 @@ extension BaseGarminManager {
 
         switch type {
         case "rescue":
-            let grams = (dict["grams"] as? NSNumber)?.intValue ?? 0
-            guard BaseGarminManager.allowedRescueGrams.contains(grams) else {
+            // A starred rescue preset: the watch names it, the grams and the name are Trio's own.
+            var presetName: String?
+            var grams = (dict["grams"] as? NSNumber)?.intValue ?? 0
+            if let wanted = dict["preset"] as? String, !wanted.isEmpty {
+                guard let preset = settingsManager.settings.rescuePresets
+                    .first(where: { $0.onWatch && $0.id.uuidString.hasPrefix(wanted) })
+                else {
+                    sendMessage(["ack": id, "ok": false, "text": "Rescue not found in Trio"] as [String: Any], to: app, appName: name)
+                    return
+                }
+                presetName = preset.name
+                grams = Int(truncating: NSDecimalNumber(decimal: preset.carbs).rounding(accordingToBehavior: nil))
+            }
+            guard presetName != nil ? (1 ... 60).contains(grams) : BaseGarminManager.allowedRescueGrams.contains(grams) else {
                 sendMessage(["ack": id, "ok": false, "text": "Amount not accepted"] as [String: Any], to: app, appName: name)
                 return
             }
             rememberWatchLog(id)
-            debug(.watchManager, "Garmin: Trio Log rescue \(grams) g")
+            debug(.watchManager, "Garmin: Trio Log rescue \(grams) g \(presetName ?? "")")
             Task { [weak self] in
                 guard let self = self else { return }
-                let stored = await self.storeRescueCarbs(grams: grams, at: eventDate, source: "watch")
+                let stored = await self.storeRescueCarbs(grams: grams, at: eventDate, source: "watch", presetName: presetName)
                 let text = stored ? "Logged \(grams) g rescue" : "Trio could not save it"
                 DispatchQueue.main.async {
                     self.sendMessage(["ack": id, "ok": stored, "text": text] as [String: Any], to: app, appName: name)
@@ -1719,6 +1731,11 @@ extension BaseGarminManager {
     /// `isRescueCarbs`, which keeps them out of oref's carb data, so they are
     /// neither counted nor dosed for.
     func storeRescueCarbs(grams: Int, at date: Date, source: String) async -> Bool {
+        await storeRescueCarbs(grams: grams, at: date, source: source, presetName: nil)
+    }
+
+    /// The same with the name of a rescue preset (a starred one picked on the watch).
+    func storeRescueCarbs(grams: Int, at date: Date, source: String, presetName: String?) async -> Bool {
         guard let carbsStorage = serviceResolver.resolve(CarbsStorage.self) else {
             debug(.watchManager, "Garmin: Trio Log rescue not saved - carbs storage unavailable")
             return false
@@ -1735,7 +1752,7 @@ extension BaseGarminManager {
             isFPU: false,
             fpuID: nil,
             isRescueCarbs: true,
-            rescuePresetName: nil,
+            rescuePresetName: presetName,
             tagIDs: nil
         )
         do {
@@ -1748,8 +1765,8 @@ extension BaseGarminManager {
             kind: .rescueCarbsLogged,
             payload: [
                 "carbs": .double(Double(grams)),
-                "presetName": .null,
-                "custom": .bool(true),
+                "presetName": presetName.map { AlgorithmTelemetryJSONValue.string($0) } ?? .null,
+                "custom": .bool(presetName == nil),
                 "source": .string(source)
             ],
             at: date
@@ -1757,7 +1774,7 @@ extension BaseGarminManager {
         // Logging a rescue acknowledges a low alert in progress.
         Foundation.NotificationCenter.default.post(name: .trioRescueCarbsLogged, object: nil)
         if source == "watch" {
-            AlertStatusStore.shared.noteActivity("Watch: rescue \(grams) g")
+            AlertStatusStore.shared.noteActivity("Watch: rescue \(grams) g" + (presetName.map { " (\($0))" } ?? ""))
         }
         return true
     }
@@ -1809,13 +1826,18 @@ extension BaseGarminManager {
                         return [preset.shortId, String(preset.name.prefix(22)), detail]
                     }
                     : []
+                // Starred rescue presets, in the order of the settings list: [short id, name, grams].
+                let rescues: [[String]] = self.settingsManager.settings.rescuePresets.filter(\.onWatch).prefix(8).map { preset -> [String] in
+                    [String(preset.id.uuidString.prefix(8)), String(preset.name.prefix(22)), "\(NSDecimalNumber(decimal: preset.carbs).intValue) g"]
+                }
                 let cfg: [String: Any] = [
                     "confirm": WatchConfirmConfig.message,
                     "later": pending.live > 0 ? Int(pending.grams.rounded()) : 0,
-                    "meals": meals
+                    "meals": meals,
+                    "rescues": rescues
                 ]
                 // Only when it changed, or every ten minutes, to keep the link quiet.
-                let stamp = "\(WatchConfirmConfig.message) \(cfg["later"] ?? 0) \(meals)"
+                let stamp = "\(WatchConfirmConfig.message) \(cfg["later"] ?? 0) \(meals) \(rescues)"
                 if stamp != self.lastWatchCfg || Date().timeIntervalSince(self.lastWatchCfgAt) > 600 {
                     self.lastWatchCfg = stamp
                     self.lastWatchCfgAt = Date()

@@ -593,28 +593,9 @@ extension Treatments {
                         Text("Close")
                     }
                 }
-                if state.displayPresets {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: {
-                            showPresetSheet = true
-                        }, label: {
-                            HStack {
-                                Text("Presets")
-                                Image(systemName: "plus")
-                            }
-                        })
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: {
-                        showSavedMealSheet = true
-                    }, label: {
-                        HStack {
-                            Text("Meals")
-                            Image(systemName: "bookmark")
-                        }
-                    })
-                }
+                // The stock "Presets" (saved food) and the older "Meals" (saved meals) buttons are
+                // gone from this screen: a meal is now one thing, the starred meal presets in the
+                // Ate section. Their sheets stay in the code, unused, with what was saved in them.
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: {
                         showRescueSheet = true
