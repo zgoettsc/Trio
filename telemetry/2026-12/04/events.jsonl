@@ -151,3 +151,7 @@
 {"kind":"mealPlanConfirmed","payload":{"bolus":true,"carbs":20,"carbsLater":0,"laterLive":false,"offeredUnits":1.85,"planId":"BAEB5759-1A46-4670-805A-9C7814AE86AF","size":"small","source":"watch","speed":"normal","units":1.85},"timestamp":"2026-12-04T13:02:32.138Z"}
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":1.85},"timestamp":"2026-12-04T13:02:33.122Z"}
 {"kind":"smbDelivered","payload":{"bg":116,"floorActivated":false,"insulinReq":0.76,"iob":2.243,"minutesSinceWindowOpen":null,"units":0.35},"timestamp":"2026-12-04T13:07:02.342Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.1,"finished":true,"minutes":4.987769033516667,"rate":1.35},"timestamp":"2026-12-04T13:02:03.604Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-04T13:07:02.872Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"A98D5469-B11B-449B-823D-2A1A0D0DFC51","type":"watchSeen"},"timestamp":"2026-12-04T13:07:13.608Z"}
+{"kind":"smbDelivered","payload":{"bg":134,"floorActivated":false,"insulinReq":0.82,"iob":2.411,"minutesSinceWindowOpen":null,"units":0.4},"timestamp":"2026-12-04T13:12:02.834Z"}
