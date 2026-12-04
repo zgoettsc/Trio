@@ -278,3 +278,5 @@
 {"kind":"mealPortionShadow","payload":{"action":"held","bg":125,"change15m":null,"cob":30,"delta5m":-8,"early":false,"grams":15,"iob":3.4589999999999996,"live":true,"minutesAfterDue":0,"minutesAfterMeal":60,"planId":"A93AC62E-4927-45CD-A4EA-0E0A26F85206","portion":2,"reason":"glucose falling","recordOnly":true,"size":"medium","speed":"slow","wasHeld":false},"timestamp":"2026-12-04T18:32:12.401Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.038340383766666,"rate":0},"timestamp":"2026-12-04T18:32:01.628Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-04T18:42:03.934Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.993250000483332,"rate":0},"timestamp":"2026-12-04T18:42:03.934Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-04T18:52:03.529Z"}
