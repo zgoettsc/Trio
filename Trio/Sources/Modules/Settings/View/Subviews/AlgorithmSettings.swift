@@ -135,6 +135,19 @@ struct MealPresetsSettingsView: View {
         Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
     }
 
+    private func presetRow(_ preset: MealPreset) -> some View {
+        NavigationLink(destination: MealPageView(mealId: preset.id, onUseOnce: nil)) {
+            HStack {
+                Image(systemName: preset.starred ? "star.fill" : "star")
+                    .foregroundColor(preset.starred ? Color.yellow : Color.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.name)
+                    Text(summary(preset)).font(.footnote).foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+
     private func summary(_ preset: MealPreset) -> String {
         var text = "\(preset.carbsNow) g now"
         if preset.carbsLater > 0 { text += ", \(preset.carbsLater) g later" }
@@ -157,18 +170,10 @@ struct MealPresetsSettingsView: View {
                     }
                 }
                 Section(header: Text("Meals")) {
-                    ForEach($presets) { $preset in
-                        NavigationLink(destination: MealPageView(mealId: preset.id, onUseOnce: nil)) {
-                            HStack {
-                                Image(systemName: preset.starred ? "star.fill" : "star").foregroundColor(preset.starred ? .yellow : .secondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.name)
-                                    Text(summary(preset)).font(.footnote).foregroundColor(.secondary)
-                                }
-                            }
-                        }
+                    ForEach(presets) { preset in
+                        presetRow(preset)
                     }
-                    .onDelete { presets.remove(atOffsets: $0) }
+                    .onDelete { offsets in presets.remove(atOffsets: offsets) }
                     Button {
                         presets.append(MealPreset())
                     } label: { Label("Add a meal", systemImage: "plus") }
