@@ -1514,7 +1514,13 @@ struct RescuePick: Identifiable {
 /// Every change to a saved meal goes to the record, with the whole list as it then stands,
 /// so the dashboard shows the same foods and strategies as the phone.
 enum FoodLog {
-    static func changed(_ action: String, meal: MealPreset, strategy: String? = nil, changes: [String] = []) {
+    static func changed(
+        _ action: String,
+        meal: MealPreset,
+        strategy: String? = nil,
+        changes: [String] = [],
+        source: String = "phone"
+    ) {
         var slim = MealPresetStore.shared.presets
         for index in slim.indices {
             slim[index].useLog = slim[index].useLog.map { Array($0.suffix(10)) }
@@ -1535,7 +1541,7 @@ enum FoodLog {
                 "mealId": .string(meal.id),
                 "strategy": .string(strategy ?? meal.currentLetter),
                 "changes": .string(changes.joined(separator: "; ")),
-                "source": .string("phone"),
+                "source": .string(source),
                 "list": .string(list)
             ]
         ))

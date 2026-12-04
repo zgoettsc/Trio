@@ -1007,6 +1007,101 @@ final class MealPresetStore {
         presets = presets.filter { $0.id != id }
     }
 
+    struct AppliedEdit {
+        let action: String
+        let meal: MealPreset
+        let strategy: String?
+        let changes: [String]
+    }
+
+    /// Changes made on Z-Score (a JSON list), each applied once. Numbers are held to this
+    /// phone's own ranges whatever was sent; the ceiling on later carbs and the per-portion
+    /// limit still apply when the meal is dosed. Returns what was done, for the record.
+    func apply(dashboardEdits json: String) -> [AppliedEdit] {
+        guard let data = json.data(using: .utf8),
+              let edits = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else { return [] }
+        var done = UserDefaults.standard.stringArray(forKey: "MealPreset.appliedEdits") ?? []
+        var out: [AppliedEdit] = []
+        for edit in edits {
+            guard let id = edit["id"] as? String, !done.contains(id), let kind = edit["kind"] as? String else { continue }
+            done.append(id)
+            let mealId = (edit["mealId"] as? String) ?? ""
+            let tag: (String, [String]) -> String? = { key, allowed in
+                guard let value = edit[key] as? String, allowed.contains(value) else { return nil }
+                return value
+            }
+            switch kind {
+            case "meal":
+                guard let sent = edit["meal"] as? [String: Any],
+                      let rawName = sent["name"] as? String
+                else { continue }
+                let name = String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+                guard !name.isEmpty else { continue }
+                let existing = find(mealId)
+                var draft = existing ?? MealPreset()
+                let number: (String, Int, ClosedRange<Int>) -> Int = { key, fallback, range in
+                    let value = (sent[key] as? NSNumber)?.intValue ?? fallback
+                    return min(max(value, range.lowerBound), range.upperBound)
+                }
+                draft.carbsNow = number("carbsNow", draft.carbsNow, 0 ... 150)
+                draft.portions = number("portions", existing == nil ? 0 : draft.portions, 0 ... 8)
+                draft.portionGrams = number("portionGrams", draft.portionGrams, 5 ... 30)
+                draft.laterStart = number("laterStart", draft.laterStart, 15 ... 360)
+                draft.portionMinutes = number("portionMinutes", draft.portionMinutes, 15 ... 90)
+                draft.giveUpHours = number("giveUpHours", draft.giveUpHours, 3 ... 12)
+                draft.capLater = number("capLater", draft.capLater, 0 ... max(MealPresetConfig.ceilingLater, 10))
+                let sentSize = (sent["size"] as? String).flatMap { ["small", "medium", "large"].contains($0) ? $0 : nil }
+                let sentSpeed = (sent["speed"] as? String).flatMap { ["fast", "normal", "slow"].contains($0) ? $0 : nil }
+                if var meal = existing {
+                    let base = meal.strategy(meal.currentLetter) ?? meal.asStrategy(meal.currentLetter)
+                    let changes = base.differences(to: draft.asStrategy(""))
+                    let letter = meal.addStrategy(
+                        edited: draft, source: "dashboard", makeDefault: (edit["makeDefault"] as? Bool) ?? true
+                    )
+                    if let sentSize { meal.size = sentSize }
+                    if let sentSpeed { meal.speed = sentSpeed }
+                    save(meal)
+                    out.append(AppliedEdit(action: letter == nil ? "renamed" : "strategy", meal: meal, strategy: letter, changes: changes))
+                } else {
+                    draft.id = UUID().uuidString
+                    draft.name = name
+                    draft.starred = (sent["starred"] as? Bool) ?? false
+                    draft.size = sentSize
+                    draft.speed = sentSpeed
+                    draft.uses = 0
+                    draft.updatedAt = Date()
+                    save(draft)
+                    out.append(AppliedEdit(action: "added", meal: draft, strategy: "A", changes: []))
+                }
+            case "label":
+                guard var meal = find(mealId) else { continue }
+                if let name = edit["name"] as? String, !name.trimmingCharacters(in: .whitespaces).isEmpty {
+                    meal.name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+                }
+                if let starred = edit["starred"] as? Bool { meal.starred = starred }
+                if let size = tag("size", ["small", "medium", "large"]) { meal.size = size }
+                if let speed = tag("speed", ["fast", "normal", "slow"]) { meal.speed = speed }
+                save(meal)
+                out.append(AppliedEdit(action: "renamed", meal: meal, strategy: nil, changes: []))
+            case "default":
+                guard var meal = find(mealId), let letter = edit["letter"] as? String else { continue }
+                meal.makeDefaultStrategy(letter)
+                save(meal)
+                out.append(AppliedEdit(action: "default", meal: meal, strategy: letter, changes: []))
+            case "deleteStrategy":
+                guard var meal = find(mealId), let letter = edit["letter"] as? String else { continue }
+                meal.deleteStrategy(letter)
+                save(meal)
+                out.append(AppliedEdit(action: "strategyDeleted", meal: meal, strategy: letter, changes: []))
+            default:
+                continue
+            }
+        }
+        UserDefaults.standard.set(Array(done.suffix(200)), forKey: "MealPreset.appliedEdits")
+        return out
+    }
+
     /// Fills in how each meal went from glucose readings (date, mg/dL), oldest first.
     /// Returns true when anything was filled in.
     @discardableResult func score(glucose: [(date: Date, value: Double)], now: Date = Date()) -> Bool {

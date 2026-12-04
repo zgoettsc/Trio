@@ -130,6 +130,7 @@ struct MealPresetsSettingsView: View {
     @AppStorage(MealPlanConfig.suggestEnabledKey) private var stage2: Bool = false
     @AppStorage(MealPlanConfig.autoEnabledKey) private var stage3: Bool = false
     @State private var presets: [MealPreset] = MealPresetStore.shared.presets
+    @AppStorage("MealPreset.editsStatus") private var editsStatus: String = "not looked yet"
     @State private var newMealId = ""
     @State private var showNewMeal = false
 
@@ -185,6 +186,7 @@ struct MealPresetsSettingsView: View {
                         showNewMeal = true
                     } label: { Label("Add a meal", systemImage: "plus") }
                     note("Up to \(MealPresetConfig.maxStarred) starred meals go to the watch, most used first. Swipe a meal to delete it.")
+                    note("Changes made on Z-Score arrive here within a few minutes, each checked with your authenticator code before it is accepted. Last look: \(editsStatus).")
                 }
                 Section(header: Text("For All Presets")) {
                     Stepper(value: $ceiling, in: 0 ... 200, step: 10) { MineLabel("Ceiling on later carbs: \(ceiling) g") }
