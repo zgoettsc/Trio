@@ -382,3 +382,4 @@
 {"kind":"foodChanged","payload":{"action":"photo","enteredGrams":40,"meal":"Sweet Potato Black Bean Quesadilla ","photoGrams":45},"timestamp":"2026-12-04T23:12:43.173Z"}
 {"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-04T23:11:44.334Z"}
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":1.5},"timestamp":"2026-12-04T23:12:44.466Z"}
+{"kind":"carbEntry","payload":{"carbs":25,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-04T23:13:52.728Z"}
