@@ -690,15 +690,14 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     var giveUpHours: Int = 5
     /// Most later carbs for this meal (the ceiling for all presets still applies).
     var capLater: Int = 60
-    /// Times it was confirmed with carbs. Under `MealPresetConfig.draftUses` it is a draft.
+    /// Times it was confirmed with carbs: shown beside the name, it limits nothing.
     var uses: Int = 0
-    /// "Skip the draft limit": set by hand to treat a new preset as learned.
-    var trusted: Bool = false
     var updatedAt = Date()
 
     var carbsLater: Int { portions * portionGrams }
     var carbsTotal: Int { carbsNow + carbsLater }
-    var isDraft: Bool { !trusted && uses < MealPresetConfig.draftUses }
+    /// "new", "eaten once" or "eaten 4 times".
+    var usedText: String { uses == 0 ? "new" : (uses == 1 ? "eaten once" : "eaten \(uses) times") }
     /// The first eight characters of the id: what the watch sends back.
     var shortId: String { String(id.prefix(8)) }
 }
@@ -712,7 +711,6 @@ enum MealPresetConfig {
     static let smallerDefault = 75
     static let biggerDefault = 125
     static let ceilingDefault = 120
-    static let draftUses = 3
     static let maxStarred = 15
     static let portionsAllowed = ["smaller", "usual", "bigger"]
 
@@ -825,15 +823,14 @@ enum MealPlanPolicy {
     }
 
     /// The split for a meal preset. `portion` is "smaller", "usual" or "bigger" and scales every
-    /// carb number. Later carbs are held under three limits: the preset's own, the ceiling for
-    /// all presets, and for a draft the slow-meal limit; and each portion under the portion cap.
+    /// carb number. Later carbs are held under two limits, the preset's own and the ceiling for
+    /// all presets; and each portion under the portion cap.
     static func split(preset: MealPreset, portion: String, _ v: MealPlanConfig.Values) -> Split {
         let f = MealPresetConfig.factor(portion)
         let now = (Double(preset.carbsNow) * f).rounded()
         var later: [(grams: Double, minutes: Int)] = []
         if preset.portions > 0, preset.portionGrams > 0 {
-            var cap = Double(min(preset.capLater, MealPresetConfig.ceilingLater))
-            if preset.isDraft { cap = min(cap, Double(v.capLater)) }
+            let cap = Double(min(preset.capLater, MealPresetConfig.ceilingLater))
             let wanted = (Double(preset.portionGrams) * f * 10).rounded() / 10
             let each = min(wanted, Double(v.capPortion), (cap / Double(preset.portions) * 10).rounded(.down) / 10)
             if each >= 1 {
@@ -1005,7 +1002,7 @@ final class MealPlanShadow {
                 "heldReleaseAt": .int(v.heldReleaseAt),
                 "expiryHours": .int(preset?.giveUpHours ?? v.expiryHours),
                 "preset": preset.map { AlgorithmTelemetryJSONValue.string($0.name) } ?? .null,
-                "presetDraft": .bool(preset?.isDraft ?? false),
+                "presetUses": .int(preset?.uses ?? 0),
                 "bg": optional(number(event.payload["bgAtLog"]) ?? last.bg),
                 "iob": optional(last.iob),
                 "cob": optional(last.cob),

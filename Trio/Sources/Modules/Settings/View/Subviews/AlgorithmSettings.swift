@@ -138,7 +138,7 @@ struct MealPresetsSettingsView: View {
     private func summary(_ preset: MealPreset) -> String {
         var text = "\(preset.carbsNow) g now"
         if preset.carbsLater > 0 { text += ", \(preset.carbsLater) g later" }
-        return (preset.isDraft ? "Draft · " : "Eaten \(preset.uses) times · ") + text
+        return text + " · " + preset.usedText
     }
 
     var body: some View {
@@ -181,7 +181,7 @@ struct MealPresetsSettingsView: View {
                     Stepper(value: $bigger, in: 105 ... 200, step: 5) { MineLabel("Bigger portion: \(bigger)%") }
                     note("\"Portion today\" on the watch and the phone: Smaller and Bigger scale every carb number of the meal by these.")
                     note(
-                        "A new preset is a draft until it has been confirmed with carbs \(MealPresetConfig.draftUses) times: its later carbs are held to the slow-meal limit (\(MealPlanConfig.current.capLater) g) and the watch says draft. Each portion is also held to the per-portion limit (\(MealPlanConfig.current.capPortion) g)."
+                        "Each later portion is also held to the per-portion limit (\(MealPlanConfig.current.capPortion) g) in Meals and Bolus on the Watch. How often a preset has been used is shown beside it; it limits nothing."
                     )
                 }
             }
@@ -221,7 +221,7 @@ struct MealPresetEditView: View {
                 Section {
                     TextField("Name", text: $preset.name)
                     Toggle(isOn: $preset.starred) { MineLabel("Starred") }
-                    note(preset.isDraft ? "Draft: confirmed with carbs \(preset.uses) of \(MealPresetConfig.draftUses) times." : "Confirmed with carbs \(preset.uses) times.")
+                    note("Confirmed with carbs: \(preset.usedText).")
                 }
                 Section(header: Text("At the Meal")) {
                     Stepper(value: $preset.carbsNow, in: 0 ... 150, step: 5) { MineLabel("Counted now: \(preset.carbsNow) g") }
@@ -240,10 +240,6 @@ struct MealPresetEditView: View {
                     note(
                         "Each later portion is entered as carbs when its time comes and glucose is not falling; Trio then doses for it as for any carbs. A portion held because glucose was falling waits and goes in on the next rise. More or bigger portions, or an earlier start, mean more insulin and sooner."
                     )
-                }
-                Section {
-                    Toggle(isOn: $preset.trusted) { MineLabel("Skip the draft limit") }
-                    note("On: this preset's own limit applies from the first meal, where a draft is held to the slow-meal limit. More aggressive for a meal you have not tried with it yet.")
                 }
             }
             .listRowBackground(Color.chart)

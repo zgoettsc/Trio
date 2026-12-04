@@ -1822,7 +1822,7 @@ extension BaseGarminManager {
                     ? MealPresetStore.shared.starred.map { preset -> [String] in
                         let split = MealPlanPolicy.split(preset: preset, portion: "usual", MealPlanConfig.current)
                         let later = Int(split.later.reduce(0) { $0 + $1.grams }.rounded())
-                        let detail = "\(Int(split.now)) g" + (later > 0 ? " now, \(later) g later" : "") + (preset.isDraft ? " · draft" : "")
+                        let detail = "\(Int(split.now)) g" + (later > 0 ? " now, \(later) g later" : "")
                         return [preset.shortId, String(preset.name.prefix(22)), detail]
                     }
                     : []
@@ -2120,7 +2120,7 @@ extension BaseGarminManager {
         if let preset {
             // For the watch's dose screen: the name, and when the later carbs begin.
             answer["name"] = String(preset.name.prefix(22))
-            answer["draft"] = preset.isDraft
+            answer["used"] = preset.usedText
             if autoLater, let first = split.later.first {
                 let formatter = DateFormatter()
                 formatter.timeStyle = .short
@@ -2194,7 +2194,7 @@ extension BaseGarminManager {
         }
         let live = MealPlanConfig.autoEnabled && offer.carbsLater > 0
         if live { MealPlanShadow.shared.markLive(offer.planId) }
-        // A preset stops being a draft after it has been confirmed with carbs a few times.
+        // How often a preset was used is shown beside its name.
         if let presetId = offer.presetId { MealPresetStore.shared.noteUse(presetId) }
         serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
             kind: .mealPlanConfirmed,

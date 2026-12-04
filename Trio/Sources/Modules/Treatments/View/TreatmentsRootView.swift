@@ -983,7 +983,7 @@ extension Treatments {
                 let tail = later > 0
                     ? (MealPlanConfig.autoEnabled ? ", \(later) g entered later" : ", \(later) g later recorded only")
                     : ""
-                return "\(Int(split.now)) g now" + tail + (preset.isDraft ? " · draft" : "")
+                return "\(Int(split.now)) g now" + tail + " · " + preset.usedText
             }
             if let size = state.ateSize {
                 if let split = state.slowMealSplit {
