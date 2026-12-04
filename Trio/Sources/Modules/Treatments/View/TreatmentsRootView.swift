@@ -1518,6 +1518,9 @@ enum FoodLog {
         var slim = MealPresetStore.shared.presets
         for index in slim.indices {
             slim[index].useLog = slim[index].useLog.map { Array($0.suffix(10)) }
+            // The tags as they stand, worked out where not set, so the dashboard shows the same.
+            slim[index].size = slim[index].sizeTag
+            slim[index].speed = slim[index].speedTag
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
