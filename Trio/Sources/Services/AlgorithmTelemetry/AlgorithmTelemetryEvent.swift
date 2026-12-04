@@ -700,6 +700,26 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     var defaultLetter: String?
     /// The last times it was eaten, newest last.
     var useLog: [MealUse]?
+    /// Tags: "small", "medium" or "large", and "fast", "normal" or "slow". Labels for the record
+    /// and for comparing like with like; the meal is dosed by its own numbers, not by these.
+    /// Nil: worked out from the numbers.
+    var size: String?
+    var speed: String?
+
+    /// The size tag: as set, or the size whose grams are nearest to this meal's carbs in all.
+    var sizeTag: String {
+        if let size, ["small", "medium", "large"].contains(size) { return size }
+        let v = MealPlanConfig.current
+        let total = Double(carbsTotal)
+        let all: [(String, Double)] = [("small", Double(v.gramsSmall)), ("medium", Double(v.gramsMedium)), ("large", Double(v.gramsLarge))]
+        return all.min { abs($0.1 - total) < abs($1.1 - total) }?.0 ?? "medium"
+    }
+
+    /// The speed tag: as set, or slow when the meal has later carbs.
+    var speedTag: String {
+        if let speed, ["fast", "normal", "slow"].contains(speed) { return speed }
+        return portions > 0 && portionGrams > 0 ? "slow" : "normal"
+    }
 
     var currentLetter: String { defaultLetter ?? "A" }
 

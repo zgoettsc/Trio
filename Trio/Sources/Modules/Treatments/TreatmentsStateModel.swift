@@ -670,6 +670,8 @@ extension Treatments {
             meal.name = String(name.prefix(24))
             meal.starred = false
             meal.portions = 0
+            meal.size = ateSize
+            meal.speed = ateSpeed ?? "normal"
             let split = slowMealSplit
             meal.carbsNow = Int((split?.now ?? Double(truncating: carbs as NSNumber)).rounded())
             if let later = split?.later, let first = later.first {

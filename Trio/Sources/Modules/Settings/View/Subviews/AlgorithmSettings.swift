@@ -237,6 +237,17 @@ struct MealPresetEditView: View {
                 Section {
                     TextField("Name", text: $preset.name)
                     Toggle(isOn: $preset.starred) { MineLabel("Starred") }
+                    Picker("Size", selection: Binding(get: { preset.sizeTag }, set: { preset.size = $0 })) {
+                        Text("Small").tag("small")
+                        Text("Medium").tag("medium")
+                        Text("Large").tag("large")
+                    }
+                    Picker("Speed", selection: Binding(get: { preset.speedTag }, set: { preset.speed = $0 })) {
+                        Text("Fast").tag("fast")
+                        Text("Normal").tag("normal")
+                        Text("Slow").tag("slow")
+                    }
+                    note("Size and speed are tags: they say what kind of meal this is, for the record and for comparing meals. The dosing is the numbers below, whatever the tags say.")
                     note("Confirmed with carbs: \(preset.usedText).")
                 }
                 Section(header: Text("At the Meal")) {

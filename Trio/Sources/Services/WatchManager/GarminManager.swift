@@ -1546,7 +1546,7 @@ extension BaseGarminManager {
             Task { [weak self] in
                 guard let self = self else { return }
                 let offer = await self.makeMealOffer(
-                    planId: planId, size: BaseGarminManager.presetSize(portion), speed: "preset", minutesAgo: minutesAgo,
+                    planId: planId, size: preset.sizeTag, speed: preset.speedTag, minutesAgo: minutesAgo,
                     labelId: id, preset: preset, portion: portion
                 )
                 DispatchQueue.main.async {
@@ -2157,9 +2157,10 @@ extension BaseGarminManager {
         planId: String
     ) -> String {
         let minutesAgo = max(0, Int((Date().timeIntervalSince(date) / 60).rounded()))
-        let speed = preset.portions > 0 ? "slow" : "normal"
+        // The meal's own tags, so the record counts it as what it is (pad Thai: large, slow).
+        let speed = preset.speedTag
         logWatchTelemetry(kind: .watchAteLabel, payload: [
-            "size": .string(BaseGarminManager.presetSize(portion)),
+            "size": .string(preset.sizeTag),
             "speed": .string(speed),
             "minutesAgo": .double(Double(minutesAgo)),
             "source": .string(source),

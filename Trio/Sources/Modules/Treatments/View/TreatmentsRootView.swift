@@ -1601,7 +1601,7 @@ struct SavedMealsSheet: View {
         var text = "\(meal.carbsNow) g now"
         if meal.carbsLater > 0 { text += ", \(meal.carbsLater) g later" }
         if meal.allStrategies.count > 1 { text += " · \(meal.currentLetter)" }
-        return text + " · " + meal.usedText
+        return text + " · \(meal.sizeTag), \(meal.speedTag) · " + meal.usedText
     }
 
     private func reload() { meals = MealPresetStore.shared.all }
@@ -1895,7 +1895,7 @@ struct MealPageView: View {
                         }
                         .buttonStyle(.borderless)
                     }
-                    Text("meal · " + meal.usedText).font(.footnote).foregroundStyle(.secondary)
+                    Text("meal · \(meal.sizeTag), \(meal.speedTag) · " + meal.usedText).font(.footnote).foregroundStyle(.secondary)
                     NavigationLink(destination: MealDosingEditView(mealId: mealId)) {
                         Label("Edit this meal: name and dosing", systemImage: "slider.horizontal.3")
                             .foregroundStyle(Color.accentColor)
@@ -2112,6 +2112,8 @@ struct MealDosingEditView: View {
         meal.name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
         if meal.name.isEmpty { meal.name = "Meal" }
         meal.starred = draft.starred
+        meal.size = draft.size
+        meal.speed = draft.speed
         let made = changes
         let letter = meal.addStrategy(edited: draft, source: "phone", makeDefault: makeDefault)
         MealPresetStore.shared.save(meal)
