@@ -117,7 +117,38 @@ extension Treatments {
         var atePortion: String? = "usual"
         var atePresets: [MealPreset] = MealPresetConfig.enabled && MealPlanConfig.suggestEnabled ? MealPresetStore.shared.starred : []
 
-        var atePreset: MealPreset? { atePresetId.flatMap { id in atePresets.first { $0.id == id } } }
+        /// Another of the meal's strategies, for this meal only ("use once").
+        var ateStrategyOnce: String?
+        /// A photo taken for this meal: the saved file and what it estimated.
+        var atePhotoFile: String?
+        var atePhotoGrams: Double?
+        /// A name for a new meal: saves it to the list when the treatment is entered.
+        var ateNewName: String = ""
+        /// Bumped when the saved list changes, so the page reads it again.
+        var ateListVersion = 0
+
+        /// The chosen meal, from everything saved (starred or not), with the once-only strategy applied.
+        var atePreset: MealPreset? {
+            guard MealPresetConfig.enabled, MealPlanConfig.suggestEnabled, let id = atePresetId,
+                  let found = MealPresetStore.shared.find(id) else { return nil }
+            if let once = ateStrategyOnce { return found.applying(once) }
+            return found
+        }
+
+        func reloadAtePresets() {
+            atePresets = MealPresetConfig.enabled && MealPlanConfig.suggestEnabled ? MealPresetStore.shared.starred : []
+            ateListVersion += 1
+        }
+
+        /// Keeps a photo with this meal. Returns the file name.
+        func keepAtePhoto(_ image: UIImage, grams: Double?) {
+            let name = UUID().uuidString + ".jpg"
+            if let data = image.jpegData(compressionQuality: 0.6) {
+                try? data.write(to: MealPresetStore.photoFolder.appendingPathComponent(name))
+                atePhotoFile = name
+            }
+            atePhotoGrams = grams
+        }
         /// What the chosen preset enters: carbs now, and the later portions.
         var atePresetSplit: MealPlanPolicy.Split? {
             atePreset.map { MealPlanPolicy.split(preset: $0, portion: atePortion ?? "usual", MealPlanConfig.current) }
@@ -629,6 +660,39 @@ extension Treatments {
             ))
         }
 
+        /// A new meal that was given a name (or a photo) is saved to the list, with this meal as
+        /// its first use. Its dosing is what was entered: the carbs counted now, and the later
+        /// portions of a slow meal.
+        private func saveNewMealIfNamed() {
+            let name = ateNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard atePresetId == nil, !name.isEmpty, carbs > 0 else { return }
+            var meal = MealPreset()
+            meal.name = String(name.prefix(24))
+            meal.starred = false
+            meal.portions = 0
+            let split = slowMealSplit
+            meal.carbsNow = Int((split?.now ?? Double(truncating: carbs as NSNumber)).rounded())
+            if let later = split?.later, let first = later.first {
+                meal.portions = later.count
+                meal.portionGrams = Int(first.grams.rounded())
+                meal.laterStart = first.minutes
+                meal.portionMinutes = later.count > 1 ? later[1].minutes - first.minutes : 45
+                meal.capLater = max(60, meal.portions * meal.portionGrams)
+            }
+            meal.uses = 1
+            meal.useLog = [MealUse(
+                date: date, strategy: "A", carbsNow: Double(meal.carbsNow),
+                carbsLater: Double(meal.portions * meal.portionGrams),
+                units: Double(truncating: amount as NSNumber), source: "phone",
+                photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: Double(truncating: carbs as NSNumber)
+            )]
+            MealPresetStore.shared.save(meal)
+            algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
+                kind: .foodChanged, timestamp: Date(), windowId: nil,
+                payload: ["action": .string("added"), "meal": .string(meal.name), "source": .string("phone")]
+            ))
+        }
+
         // MARK: - Button tasks
 
         func invokeTreatmentsTask() {
@@ -650,7 +714,16 @@ extension Treatments {
                     )
                     let live = MealPlanConfig.autoEnabled && !split.later.isEmpty
                     if live { MealPlanShadow.shared.markLive(planId) }
-                    if carbs > 0 { MealPresetStore.shared.noteUse(preset.id) }
+                    if carbs > 0 {
+                        MealPresetStore.shared.noteUse(preset.id, use: MealUse(
+                            date: date, strategy: preset.currentLetter, portion: portion,
+                            carbsNow: Double(truncating: carbs as NSNumber),
+                            carbsLater: split.later.reduce(0.0) { $0 + $1.grams },
+                            units: Double(truncating: amount as NSNumber), source: "phone",
+                            photo: atePhotoFile, photoGrams: atePhotoGrams,
+                            enteredGrams: Double(truncating: carbs as NSNumber)
+                        ))
+                    }
                     logAteMealConfirmed(
                         size: preset.name + (portion == "usual" ? "" : " (\(portion))"), planId: planId,
                         split: live ? split : nil, sizeCarbs: Decimal(split.now)
@@ -666,6 +739,23 @@ extension Treatments {
                     )
                     if split != nil { MealPlanShadow.shared.markLive(planId) }
                     logAteMealConfirmed(size: size, planId: planId, split: split)
+                }
+                saveNewMealIfNamed()
+                if let photoGrams = atePhotoGrams, carbs > 0 {
+                    let total = Double(truncating: carbs as NSNumber) + (atePresetSplit?.later.reduce(0.0) { $0 + $1.grams } ?? 0)
+                    let mealName = atePreset?.name ?? (ateNewName.isEmpty ? "New meal" : ateNewName)
+                    var log = MealPresetStore.shared.photoLog
+                    log.append(MealPhotoRecord(
+                        date: date, meal: mealName, photoGrams: photoGrams, enteredGrams: total, photo: atePhotoFile
+                    ))
+                    MealPresetStore.shared.photoLog = log
+                    algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
+                        kind: .foodChanged, timestamp: Date(), windowId: nil,
+                        payload: [
+                            "action": .string("photo"), "meal": .string(mealName),
+                            "photoGrams": .double(photoGrams), "enteredGrams": .double(total)
+                        ]
+                    ))
                 }
 
                 // Activate tough meal mode if toggled on

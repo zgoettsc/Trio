@@ -1803,6 +1803,17 @@ extension BaseGarminManager {
         ))
     }
 
+    /// The watch's saved meals: starred first (most used on top), then the other meals eaten in
+    /// the last 7 days, newest first. At most the number the watch takes.
+    static func watchMeals() -> [MealPreset] {
+        let starred = MealPresetStore.shared.starred
+        let weekAgo = Date().addingTimeInterval(-7 * 24 * 3600)
+        let recent = MealPresetStore.shared.presets
+            .filter { !$0.starred && ($0.useLog?.last?.date ?? .distantPast) >= weekAgo }
+            .sorted { ($0.useLog?.last?.date ?? .distantPast) > ($1.useLog?.last?.date ?? .distantPast) }
+        return Array((starred + recent).prefix(MealPresetConfig.maxStarred))
+    }
+
     /// Sends the current watch state to one app (the Trio Log status screen).
     private func sendCurrentState(to app: IQApp) {
         Task { [weak self] in
@@ -1819,10 +1830,11 @@ extension BaseGarminManager {
                 // Starred meal presets, most used first: [short id, name, what it enters]. Empty
                 // when presets are switched off, which takes them off the watch.
                 let meals: [[String]] = MealPresetConfig.enabled
-                    ? MealPresetStore.shared.starred.map { preset -> [String] in
+                    ? BaseGarminManager.watchMeals().map { preset -> [String] in
                         let split = MealPlanPolicy.split(preset: preset, portion: "usual", MealPlanConfig.current)
                         let later = Int(split.later.reduce(0) { $0 + $1.grams }.rounded())
-                        let detail = "\(Int(split.now)) g" + (later > 0 ? " now, \(later) g later" : "")
+                        var detail = "\(Int(split.now)) g" + (later > 0 ? " now, \(later) g later" : "")
+                        if preset.allStrategies.count > 1 { detail += " · " + preset.currentLetter }
                         return [preset.shortId, String(preset.name.prefix(22)), detail]
                     }
                     : []
@@ -2120,7 +2132,7 @@ extension BaseGarminManager {
         if let preset {
             // For the watch's dose screen: the name, and when the later carbs begin.
             answer["name"] = String(preset.name.prefix(22))
-            answer["used"] = preset.usedText
+            answer["used"] = (preset.allStrategies.count > 1 ? preset.currentLetter + " · " : "") + preset.usedText
             if autoLater, let first = split.later.first {
                 let formatter = DateFormatter()
                 formatter.timeStyle = .short
@@ -2154,6 +2166,7 @@ extension BaseGarminManager {
             "planId": .string(planId),
             "presetId": .string(preset.id),
             "preset": .string(preset.name),
+            "strategy": .string(preset.currentLetter),
             "portion": .string(portion)
         ], at: date)
         WatchLabelStore.shared.add(id: id, date: date, text: String(preset.name.prefix(12)), planId: planId)
@@ -2195,7 +2208,12 @@ extension BaseGarminManager {
         let live = MealPlanConfig.autoEnabled && offer.carbsLater > 0
         if live { MealPlanShadow.shared.markLive(offer.planId) }
         // How often a preset was used is shown beside its name.
-        if let presetId = offer.presetId { MealPresetStore.shared.noteUse(presetId) }
+        if let presetId = offer.presetId, let preset = MealPresetStore.shared.find(presetId) {
+            MealPresetStore.shared.noteUse(presetId, use: MealUse(
+                date: offer.mealDate, strategy: preset.currentLetter, carbsNow: offer.carbsNow, carbsLater: offer.carbsLater,
+                units: bolus ? offer.units : 0, source: "watch"
+            ))
+        }
         serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
             kind: .mealPlanConfirmed,
             timestamp: now,

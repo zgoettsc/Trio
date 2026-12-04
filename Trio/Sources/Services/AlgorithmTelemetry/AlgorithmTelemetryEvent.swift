@@ -58,6 +58,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
     case rescueHold // the rescue hold changed state; payload state (holding, meal, high, none), live (false: recorded only)
     case overrideAutoEnded // an override with no end time was ended at night by the rule in Alerts > Overrides
+    case foodChanged // a saved meal or one of its dosing strategies was added, changed, made the default or deleted; payload action, meal, strategy, changes, and `list` (every saved meal as JSON)
 }
 
 struct AlgorithmTelemetryEvent: Codable {
@@ -693,6 +694,107 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     /// Times it was confirmed with carbs: shown beside the name, it limits nothing.
     var uses: Int = 0
     var updatedAt = Date()
+    /// Dosing strategies: every set of dosing numbers this meal has had. Nil until the first
+    /// change (the numbers above are then strategy A). The numbers above always mirror the default.
+    var strategies: [MealStrategy]?
+    var defaultLetter: String?
+    /// The last times it was eaten, newest last.
+    var useLog: [MealUse]?
+
+    var currentLetter: String { defaultLetter ?? "A" }
+
+    /// The numbers above as a strategy.
+    func asStrategy(_ letter: String) -> MealStrategy {
+        MealStrategy(
+            letter: letter, carbsNow: carbsNow, laterStart: laterStart, portions: portions, portionGrams: portionGrams,
+            portionMinutes: portionMinutes, giveUpHours: giveUpHours, capLater: capLater
+        )
+    }
+
+    /// Every strategy, deleted ones included.
+    var allStrategies: [MealStrategy] { strategies ?? [asStrategy("A")] }
+    /// The ones that can be chosen.
+    var liveStrategies: [MealStrategy] { allStrategies.filter { !$0.deleted } }
+
+    func strategy(_ letter: String) -> MealStrategy? { allStrategies.first { $0.letter == letter } }
+
+    /// This meal dosed with another of its strategies ("use once").
+    func applying(_ letter: String) -> MealPreset {
+        guard let found = strategy(letter), !found.deleted else { return self }
+        var copy = self
+        copy.defaultLetter = letter
+        copy.take(found)
+        return copy
+    }
+
+    private mutating func take(_ found: MealStrategy) {
+        carbsNow = found.carbsNow
+        laterStart = found.laterStart
+        portions = found.portions
+        portionGrams = found.portionGrams
+        portionMinutes = found.portionMinutes
+        giveUpHours = found.giveUpHours
+        capLater = found.capLater
+    }
+
+    /// Saves edited dosing numbers as a new strategy; the old one is kept. Returns the new
+    /// letter, or nil when nothing changed.
+    mutating func addStrategy(edited: MealPreset, source: String, makeDefault: Bool) -> String? {
+        var list = allStrategies
+        let base = strategy(currentLetter) ?? asStrategy(currentLetter)
+        var next = edited.asStrategy("")
+        let changes = base.differences(to: next)
+        guard !changes.isEmpty else { return nil }
+        // A strategy no meal was dosed with yet has no results to keep: it is changed in place.
+        if usesOf(base.letter).isEmpty, uses == 0 || strategies != nil {
+            if let i = list.firstIndex(where: { $0.letter == base.letter }) {
+                next.letter = base.letter
+                next.source = source
+                next.from = list[i].from
+                next.changes = list[i].changes
+                next.createdAt = list[i].createdAt
+                list[i] = next
+                if strategies != nil { strategies = list }
+                if base.letter == currentLetter { take(next) }
+                updatedAt = Date()
+                return base.letter
+            }
+        }
+        // Letters are not reused: the next one after every letter ever given.
+        let count = list.count
+        next.letter = count < 26 ? String(Character(UnicodeScalar(UInt8(65 + count)))) : "S\(count + 1)"
+        next.source = source
+        next.from = base.letter
+        next.changes = changes
+        next.createdAt = Date()
+        list.append(next)
+        strategies = list
+        if defaultLetter == nil { defaultLetter = base.letter }
+        if makeDefault { makeDefaultStrategy(next.letter) }
+        updatedAt = Date()
+        return next.letter
+    }
+
+    mutating func makeDefaultStrategy(_ letter: String) {
+        guard let found = strategy(letter), !found.deleted else { return }
+        if strategies == nil { strategies = allStrategies }
+        defaultLetter = letter
+        take(found)
+        updatedAt = Date()
+    }
+
+    /// Any strategy but the default can be deleted; meals it dosed keep its letter.
+    mutating func deleteStrategy(_ letter: String) {
+        guard letter != currentLetter else { return }
+        var list = allStrategies
+        guard let i = list.firstIndex(where: { $0.letter == letter }) else { return }
+        list[i].deleted = true
+        strategies = list
+        if defaultLetter == nil { defaultLetter = "A" }
+        updatedAt = Date()
+    }
+
+    func usesOf(_ letter: String) -> [MealUse] { (useLog ?? []).filter { $0.strategy == letter } }
 
     var carbsLater: Int { portions * portionGrams }
     var carbsTotal: Int { carbsNow + carbsLater }
@@ -700,6 +802,91 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     var usedText: String { uses == 0 ? "new" : (uses == 1 ? "eaten once" : "eaten \(uses) times") }
     /// The first eight characters of the id: what the watch sends back.
     var shortId: String { String(id.prefix(8)) }
+}
+
+/// One set of dosing numbers for a meal. Changing the dosing never overwrites one: it adds one.
+struct MealStrategy: Codable, Identifiable, Equatable, Hashable {
+    var letter: String
+    var carbsNow: Int
+    var laterStart: Int
+    var portions: Int
+    var portionGrams: Int
+    var portionMinutes: Int
+    var giveUpHours: Int
+    var capLater: Int
+    var createdAt = Date()
+    /// "phone", "watch" or "dashboard".
+    var source: String = "phone"
+    /// The strategy it was changed from.
+    var from: String?
+    /// What changed, in words: "counted now 30 -> 35 g".
+    var changes: [String] = []
+    var deleted: Bool = false
+
+    var id: String { letter }
+
+    var summary: String {
+        let later = portions > 0 && portionGrams > 0
+            ? "\(portions) × \(portionGrams) g from \(MealStrategy.clock(laterStart)), give up \(giveUpHours) h"
+            : "nothing later"
+        return "\(carbsNow) g now · " + later
+    }
+
+    static func clock(_ minutes: Int) -> String {
+        minutes < 60 ? "\(minutes) min" : (minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60)")
+    }
+
+    func differences(to other: MealStrategy) -> [String] {
+        var out: [String] = []
+        if carbsNow != other.carbsNow { out.append("counted now \(carbsNow) -> \(other.carbsNow) g") }
+        if laterStart != other.laterStart {
+            out.append("later carbs start \(MealStrategy.clock(laterStart)) -> \(MealStrategy.clock(other.laterStart))")
+        }
+        if portions != other.portions { out.append("portions \(portions) -> \(other.portions)") }
+        if portionGrams != other.portionGrams { out.append("each \(portionGrams) -> \(other.portionGrams) g") }
+        if portionMinutes != other.portionMinutes { out.append("minutes apart \(portionMinutes) -> \(other.portionMinutes)") }
+        if giveUpHours != other.giveUpHours { out.append("give up after \(giveUpHours) -> \(other.giveUpHours) h") }
+        if capLater != other.capLater { out.append("most later carbs \(capLater) -> \(other.capLater) g") }
+        return out
+    }
+}
+
+/// One time a meal was eaten: how it was dosed, the photo if any, and how it went.
+struct MealUse: Codable, Identifiable, Equatable, Hashable {
+    var id = UUID().uuidString
+    var date: Date
+    var strategy: String
+    var portion: String = "usual"
+    var carbsNow: Double = 0
+    var carbsLater: Double = 0
+    var units: Double = 0
+    var source: String = "phone"
+    /// File name of the photo in the app's MealPhotos folder.
+    var photo: String?
+    /// What the photo estimated, and what was entered.
+    var photoGrams: Double?
+    var enteredGrams: Double?
+    /// The 8 hours after, filled in once they have passed.
+    var peak: Double?
+    var minutesAbove180: Int?
+    var lowest: Double?
+
+    var scored: Bool { peak != nil }
+
+    var outcomeText: String {
+        guard let peak, let minutesAbove180 else { return "not 8 hours ago yet" }
+        let low = (lowest ?? 100) < 70 ? "low \(Int(lowest ?? 0))" : "no low"
+        return "peak \(Int(peak)) · \(minutesAbove180) min above 180 · " + low
+    }
+}
+
+struct MealPhotoRecord: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString
+    var date: Date
+    var meal: String
+    var photoGrams: Double
+    var enteredGrams: Double
+    var photo: String?
 }
 
 enum MealPresetConfig {
@@ -770,11 +957,78 @@ final class MealPresetStore {
         return presets.first { $0.id == id || $0.shortId == id }
     }
 
-    func noteUse(_ id: String) {
+    func noteUse(_ id: String, use: MealUse? = nil) {
         var list = presets
-        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = list.firstIndex(where: { $0.id == id || $0.shortId == id }) else { return }
         list[i].uses += 1
+        if let use {
+            var log = list[i].useLog ?? []
+            log.append(use)
+            list[i].useLog = Array(log.suffix(MealPresetStore.keptUses))
+        }
         presets = list
+    }
+
+    static let keptUses = 40
+
+    /// Everything saved, starred first, then by name.
+    var all: [MealPreset] {
+        presets.sorted { ($0.starred ? 0 : 1, $0.name.lowercased()) < ($1.starred ? 0 : 1, $1.name.lowercased()) }
+    }
+
+    /// Adds or replaces one meal.
+    func save(_ preset: MealPreset) {
+        var list = presets
+        if let i = list.firstIndex(where: { $0.id == preset.id }) { list[i] = preset } else { list.append(preset) }
+        presets = list
+    }
+
+    func remove(_ id: String) {
+        presets = presets.filter { $0.id != id }
+    }
+
+    /// Fills in how each meal went from glucose readings (date, mg/dL), oldest first.
+    /// Returns true when anything was filled in.
+    @discardableResult func score(glucose: [(date: Date, value: Double)], now: Date = Date()) -> Bool {
+        var list = presets
+        var changed = false
+        for i in list.indices {
+            guard var log = list[i].useLog else { continue }
+            for j in log.indices where !log[j].scored {
+                let start = log[j].date
+                let end = start.addingTimeInterval(8 * 3600)
+                guard end <= now else { continue }
+                let window = glucose.filter { $0.date >= start && $0.date <= end }
+                guard window.count >= 48 else { continue }
+                log[j].peak = window.map(\.value).max()
+                log[j].minutesAbove180 = window.filter { $0.value > 180 }.count * 5
+                log[j].lowest = window.map(\.value).min()
+                changed = true
+            }
+            list[i].useLog = log
+        }
+        if changed { presets = list }
+        return changed
+    }
+
+    /// Every meal with a photo estimate: what the photo said and what was entered.
+    var photoLog: [MealPhotoRecord] {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: "MealPreset.photoLog") else { return [] }
+            return (try? JSONDecoder().decode([MealPhotoRecord].self, from: data)) ?? []
+        }
+        set {
+            if let data = try? JSONEncoder().encode(Array(newValue.suffix(200))) {
+                UserDefaults.standard.set(data, forKey: "MealPreset.photoLog")
+            }
+        }
+    }
+
+    static var photoFolder: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("MealPhotos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 }
 
@@ -969,8 +1223,11 @@ final class MealPlanShadow {
             if case let .string(presetId)? = event.payload["presetId"], let found = MealPresetStore.shared.find(presetId) {
                 var portion = "usual"
                 if case let .string(given)? = event.payload["portion"] { portion = given }
-                split = MealPlanPolicy.split(preset: found, portion: portion, v)
-                preset = found
+                // "Use once": the label names the strategy when it is not the default.
+                var dosed = found
+                if case let .string(letter)? = event.payload["strategy"] { dosed = found.applying(letter) }
+                split = MealPlanPolicy.split(preset: dosed, portion: portion, v)
+                preset = dosed
                 typed = false
             }
             var id = UUID().uuidString

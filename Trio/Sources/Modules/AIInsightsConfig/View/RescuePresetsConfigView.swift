@@ -95,7 +95,7 @@ struct RescuePresetsConfigView: View {
 }
 
 /// Sheet for adding or editing a single preset.
-private struct RescuePresetEditSheet: View {
+struct RescuePresetEditSheet: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.colorScheme) var colorScheme
     @Environment(AppState.self) var appState

@@ -158,7 +158,7 @@ struct MealPresetsSettingsView: View {
                 }
                 Section(header: Text("Meals")) {
                     ForEach($presets) { $preset in
-                        NavigationLink(destination: MealPresetEditView(preset: $preset, ceiling: ceiling)) {
+                        NavigationLink(destination: MealPageView(mealId: preset.id, onUseOnce: nil)) {
                             HStack {
                                 Image(systemName: preset.starred ? "star.fill" : "star").foregroundColor(preset.starred ? .yellow : .secondary)
                                 VStack(alignment: .leading, spacing: 2) {
@@ -190,7 +190,10 @@ struct MealPresetsSettingsView: View {
         .trioSettingsBackground()
         .navigationTitle("Meal Presets")
         .navigationBarTitleDisplayMode(.automatic)
-        .onChange(of: presets) { _, new in MealPresetStore.shared.presets = new }
+        .onChange(of: presets) { _, new in
+            if new != MealPresetStore.shared.presets { MealPresetStore.shared.presets = new }
+        }
+        .onAppear { presets = MealPresetStore.shared.presets }
     }
 }
 

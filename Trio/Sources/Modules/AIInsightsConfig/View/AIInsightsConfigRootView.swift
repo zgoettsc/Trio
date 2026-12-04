@@ -1691,6 +1691,22 @@ extension AIInsightsConfig {
 
         /// Optional callback when user accepts the carb estimate (for integration with bolus calculator)
         var onAcceptCarbs: ((Decimal) -> Void)?
+        /// From the treatment page: a saved meal can be chosen in place of the estimate, or the
+        /// photo kept with no number taken from it.
+        var onPickMeal: ((MealPreset) -> Void)?
+        var onKeepPhotoOnly: (() -> Void)?
+        /// What was added to or taken off the photo's estimate with the quick buttons.
+        @State private var carbAdjustment: Decimal = 0
+
+        /// A saved meal whose name appears in what the photo was said to show.
+        private func savedMealMatch(_ result: CarbEstimateResult) -> MealPreset? {
+            let text = (result.items.map(\.name).joined(separator: " ") + " " + (result.notes ?? "") + " " + state.foodDescription)
+                .lowercased()
+            return MealPresetStore.shared.all.first { meal in
+                let name = meal.name.lowercased().trimmingCharacters(in: .whitespaces)
+                return name.count >= 4 && text.contains(name)
+            }
+        }
 
         var body: some View {
             ScrollView {
@@ -1990,19 +2006,67 @@ extension AIInsightsConfig {
                 // Action buttons
                 if let onAccept = onAcceptCarbs {
                     // From bolus calculator - button to use carbs
+                    // A saved meal the description names: its own dosing is offered first.
+                    if let onPickMeal, let match = savedMealMatch(result) {
+                        Button(action: {
+                            onPickMeal(match)
+                            dismiss()
+                        }) {
+                            VStack(spacing: 2) {
+                                Label("Use \(match.name)", systemImage: "star.fill")
+                                Text("looks like your saved meal · strategy \(match.currentLetter)")
+                                    .font(.caption)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(8)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
+                    // Your number: the estimate is only where it starts. Both are kept.
+                    let mine = result.totalCarbs + carbAdjustment
+                    VStack(spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Your number")
+                                Text("photo said \(NSDecimalNumber(decimal: result.totalCarbs).intValue) g")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(NSDecimalNumber(decimal: max(mine, 0)).intValue) g").font(.title2.bold())
+                        }
+                        HStack(spacing: 8) {
+                            ForEach([-10, -5, 5, 10], id: \.self) { step in
+                                Button(step > 0 ? "+\(step)" : "\(step)") {
+                                    if result.totalCarbs + carbAdjustment + Decimal(step) >= 0 { carbAdjustment += Decimal(step) }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+
                     Button(action: {
-                        onAccept(result.totalCarbs)
+                        onAccept(max(mine, 0))
                         dismiss()
                     }) {
                         HStack {
                             Image(systemName: "checkmark.circle.fill")
-                            Text("Use \(NSDecimalNumber(decimal: result.totalCarbs).intValue)g in Calculator")
+                            Text("Use \(NSDecimalNumber(decimal: max(mine, 0)).intValue) g")
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
+
+                    if let onKeepPhotoOnly {
+                        Button("Only keep the photo") {
+                            onKeepPhotoOnly()
+                            dismiss()
+                        }
+                        .font(.subheadline)
+                    }
                 } else {
                     // Standalone mode - show carbs prominently with copy option
                     VStack(spacing: 12) {
