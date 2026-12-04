@@ -680,8 +680,6 @@ extension Treatments {
             .onAppear {
                 configureView {
                     state.isActive = true
-                    rescueList = state.settingsManager.settings.rescuePresets
-                    state.reloadAtePresets()
                     Task { @MainActor in
                         state.insulinCalculated = await state.calculateInsulin()
                     }
@@ -690,6 +688,9 @@ extension Treatments {
                         showFatProteinOrderBanner = true
                     }
                 }
+                // After configureView: the page's own services are only there once it has run.
+                rescueList = resolver.resolve(SettingsManager.self)?.settings.rescuePresets ?? []
+                state.reloadAtePresets()
             }
             .onDisappear {
                 state.isActive = false
