@@ -548,3 +548,5 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":0.9304926316,"rate":0},"timestamp":"2026-12-05T04:57:07.701Z"}
 {"kind":"pumpSuspended","payload":{},"timestamp":"2026-12-05T04:58:03.530Z"}
 {"kind":"pumpResumed","payload":{},"timestamp":"2026-12-05T05:00:08.516Z"}
+{"kind":"carbEntry","payload":{"carbs":17,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-05T05:01:09.000Z"}
+{"kind":"rescueCarbsLogged","payload":{"bgAtLog":151,"carbs":17,"custom":false,"presetName":"Granola bar","source":"watch"},"timestamp":"2026-12-05T05:01:09.000Z"}
