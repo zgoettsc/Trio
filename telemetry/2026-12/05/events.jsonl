@@ -340,3 +340,5 @@
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":3.5},"timestamp":"2026-12-05T22:55:51.413Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.003269883,"rate":0},"timestamp":"2026-12-05T22:52:05.716Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T22:57:05.913Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.9909929494,"rate":0},"timestamp":"2026-12-05T22:57:05.913Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T23:07:05.378Z"}
