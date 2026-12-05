@@ -226,3 +226,5 @@
 {"kind":"foodChanged","payload":{"action":"added","meal":"Jersey Mikes Sub","source":"phone"},"timestamp":"2026-12-05T17:54:17.057Z"}
 {"kind":"carbEntry","payload":{"carbs":30,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-05T17:53:43.330Z"}
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":2.95},"timestamp":"2026-12-05T17:54:18.335Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":14.927316566316668,"rate":0},"timestamp":"2026-12-05T17:42:08.824Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-05T17:57:04.464Z"}
