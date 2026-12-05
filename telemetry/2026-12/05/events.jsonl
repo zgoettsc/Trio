@@ -349,3 +349,8 @@
 {"kind":"glucoseAlertSent","payload":{"bg":73,"level":3,"night":false,"reason":"fastFall","type":"low"},"timestamp":"2026-12-05T23:32:03.268Z"}
 {"kind":"glucoseAlertSent","payload":{"id":"2F47154D-9E04-4B26-8071-2D0C087FA09B","type":"watchSeen"},"timestamp":"2026-12-05T23:32:10.418Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":73,"level":2,"night":false,"reason":"repeatUnacknowledged","type":"low"},"timestamp":"2026-12-05T23:37:03.458Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.008549567066666,"rate":0},"timestamp":"2026-12-05T23:27:05.875Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T23:37:06.390Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"3096A9D8-EDE2-4FB4-93F3-5C77DA8586A0","type":"watchSeen"},"timestamp":"2026-12-05T23:37:12.210Z"}
+{"kind":"glucoseAlertSnoozed","payload":{"bg":73,"minutes":20,"source":"watch","type":"low","until":1796515044.803648},"timestamp":"2026-12-05T23:37:24.811Z"}
+{"kind":"mealPortionShadow","payload":{"action":"held","bg":79,"change15m":-7,"cob":49,"delta5m":2.2199999999999998,"early":false,"grams":15,"iob":3.165,"live":true,"minutesAfterDue":1,"minutesAfterMeal":46,"planId":"C542C34F-3264-45C5-882A-522629CE86B2","portion":1,"reason":"glucose under 100","recordOnly":true,"size":"large","speed":"slow","wasHeld":false},"timestamp":"2026-12-05T23:42:07.309Z"}
