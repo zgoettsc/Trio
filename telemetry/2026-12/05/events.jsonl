@@ -220,3 +220,9 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.8},"timestamp":"2026-12-05T17:37:04.203Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":5.07700621685,"rate":0.8},"timestamp":"2026-12-05T17:37:04.203Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0},"timestamp":"2026-12-05T17:42:08.824Z"}
+{"kind":"watchAteLabel","payload":{"bgAtLog":82,"carbs":60,"minutesAgo":1,"planId":"D5C05949-B6B7-4F2F-BC72-580754C67AB1","size":"large","source":"phone","speed":"slow"},"timestamp":"2026-12-05T17:53:43.330Z"}
+{"kind":"mealPlanShadow","payload":{"bg":82,"carbRatio":8.5,"carbUnitsNow":3.53,"carbsCounted":60,"carbsLater":45,"carbsNow":30,"carbsTyped":true,"cob":0,"expiryHours":5,"heldReleaseAt":100,"iob":-0.7290000000000001,"isf":71,"planId":"D5C05949-B6B7-4F2F-BC72-580754C67AB1","portionMinutes":45,"portions":3,"preset":null,"presetUses":0,"recordOnly":true,"releaseAt":100,"size":"large","slowExtraPercent":50,"slowNowPercent":50,"speed":"slow","target":110},"timestamp":"2026-12-05T17:53:43.330Z"}
+{"kind":"mealPlanConfirmed","payload":{"bolus":true,"bolusChanged":false,"carbs":30,"carbsChanged":false,"carbsLater":45,"enteredCarbs":60,"external":false,"laterLive":true,"offeredUnits":2.95,"planId":"D5C05949-B6B7-4F2F-BC72-580754C67AB1","size":"large","sizeCarbs":60,"source":"phone","speed":"slow","units":2.95},"timestamp":"2026-12-05T17:54:17.057Z"}
+{"kind":"foodChanged","payload":{"action":"added","meal":"Jersey Mikes Sub","source":"phone"},"timestamp":"2026-12-05T17:54:17.057Z"}
+{"kind":"carbEntry","payload":{"carbs":30,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-05T17:53:43.330Z"}
+{"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":2.95},"timestamp":"2026-12-05T17:54:18.335Z"}
