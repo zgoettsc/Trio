@@ -1838,9 +1838,10 @@ extension BaseGarminManager {
                         return [preset.shortId, String(preset.name.prefix(22)), detail]
                     }
                     : []
-                // Starred rescue presets, in the order of the settings list: [short id, name, grams].
+                // Starred rescue presets, in the order of the settings list: [short id, name, grams, "fast" or ""].
+                // The watch puts the fast ones first when glucose is under 80, the others first when it is not.
                 let rescues: [[String]] = self.settingsManager.settings.rescuePresets.filter(\.onWatch).prefix(8).map { preset -> [String] in
-                    [String(preset.id.uuidString.prefix(8)), String(preset.name.prefix(22)), "\(NSDecimalNumber(decimal: preset.carbs).intValue) g"]
+                    [String(preset.id.uuidString.prefix(8)), String(preset.name.prefix(22)), "\(NSDecimalNumber(decimal: preset.carbs).intValue) g", preset.isFast ? "fast" : ""]
                 }
                 let cfg: [String: Any] = [
                     "confirm": WatchConfirmConfig.message,

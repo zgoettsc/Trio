@@ -110,6 +110,7 @@ struct RescuePresetEditSheet: View {
     @State private var proteinText: String
     @State private var notes: String
     @State private var starred: Bool
+    @State private var fast: Bool
 
     init(preset: RescuePreset?, onSave: @escaping (RescuePreset) -> Void) {
         self.preset = preset
@@ -125,6 +126,7 @@ struct RescuePresetEditSheet: View {
         _proteinText = State(initialValue: preset?.protein.map(Self.format) ?? "")
         _notes = State(initialValue: preset?.notes ?? "")
         _starred = State(initialValue: preset?.onWatch ?? true)
+        _fast = State(initialValue: preset?.isFast ?? false)
     }
 
     var body: some View {
@@ -190,6 +192,15 @@ struct RescuePresetEditSheet: View {
 
                 Section(
                     footer: Text(
+                        "Juice, glucose tabs, gels. Under 80 mg/dL the fast foods come first on the phone and the watch; at 80 or above the others come first."
+                    )
+                ) {
+                    Toggle("Works fast", isOn: $fast)
+                }
+                .listRowBackground(Color.chart)
+
+                Section(
+                    footer: Text(
                         "Starred presets head the Rescue carbs list on the watch, in the order they have here (up to 8). Logged from the watch they carry this name, so the dashboard knows what the rescue was."
                     )
                 ) {
@@ -238,7 +249,8 @@ struct RescuePresetEditSheet: View {
             protein: parsedProtein,
             emoji: trimmedEmoji.isEmpty ? nil : trimmedEmoji,
             notes: notes.isEmpty ? nil : notes,
-            starred: starred
+            starred: starred,
+            fast: fast
         )
         onSave(result)
         dismiss()

@@ -1348,10 +1348,10 @@ extension Treatments {
             Section(
                 header: Text("Rescue foods"),
                 footer: Text(
-                    "Tap a food or an amount to log it. Rescue carbs are not counted or dosed. Starred foods are on the watch. Swipe a food to delete it."
+                    "Tap a food or an amount to log it. Rescue carbs are not counted or dosed. Under 80 mg/dL the fast foods come first. Starred foods are on the watch. Swipe a food to delete it."
                 )
             ) {
-                ForEach(rescueList) { preset in
+                ForEach(RescuePreset.ordered(rescueList, glucose: state.currentBG)) { preset in
                     HStack {
                         Button {
                             rescuePick = RescuePick(preset: preset, grams: nil)
@@ -1360,7 +1360,7 @@ extension Treatments {
                                 Text(preset.emoji ?? "🍬")
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(preset.name).foregroundStyle(Color.primary)
-                                    Text("\(NSDecimalNumber(decimal: preset.carbs).intValue) g" + (preset.onWatch ? " · starred" : ""))
+                                    Text("\(NSDecimalNumber(decimal: preset.carbs).intValue) g" + (preset.isFast ? " · fast" : "") + (preset.onWatch ? " · starred" : ""))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

@@ -27,7 +27,24 @@ struct RescuePreset: Codable, Equatable, Identifiable {
     /// On the watch's Rescue carbs list. Nil (presets saved before this existed) counts as on.
     var starred: Bool?
 
+    /// Works fast (juice, glucose tabs). Nil (saved before this existed) counts as not fast.
+    /// Fast foods head the rescue lists when glucose is under `fastFirstBelow`.
+    var fast: Bool?
+
     var onWatch: Bool { starred ?? true }
+    var isFast: Bool { fast ?? false }
+
+    /// Under this glucose the fast foods come first. From his own rescues: a slower bar taken at
+    /// 83 or above never went under 75; taken at 78 or below it went under 70 six times in seven.
+    static let fastFirstBelow: Decimal = 80
+
+    /// The list in the order to offer it: fast foods first when glucose is under the line,
+    /// the others first when it is not. Order within each group stays as in settings.
+    static func ordered(_ list: [RescuePreset], glucose: Decimal?) -> [RescuePreset] {
+        guard let glucose, glucose > 0, list.contains(where: \.isFast) else { return list }
+        let fastFirst = glucose < fastFirstBelow
+        return list.filter { $0.isFast == fastFirst } + list.filter { $0.isFast != fastFirst }
+    }
 
     init(
         id: UUID = UUID(),
@@ -37,7 +54,8 @@ struct RescuePreset: Codable, Equatable, Identifiable {
         protein: Decimal? = nil,
         emoji: String? = nil,
         notes: String? = nil,
-        starred: Bool? = nil
+        starred: Bool? = nil,
+        fast: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -47,6 +65,7 @@ struct RescuePreset: Codable, Equatable, Identifiable {
         self.emoji = emoji
         self.notes = notes
         self.starred = starred
+        self.fast = fast
     }
 
     /// Empty by design. The rescue-preset list is user-owned — the
