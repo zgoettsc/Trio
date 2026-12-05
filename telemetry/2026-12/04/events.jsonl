@@ -414,3 +414,4 @@
 {"kind":"rescueHold","payload":{"bg":65,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796428267,"state":"holding","until":1796432767},"timestamp":"2026-12-04T23:52:01.050Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.944013466433335,"rate":0},"timestamp":"2026-12-04T23:42:06.905Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-04T23:52:03.548Z"}
+{"kind":"glucoseAlertSent","payload":{"hardStop":1796469914.9140801,"stage":2,"type":"podChange"},"timestamp":"2026-12-05T00:02:02.745Z"}
