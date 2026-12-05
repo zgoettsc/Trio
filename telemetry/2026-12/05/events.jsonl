@@ -6,3 +6,5 @@
 {"kind":"rescueHold","payload":{"bg":140,"endAbove":150,"live":true,"minutes":75,"state":"none"},"timestamp":"2026-12-05T06:27:02.478Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.996247899533333,"rate":0.05},"timestamp":"2026-12-05T06:17:05.027Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-05T06:27:04.803Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.0454960843,"rate":0},"timestamp":"2026-12-05T06:27:04.803Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.75},"timestamp":"2026-12-05T06:32:07.534Z"}
