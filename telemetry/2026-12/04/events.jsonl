@@ -459,3 +459,6 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":4.97599255045,"rate":0.7},"timestamp":"2026-12-05T01:27:05.531Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-05T01:32:04.092Z"}
 {"kind":"smbDelivered","payload":{"bg":169,"floorActivated":false,"insulinReq":0.93,"iob":3.465,"minutesSinceWindowOpen":null,"units":0.45},"timestamp":"2026-12-05T01:37:03.937Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.0054910481,"rate":0},"timestamp":"2026-12-05T01:32:04.092Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-05T01:37:04.422Z"}
+{"kind":"settingsChanged","payload":{"changes":"appDefaults.PodChange.lastReminder: 1796469888-1 -> 1796469914-2","count":1},"timestamp":"2026-12-05T01:44:30.928Z"}
