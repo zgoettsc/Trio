@@ -247,3 +247,6 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":90,"rate":0},"timestamp":"2026-12-05T18:27:06.917Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.9799993674,"rate":0},"timestamp":"2026-12-05T18:27:06.917Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T18:32:05.718Z"}
+{"kind":"mealPortionShadow","payload":{"action":"held","bg":92,"change15m":-24,"cob":23,"delta5m":-6.17,"early":false,"grams":15,"iob":2.6260000000000003,"live":true,"minutesAfterDue":3,"minutesAfterMeal":48,"planId":"D5C05949-B6B7-4F2F-BC72-580754C67AB1","portion":1,"reason":"glucose under 100","recordOnly":true,"size":"large","speed":"slow","wasHeld":false},"timestamp":"2026-12-05T18:42:05.540Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.006331016616667,"rate":0},"timestamp":"2026-12-05T18:32:05.718Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T18:42:06.099Z"}
