@@ -535,3 +535,7 @@
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":2.05},"timestamp":"2026-12-05T04:31:48.220Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.041690683366666,"rate":0},"timestamp":"2026-12-05T04:27:05.739Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T04:32:08.242Z"}
+{"kind":"healthLog","payload":{"bgAtLog":139,"name":"Alcohol","source":"watch"},"timestamp":"2026-12-05T04:33:17.000Z"}
+{"kind":"smbDelivered","payload":{"bg":150,"floorActivated":false,"insulinReq":0.58,"iob":3.748,"minutesSinceWindowOpen":null,"units":0.25},"timestamp":"2026-12-05T04:37:07.441Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.995962101216667,"rate":0},"timestamp":"2026-12-05T04:32:08.242Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-05T04:37:08.001Z"}
