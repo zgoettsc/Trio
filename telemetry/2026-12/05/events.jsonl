@@ -338,3 +338,5 @@
 {"kind":"mealPlanConfirmed","payload":{"bolus":true,"bolusChanged":true,"carbs":35,"carbsChanged":false,"carbsLater":45,"enteredCarbs":35,"external":false,"laterLive":true,"offeredUnits":4.3,"planId":"C542C34F-3264-45C5-882A-522629CE86B2","size":"Sweet Potato Black Bean","sizeCarbs":35,"source":"phone","speed":"normal","units":3.5},"timestamp":"2026-12-05T22:55:49.973Z"}
 {"kind":"carbEntry","payload":{"carbs":35,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-05T22:55:39.073Z"}
 {"kind":"userBolus","payload":{"duringMealWindow":false,"isSMB":false,"units":3.5},"timestamp":"2026-12-05T22:55:51.413Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.003269883,"rate":0},"timestamp":"2026-12-05T22:52:05.716Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T22:57:05.913Z"}
