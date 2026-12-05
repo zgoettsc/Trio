@@ -133,3 +133,9 @@
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0},"timestamp":"2026-12-05T13:42:06.449Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.964244965716667,"rate":0},"timestamp":"2026-12-05T13:42:06.449Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1},"timestamp":"2026-12-05T13:47:04.305Z"}
+{"kind":"watchAteLabel","payload":{"bgAtLog":81,"minutesAgo":1,"planId":"9E5844E0-C08A-4C66-AB20-3E8EB04D7636","size":"medium","source":"phone","speed":"normal"},"timestamp":"2026-12-05T13:50:55.829Z"}
+{"kind":"mealPlanShadow","payload":{"bg":81,"carbRatio":8.5,"carbUnitsNow":4.71,"carbsCounted":40,"carbsLater":0,"carbsNow":40,"carbsTyped":false,"cob":0,"expiryHours":5,"heldReleaseAt":100,"iob":-0.266,"isf":58,"planId":"9E5844E0-C08A-4C66-AB20-3E8EB04D7636","portionMinutes":45,"portions":0,"preset":null,"presetUses":0,"recordOnly":true,"releaseAt":100,"size":"medium","slowExtraPercent":50,"slowNowPercent":50,"speed":"normal","target":90},"timestamp":"2026-12-05T13:50:55.829Z"}
+{"kind":"mealPlanConfirmed","payload":{"bolus":true,"bolusChanged":false,"carbs":40,"carbsChanged":false,"carbsLater":0,"enteredCarbs":40,"external":false,"laterLive":false,"offeredUnits":3.75,"planId":"9E5844E0-C08A-4C66-AB20-3E8EB04D7636","size":"medium","sizeCarbs":40,"source":"phone","speed":"normal","units":3.75},"timestamp":"2026-12-05T13:51:46.005Z"}
+{"kind":"foodChanged","payload":{"action":"added","meal":"Gluten free toast x2 wit","source":"phone"},"timestamp":"2026-12-05T13:51:46.006Z"}
+{"kind":"foodChanged","payload":{"action":"photo","enteredGrams":40,"meal":"Gluten free toast x2 with cream cheese and blueberries ","photoGrams":20},"timestamp":"2026-12-05T13:51:46.006Z"}
+{"kind":"carbEntry","payload":{"carbs":40,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-05T13:50:55.829Z"}
