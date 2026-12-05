@@ -553,3 +553,6 @@
 {"kind":"podChanged","payload":{"source":"podActivation"},"timestamp":"2026-12-05T04:57:35.576Z"}
 {"kind":"rescueHold","payload":{"bg":135,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796446869,"state":"holding","until":1796451369},"timestamp":"2026-12-05T05:02:01.793Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T05:02:04.210Z"}
+{"kind":"overrideStarted","payload":{"durationMinutes":180,"name":"Night Guard","overrideId":"3C28E94A-01E4-485F-9055-D8BFCD33F083","percentage":80,"targetMgdL":120},"timestamp":"2026-12-05T05:07:58.575Z"}
+{"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-05T05:10:19.000Z"}
+{"kind":"rescueCarbsLogged","payload":{"bgAtLog":117,"carbs":15,"custom":false,"presetName":"Juice box (4 oz)","source":"watch"},"timestamp":"2026-12-05T05:10:19.000Z"}
