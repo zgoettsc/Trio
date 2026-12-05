@@ -449,3 +449,4 @@
 {"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"Slow meal: later portion 2 of 3","protein":0},"timestamp":"2026-12-05T01:12:04.087Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.05,"finished":true,"minutes":5.015218216183333,"rate":1.1},"timestamp":"2026-12-05T01:07:03.683Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.4},"timestamp":"2026-12-05T01:12:04.597Z"}
+{"kind":"smbDelivered","payload":{"bg":152,"floorActivated":false,"insulinReq":0.9199999999999999,"iob":2.6510000000000002,"minutesSinceWindowOpen":null,"units":0.45},"timestamp":"2026-12-05T01:17:05.678Z"}
