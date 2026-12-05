@@ -174,3 +174,5 @@
 {"kind":"rescueHold","payload":{"bg":85,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796482942,"state":"holding","until":1796487442},"timestamp":"2026-12-05T15:07:02.675Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.9932321171,"rate":0},"timestamp":"2026-12-05T14:57:05.589Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T15:07:05.185Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.999028333033333,"rate":0},"timestamp":"2026-12-05T15:07:05.185Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-05T15:17:05.127Z"}
