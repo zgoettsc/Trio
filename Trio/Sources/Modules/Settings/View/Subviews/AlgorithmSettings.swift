@@ -330,6 +330,7 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.capPortionKey) private var capPortion: Int = MealPlanConfig.capPortionDefault
     @AppStorage(MealPlanConfig.capLaterKey) private var capLater: Int = MealPlanConfig.capLaterDefault
     @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
+    @AppStorage(MealPlanConfig.portionNoticeKey) private var portionNotice: Bool = true
     @State private var pendingText: String = ""
     @AppStorage(BolusCheckConfig.enabledKey) private var bolusCheck: Bool = false
     @AppStorage(WatchConfirmConfig.modeKey) private var confirmMode: String = WatchConfirmConfig.modeDefault
@@ -398,8 +399,9 @@ struct MealPlanSettingsView: View {
                     Stepper(value: $capPortion, in: 5 ... 60, step: 5) { MineLabel("At most per portion: \(capPortion) g") }
                     Stepper(value: $capLater, in: 5 ... 150, step: 5) { MineLabel("At most later per meal: \(capLater) g") }
                     Toggle(isOn: $rescueCancels) { MineLabel("Rescue carbs cancel what is still to come") }
+                    Toggle(isOn: $portionNotice) { MineLabel("Tell me when a portion is entered") }
                     note(
-                        "Needs stage 2. On: when you confirm a slow meal on the watch, its later portions are entered as real carbs when the release rule below lets them go, with nobody confirming, and the loop doses for them as for any carbs. Each one is announced on the watch and phone. Never entered: on a reading older than 10 minutes, with the loop open, while a meal window is active, or within 30 minutes of the portion before. Rescue carbs hold what is left (or cancel it, with the switch above). On the phone: a meal entered on the bolus screen with a size and Slow chosen is split the same way from the carbs you type; the screen shows how much counts now."
+                        "Needs stage 2. On: when you confirm a slow meal on the watch, its later portions are entered as real carbs when the release rule below lets them go, with nobody confirming, and the loop doses for them as for any carbs. Each one is announced on the watch (headed MEAL, two light buzzes) and the phone unless you switch that off. Never entered: on a reading older than 10 minutes, with the loop open, while a meal window is active, or within 30 minutes of the portion before. Rescue carbs hold what is left (or cancel it, with the switch above). On the phone: a meal entered on the bolus screen with a size and Slow chosen is split the same way from the carbs you type; the screen shows how much counts now."
                     )
                     note("While portions are still to come, the main screen shows a banner with a Cancel button.")
                     if !pendingText.isEmpty {

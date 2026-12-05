@@ -2288,6 +2288,7 @@ extension BaseGarminManager {
             let rest = pendingAfter > 0 ? "\(Int(pendingAfter.rounded())) g still to come" : "that was the last"
             let text = "Slow meal: \(amount) g entered, \(rest)"
             AlertStatusStore.shared.noteActivity(text)
+            guard MealPlanConfig.portionNotice else { return }
             DispatchQueue.main.async {
                 _ = self.sendAlert(kind: "meal", level: 1, text: text, id: UUID().uuidString)
                 self.serviceResolver.resolve(UserNotificationsManager.self)?.postMealPortionNotice(text)
@@ -2398,7 +2399,8 @@ extension BaseGarminManager {
             "type": "alert",
             "kind": kind,
             "level": min(max(level, 1), 3),
-            "vibe": WatchVibeConfig.pattern(level: level),
+            // A meal notice is news, not an alarm: two light, short buzzes, unlike any glucose alert.
+            "vibe": kind == "meal" ? [2, 60, 150] : WatchVibeConfig.pattern(level: level),
             "text": text,
             "id": id,
             "ts": Int(Date().timeIntervalSince1970)

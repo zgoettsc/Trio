@@ -618,6 +618,11 @@ enum MealPlanConfig {
     static var suggestEnabled: Bool { UserDefaults.standard.bool(forKey: suggestEnabledKey) }
     static var autoEnabled: Bool { UserDefaults.standard.bool(forKey: autoEnabledKey) }
 
+    /// Announce each later portion on the watch and the phone as it is entered. On unless
+    /// switched off; the main screen's banner shows what is still to come either way.
+    static let portionNoticeKey = "MealPlan.portionNotice"
+    static var portionNotice: Bool { UserDefaults.standard.object(forKey: portionNoticeKey) as? Bool ?? true }
+
     static var enabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     }
