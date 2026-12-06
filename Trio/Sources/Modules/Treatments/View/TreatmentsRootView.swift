@@ -1609,17 +1609,54 @@ struct SavedMealsSheet: View {
         return query.isEmpty ? list : list.filter { $0.name.lowercased().contains(query) }
     }
 
-    private func lastEaten(_ meal: MealPreset) -> Date {
-        meal.useLog?.last?.date ?? .distantPast
+    private func byName(_ a: MealPreset, _ b: MealPreset) -> Bool {
+        a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
     }
 
-    private var weekAgo: Date { Date().addingTimeInterval(-7 * 24 * 3600) }
-    private var starred: [MealPreset] { shown(meals.filter(\.starred)) }
-    private var recent: [MealPreset] {
-        shown(meals.filter { !$0.starred && lastEaten($0) >= weekAgo }).sorted { lastEaten($0) > lastEaten($1) }
+    /// The same order as the Z-Score meals page: starred first, then every meal by name.
+    private var starred: [MealPreset] { shown(meals.filter(\.starred)).sorted(by: byName) }
+
+    private func letter(_ meal: MealPreset) -> String {
+        guard let first = meal.name.trimmingCharacters(in: .whitespaces).uppercased().first, first.isLetter else { return "#" }
+        return String(first)
     }
 
-    private var rest: [MealPreset] { shown(meals.filter { !$0.starred && lastEaten($0) < weekAgo }) }
+    /// Every meal (the starred ones too), by first letter.
+    private var groups: [(letter: String, meals: [MealPreset])] {
+        Dictionary(grouping: shown(meals), by: letter)
+            .map { (letter: $0.key, meals: $0.value.sorted(by: byName)) }
+            .sorted { a, b in a.letter == "#" ? false : (b.letter == "#" ? true : a.letter < b.letter) }
+    }
+
+    private func letterHeader(_ one: String) -> some View {
+        Text(one == groups.first?.letter ? "All meals: \(one)" : one).id("letter-" + one)
+    }
+
+    /// The letters down the side: tap or drag to jump.
+    private func letterIndex(_ proxy: ScrollViewProxy) -> some View {
+        let letters = groups.map(\.letter)
+        return VStack(spacing: 2) {
+            ForEach(letters, id: \.self) { one in
+                Text(one)
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 22, height: 16)
+            }
+        }
+        .padding(.vertical, 6)
+        .background(Color.chart.opacity(0.85))
+        .clipShape(Capsule())
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0).onChanged { value in
+                guard !letters.isEmpty else { return }
+                let at = Int((value.location.y - 6) / 18)
+                let pick = letters[min(max(at, 0), letters.count - 1)]
+                proxy.scrollTo("letter-" + pick, anchor: .top)
+            }
+        )
+        .padding(.trailing, 2)
+    }
 
     private func detail(_ meal: MealPreset) -> String {
         var text = "\(meal.carbsNow) g now"
@@ -1677,18 +1714,17 @@ struct SavedMealsSheet: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 if !starred.isEmpty {
                     Section(header: Text("Starred")) { ForEach(starred) { row($0) } }
                         .listRowBackground(Color.chart)
                 }
-                if !recent.isEmpty {
-                    Section(header: Text("Eaten in the last 7 days")) { ForEach(recent) { row($0) } }
-                        .listRowBackground(Color.chart)
-                }
-                if !rest.isEmpty {
-                    Section(header: Text("Everything else")) { ForEach(rest) { row($0) } }
-                        .listRowBackground(Color.chart)
+                ForEach(groups, id: \.letter) { group in
+                    Section(header: letterHeader(group.letter)) {
+                        ForEach(group.meals) { row($0) }
+                    }
+                    .listRowBackground(Color.chart)
                 }
                 Section(
                     footer: Text(
@@ -1701,7 +1737,11 @@ struct SavedMealsSheet: View {
                 }
                 .listRowBackground(Color.chart)
             }
-            .searchable(text: $search, prompt: "Search your foods")
+            .overlay(alignment: .trailing) {
+                if groups.count > 1 { letterIndex(proxy) }
+            }
+            }
+            .searchable(text: $search, prompt: "Search your meals")
             .trioSettingsBackground()
             .navigationTitle("Saved meals")
             .navigationBarTitleDisplayMode(.inline)

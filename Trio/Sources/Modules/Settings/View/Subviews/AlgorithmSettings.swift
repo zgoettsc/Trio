@@ -157,6 +157,14 @@ struct MealPresetsSettingsView: View {
         return text + " · " + preset.usedText
     }
 
+    /// The same order as the Meal tab's list and the Z-Score meals page: starred first, then by name.
+    private var ordered: [MealPreset] {
+        presets.sorted { a, b in
+            if a.starred != b.starred { return a.starred }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
     var body: some View {
         Form {
             Group {
@@ -173,10 +181,13 @@ struct MealPresetsSettingsView: View {
                     }
                 }
                 Section(header: Text("Meals")) {
-                    ForEach(presets) { preset in
+                    ForEach(ordered) { preset in
                         presetRow(preset)
                     }
-                    .onDelete { offsets in presets.remove(atOffsets: offsets) }
+                    .onDelete { offsets in
+                        let gone = Set(offsets.map { ordered[$0].id })
+                        presets.removeAll { gone.contains($0.id) }
+                    }
                     Button {
                         // A new meal opens straight on its name and dosing.
                         let meal = MealPreset()
@@ -185,7 +196,7 @@ struct MealPresetsSettingsView: View {
                         newMealId = meal.id
                         showNewMeal = true
                     } label: { Label("Add a meal", systemImage: "plus") }
-                    note("Up to \(MealPresetConfig.maxStarred) starred meals go to the watch, most used first. Swipe a meal to delete it.")
+                    note("Up to \(MealPresetConfig.maxStarred) starred meals go to the watch, most used first. Starred meals are listed first, then the rest by name. Swipe a meal to delete it.")
                     note("Changes made on Z-Score arrive here within a few minutes, each checked with your authenticator code before it is accepted. Last look: \(editsStatus).")
                 }
                 Section(header: Text("For All Presets")) {
