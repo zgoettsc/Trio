@@ -706,7 +706,12 @@ extension Treatments {
             MealPresetStore.shared.save(meal)
             algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
                 kind: .foodChanged, timestamp: Date(), windowId: nil,
-                payload: ["action": .string("added"), "meal": .string(meal.name), "source": .string("phone")]
+                // `ateAt`: when it was eaten, which is earlier than now for a meal logged afterwards,
+                // so Z-Score can put the name on the right meal.
+                payload: [
+                    "action": .string("added"), "meal": .string(meal.name), "source": .string("phone"),
+                    "ateAt": .double(date.timeIntervalSince1970)
+                ]
             ))
         }
 
