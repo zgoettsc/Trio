@@ -389,3 +389,6 @@
 {"kind":"smbDelivered","payload":{"bg":133,"floorActivated":false,"insulinReq":1.67,"iob":2.029,"minutesSinceWindowOpen":null,"units":0.8},"timestamp":"2026-12-06T01:12:06.800Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.893002766366666,"rate":0.6},"timestamp":"2026-12-06T01:07:13.649Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.25},"timestamp":"2026-12-06T01:12:07.231Z"}
+{"kind":"mealPortionShadow","payload":{"action":"released","bg":137,"change15m":34,"cob":34,"delta5m":4,"early":false,"grams":15,"iob":2.6630000000000003,"live":true,"minutesAfterDue":51,"minutesAfterMeal":141,"planId":"C542C34F-3264-45C5-882A-522629CE86B2","portion":2,"reason":"","recordOnly":false,"size":"large","speed":"slow","wasHeld":true},"timestamp":"2026-12-06T01:17:08.630Z"}
+{"kind":"smbDelivered","payload":{"bg":137,"floorActivated":false,"insulinReq":0.22000000000000003,"iob":2.6630000000000003,"minutesSinceWindowOpen":null,"units":0.1},"timestamp":"2026-12-06T01:17:08.630Z"}
+{"kind":"carbEntry","payload":{"carbs":15,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"Slow meal: later portion 2 of 3","protein":0},"timestamp":"2026-12-06T01:17:08.677Z"}
