@@ -364,3 +364,4 @@
 {"kind":"rescueCarbsLogged","payload":{"backDatedMinutes":0.045454915364583334,"bgAtLog":64,"carbs":17,"custom":false,"duringMealWindow":false,"entryDate":"2026-12-06T00:03:06Z","fat":3,"presetName":"Made Good Granola Bar","protein":2},"timestamp":"2026-12-06T00:03:09.112Z"}
 {"kind":"glucoseAlertSnoozed","payload":{"bg":64,"minutes":20,"source":"rescue","type":"low","until":1796516589.1314878},"timestamp":"2026-12-06T00:03:09.133Z"}
 {"kind":"rescueHold","payload":{"bg":64,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796515386.384273,"state":"holding","until":1796519886.384273},"timestamp":"2026-12-06T00:03:09.193Z"}
+{"kind":"glucoseAlertSent","payload":{"bg":52,"level":3,"night":false,"reason":"stillFalling","type":"low"},"timestamp":"2026-12-06T00:07:05.962Z"}
