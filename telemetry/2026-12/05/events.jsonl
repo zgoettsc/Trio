@@ -477,3 +477,7 @@
 {"kind":"overrideStarted","payload":{"durationMinutes":180,"name":"Night Guard","overrideId":"3C28E94A-01E4-485F-9055-D8BFCD33F083","percentage":80,"targetMgdL":120},"timestamp":"2026-12-06T04:28:35.127Z"}
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":15.017676500483333,"rate":0},"timestamp":"2026-12-06T04:22:07.091Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T04:37:08.152Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":19.941332600516667,"rate":0},"timestamp":"2026-12-06T04:37:08.152Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-06T04:57:04.633Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.031705365583333,"rate":0},"timestamp":"2026-12-06T04:57:04.633Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T05:02:06.537Z"}
