@@ -228,3 +228,4 @@
 {"kind":"carbEntry","payload":{"carbs":17,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-06T15:45:20.000Z"}
 {"kind":"rescueCarbsLogged","payload":{"bgAtLog":72,"carbs":17,"custom":false,"presetName":"Made Good Granola Bar","source":"watch"},"timestamp":"2026-12-06T15:45:20.000Z"}
 {"kind":"glucoseAlertSnoozed","payload":{"bg":72,"minutes":20,"source":"rescue","type":"low","until":1796573122.264755},"timestamp":"2026-12-06T15:45:22.270Z"}
+{"kind":"rescueHold","payload":{"bg":71,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796571920,"state":"holding","until":1796576420},"timestamp":"2026-12-06T15:47:04.508Z"}
