@@ -93,8 +93,14 @@ struct MealsRescueView: BaseView {
             Section(
                 header: Text("Your Additions"),
                 content: {
-                    NavigationLink(destination: MealPlanSettingsView(resolver: resolver)) {
-                        SettingsMenuRow(title: "Meals and Bolus on the Watch", detail: "Ate label to carbs and a bolus, later portions, bolus check", mark: .mine)
+                    NavigationLink(destination: MealPlanSettingsView(resolver: resolver, part: .meals)) {
+                        SettingsMenuRow(title: "Meal Sizes and Slow Meals", detail: "Carbs per size, carbs and a bolus offered, later portions", mark: .mine)
+                    }
+                    NavigationLink(destination: HeldBolusSettingsView()) {
+                        SettingsMenuRow(title: "Held Meal Bolus", detail: "Hold a meal bolus until glucose rises", mark: .mine)
+                    }
+                    NavigationLink(destination: MealPlanSettingsView(resolver: resolver, part: .watch)) {
+                        SettingsMenuRow(title: "Bolus on the Watch", detail: "How to confirm on the watch, bolus check", mark: .mine)
                     }
                     NavigationLink(destination: EatingModeTuningView()) {
                         SettingsMenuRow(title: "Eating Mode Tuning", detail: "Meal detection", mark: .mine)
@@ -118,6 +124,50 @@ struct MealsRescueView: BaseView {
         }
         .navigationTitle("Meals and Rescue")
         .navigationBarTitleDisplayMode(.automatic)
+    }
+}
+
+/// A meal bolus held until glucose rises: the switch and every number of its rule.
+struct HeldBolusSettingsView: View {
+    @AppStorage(HeldBolusConfig.enabledKey) private var enabled: Bool = false
+    @AppStorage(HeldBolusConfig.preselectKey) private var preselect: Bool = true
+    @AppStorage(HeldBolusConfig.floorKey) private var floor: Int = HeldBolusConfig.floorDefault
+    @AppStorage(HeldBolusConfig.overStartKey) private var overStart: Int = HeldBolusConfig.overStartDefault
+    @AppStorage(HeldBolusConfig.rise15Key) private var rise15: Int = HeldBolusConfig.rise15Default
+    @AppStorage(HeldBolusConfig.expiryMinutesKey) private var expiry: Int = HeldBolusConfig.expiryMinutesDefault
+
+    private func note(_ text: String) -> some View {
+        Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
+    }
+
+    var body: some View {
+        Form {
+            Group {
+                Section {
+                    Toggle(isOn: $enabled) { MineLabel("Offer to hold a meal bolus until glucose rises") }
+                    note(
+                        "Off: nothing changes. On: the bolus screen shows \"Hold until glucose rises\" when you enter carbs with a bolus. The carbs are entered at once; the bolus you approve is not given. It is given later, with nobody confirming, when the rule below is met. The amount is then the lesser of what you approved and what is needed at that moment (carbs on board over your ratio, plus the correction, less insulin on board), never more than Max Bolus."
+                    )
+                    Toggle(isOn: $preselect) { MineLabel("Switch it on for me for a slow meal while glucose is not rising") }
+                    note("Off: the switch on the bolus screen always starts off and you choose each time.")
+                }
+                Section(header: Text("When It Is Given")) {
+                    Stepper(value: $floor, in: 90 ... 180, step: 5) { MineLabel("Glucose at least \(floor)") }
+                    Stepper(value: $overStart, in: 0 ... 50, step: 5) { MineLabel("And at least \(overStart) over where it started") }
+                    note("Both must hold: the higher of the two is the line. Higher numbers wait longer and are safer against a false start; lower numbers give the insulin sooner.")
+                    Stepper(value: $rise15, in: 3 ... 30) { MineLabel("Risen at least \(rise15) in 15 minutes") }
+                    note("The last reading must be up as well. On 2026-12-05 three rising readings (73 to 91) came just before a fall to 48, which is why turning up alone is not enough.")
+                }
+                Section(header: Text("When It Is Dropped")) {
+                    Stepper(value: $expiry, in: 30 ... 240, step: 15) { MineLabel("Not given within \(expiry) minutes") }
+                    note("Also dropped after rescue carbs. Never given on a reading older than 10 minutes, with the loop open, or during a low alert. One at a time: a new one replaces what was held. The main screen shows a banner with Cancel while it waits, and the watch and phone say when it is given.")
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .navigationTitle("Held Meal Bolus")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -171,13 +221,13 @@ struct MealPresetsSettingsView: View {
                 Section {
                     Toggle(isOn: $enabled) { MineLabel("Use presets for dosing") }
                     note(
-                        "On: your starred meals appear on the watch (Meal) and on the treatment page. Picking one enters the carbs it counts now and offers the calculator's bolus for them, as a size does; its later carbs are entered as carbs when released, under the release rule in Meals and Bolus on the Watch. Nothing is entered without your confirmation. Off: presets are not offered anywhere."
+                        "On: your starred meals appear on the watch (Meal) and on the treatment page. Picking one enters the carbs it counts now and offers the calculator's bolus for them, as a size does; its later carbs are entered as carbs when released, under the release rule in Meal Sizes and Slow Meals. Nothing is entered without your confirmation. Off: presets are not offered anywhere."
                     )
                     if enabled, !stage2 {
-                        note("Needs \"Offer carbs and a bolus\" (stage 2) in Meals and Bolus on the Watch, which is off.")
+                        note("Needs \"Offer carbs and a bolus\" (stage 2) in Meal Sizes and Slow Meals, which is off.")
                     }
                     if enabled, !stage3 {
-                        note("Later carbs are recorded only until \"Enter later portions as carbs\" (stage 3) is on in Meals and Bolus on the Watch.")
+                        note("Later carbs are recorded only until \"Enter later portions as carbs\" (stage 3) is on in Meal Sizes and Slow Meals.")
                     }
                 }
                 Section(header: Text("Meals")) {
@@ -206,7 +256,7 @@ struct MealPresetsSettingsView: View {
                     Stepper(value: $bigger, in: 105 ... 200, step: 5) { MineLabel("Bigger portion: \(bigger)%") }
                     note("\"Portion today\" on the watch and the phone: Smaller and Bigger scale every carb number of the meal by these.")
                     note(
-                        "Each later portion is also held to the per-portion limit (\(MealPlanConfig.current.capPortion) g) in Meals and Bolus on the Watch. How often a preset has been used is shown beside it; it limits nothing."
+                        "Each later portion is also held to the per-portion limit (\(MealPlanConfig.current.capPortion) g) in Meal Sizes and Slow Meals. How often a preset has been used is shown beside it; it limits nothing."
                     )
                 }
             }
@@ -334,7 +384,12 @@ struct RescueHoldSettingsView: View {
 
 /// Settings for turning an "Ate" label into carbs. Stage 1: record only.
 struct MealPlanSettingsView: View {
+    /// The settings were one page named for the watch; most of them are about meals wherever
+    /// they are entered. `.meals`: sizes, slow meals and later portions. `.watch`: what is only on the watch.
+    enum Part { case meals, watch }
+
     let resolver: Resolver
+    var part: Part = .meals
 
     @AppStorage(MealPlanConfig.suggestEnabledKey) private var suggest: Bool = false
     @AppStorage(MealPlanConfig.autoEnabledKey) private var auto: Bool = false
@@ -342,7 +397,6 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.capLaterKey) private var capLater: Int = MealPlanConfig.capLaterDefault
     @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
     @AppStorage(MealPlanConfig.portionNoticeKey) private var portionNotice: Bool = true
-    @AppStorage(HeldBolusConfig.enabledKey) private var heldBolus: Bool = false
     @State private var pendingText: String = ""
     @AppStorage(BolusCheckConfig.enabledKey) private var bolusCheck: Bool = false
     @AppStorage(WatchConfirmConfig.modeKey) private var confirmMode: String = WatchConfirmConfig.modeDefault
@@ -393,7 +447,8 @@ struct MealPlanSettingsView: View {
 
     var body: some View {
         Form {
-            Group {
+            if part == .meals {
+                Group {
                 Section(header: Text("Stage 1: Record")) {
                     Toggle(isOn: $enabled) { MineLabel("Record what an Ate label would count") }
                     note(
@@ -404,12 +459,6 @@ struct MealPlanSettingsView: View {
                     Toggle(isOn: $suggest) { MineLabel("Offer carbs and a bolus on the watch") }
                     note(
                         "Off: an Ate label is a label only. On: after an Ate label, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. For a meal eaten 15 to 60 minutes ago the carbs are entered at that time and the bolus covers what is still on board, as the bolus screen does when you set an earlier time. Confirm on the watch to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that confirmation."
-                    )
-                }
-                Section(header: Text("Held Meal Bolus")) {
-                    Toggle(isOn: $heldBolus) { MineLabel("Offer to hold a meal bolus until glucose rises") }
-                    note(
-                        "Off: nothing changes. On: the bolus screen shows \"Hold until glucose rises\" when you enter carbs with a bolus (switched on for you for a slow meal while glucose is not rising). The carbs are entered at once; the bolus you approve is not given. It is given later, with nobody confirming, when glucose is above the higher of 110 and 15 over where it started, has risen 10 or more in 15 minutes, and the last reading was up. The amount is then the lesser of what you approved and what is needed at that moment (carbs on board over your ratio, plus the correction, less insulin on board), never more than Max Bolus. Not given: on a reading older than 10 minutes, with the loop open, during a low alert. Dropped: after rescue carbs, or when not given within 2 hours. One at a time. The main screen shows a banner with Cancel while it waits, and the watch and phone say when it is given."
                     )
                 }
                 Section(header: Text("Stage 3: Later Portions of Slow Meals")) {
@@ -431,31 +480,9 @@ struct MealPlanSettingsView: View {
                         }
                     }
                 }
-                Section(header: Text("Confirming on the Watch")) {
-                    Picker(selection: $confirmMode) {
-                        Text("Hold START").tag("hold")
-                        Text("Press START twice").tag("tap2")
-                        Text("Press START 3 times").tag("tap3")
-                    } label: {
-                        MineLabel("To confirm")
-                    }
-                    if confirmMode == "hold" {
-                        Stepper(value: $confirmHold, in: 10 ... 50, step: 5) {
-                            MineLabel("Hold for \(String(format: "%.1f", Double(confirmHold) / 10)) s")
-                        }
-                    }
-                    note(
-                        "How a bolus, carbs, or an override is confirmed on the watch. With presses, the screen ignores START for its first second, so a press meant for the screen before cannot confirm, and the presses must follow each other within about half a second. The watch picks up a change the next time it talks to Trio (open the watch app once)."
-                    )
                 }
-                Section(header: Text("Bolus Check on the Watch")) {
-                    Toggle(isOn: $bolusCheck) { MineLabel("Bolus check on the watch") }
-                    Stepper(value: $checkGap, in: 0 ... 60, step: 5) { MineLabel("At least \(checkGap) min between boluses") }
-                    Stepper(value: $checkFloor, in: 70 ... 150, step: 5) { MineLabel("Not under glucose \(checkFloor)") }
-                    note(
-                        "On: \"Bolus check\" in the watch menu asks this app's calculator what it recommends with no new carbs, the same as opening the bolus screen and typing nothing. The watch shows glucose, insulin and carbs on board and the amount; confirm on the watch to give it. Refused when the last reading is older than 10 minutes, the loop has not run for 15, glucose is under the number above, or a bolus was given this way too recently."
-                    )
-                }
+                .listRowBackground(Color.chart)
+                Group {
                 Section(header: Text("Carbs per Size")) {
                     Stepper(value: $gramsSmall, in: 5 ... 150, step: 5) { MineLabel("Small: \(gramsSmall) g") }
                     Stepper(value: $gramsMedium, in: 5 ... 200, step: 5) { MineLabel("Medium: \(gramsMedium) g") }
@@ -496,11 +523,41 @@ struct MealPlanSettingsView: View {
                         )
                     }
                 }
+                }
+                .listRowBackground(Color.chart)
+            } else {
+                Group {
+                Section(header: Text("Confirming on the Watch")) {
+                    Picker(selection: $confirmMode) {
+                        Text("Hold START").tag("hold")
+                        Text("Press START twice").tag("tap2")
+                        Text("Press START 3 times").tag("tap3")
+                    } label: {
+                        MineLabel("To confirm")
+                    }
+                    if confirmMode == "hold" {
+                        Stepper(value: $confirmHold, in: 10 ... 50, step: 5) {
+                            MineLabel("Hold for \(String(format: "%.1f", Double(confirmHold) / 10)) s")
+                        }
+                    }
+                    note(
+                        "How a bolus, carbs, or an override is confirmed on the watch. With presses, the screen ignores START for its first second, so a press meant for the screen before cannot confirm, and the presses must follow each other within about half a second. The watch picks up a change the next time it talks to Trio (open the watch app once)."
+                    )
+                }
+                Section(header: Text("Bolus Check on the Watch")) {
+                    Toggle(isOn: $bolusCheck) { MineLabel("Bolus check on the watch") }
+                    Stepper(value: $checkGap, in: 0 ... 60, step: 5) { MineLabel("At least \(checkGap) min between boluses") }
+                    Stepper(value: $checkFloor, in: 70 ... 150, step: 5) { MineLabel("Not under glucose \(checkFloor)") }
+                    note(
+                        "On: \"Bolus check\" in the watch menu asks this app's calculator what it recommends with no new carbs, the same as opening the bolus screen and typing nothing. The watch shows glucose, insulin and carbs on board and the amount; confirm on the watch to give it. Refused when the last reading is older than 10 minutes, the loop has not run for 15, glucose is under the number above, or a bolus was given this way too recently."
+                    )
+                }
+                }
+                .listRowBackground(Color.chart)
             }
-            .listRowBackground(Color.chart)
         }
         .trioSettingsBackground()
-        .navigationTitle("Meals and Bolus on the Watch")
+        .navigationTitle(part == .meals ? "Meal Sizes and Slow Meals" : "Bolus on the Watch")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { refreshPending() }
     }

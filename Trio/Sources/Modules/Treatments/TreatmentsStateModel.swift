@@ -103,7 +103,7 @@ extension Treatments {
         let defaultDate = Date()
 
         /// "Ate" label chosen on this screen: small / medium / large and fast / normal / slow.
-        /// Saved as a label at the entry's time. With stage 2 on (Meals and Bolus on the Watch)
+        /// Saved as a label at the entry's time. With stage 2 on (Meal Sizes and Slow Meals)
         /// choosing a size also fills in that size's carbs and the recommended bolus, as the
         /// watch does; both stay editable and nothing is given until the button is pressed.
         var ateSize: String?
@@ -598,7 +598,7 @@ extension Treatments {
             return apsManager.roundBolus(amount: result.insulinCalculated)
         }
 
-        /// Carbs a size stands for (Settings > Meals and Bolus on the Watch).
+        /// Carbs a size stands for (Settings > Meal Sizes and Slow Meals).
         func ateSizeCarbs(_ size: String) -> Decimal {
             Decimal(MealPlanPolicy.split(size: size, speed: "normal", MealPlanConfig.current).counted)
         }
@@ -627,7 +627,7 @@ extension Treatments {
             // Held bolus: offered switched on for a slow meal while glucose is not rising.
             if HeldBolusConfig.enabled {
                 let slow = (atePreset?.speedTag ?? ateSpeed) == "slow"
-                holdBolus = slow && deltaBG <= 0
+                holdBolus = HeldBolusConfig.preselect && slow && deltaBG <= 0
             }
             await updateForecasts()
             insulinCalculated = await calculateInsulin()

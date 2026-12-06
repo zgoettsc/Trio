@@ -1199,7 +1199,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     func postMealPortionNotice(_ text: String) {
         let content = UNMutableNotificationContent()
         content.title = "Meal carbs entered"
-        content.body = text + ". Cancel what is left in Trio: Settings, Meals and Rescue, Meal Labels to Carbs."
+        content.body = text + ". Cancel what is left in Trio: Settings, Meals and Rescue, Meal Sizes and Slow Meals."
         content.sound = .default
         let request = UNNotificationRequest(identifier: "Trio.mealPortion", content: content, trigger: nil)
         notificationCenter.add(request) { error in

@@ -1638,15 +1638,32 @@ enum HeldBolusConfig {
     static let enabledKey = "HeldBolus.enabled"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
+    /// Switched on for him on the bolus screen for a slow meal while glucose is not rising.
+    static let preselectKey = "HeldBolus.preselect"
+    static var preselect: Bool { UserDefaults.standard.object(forKey: preselectKey) as? Bool ?? true }
+
+    private static func number(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Double {
+        let stored = UserDefaults.standard.object(forKey: key) as? Int ?? fallback
+        return Double(min(max(stored, range.lowerBound), range.upperBound))
+    }
+
     /// Given only above this line: the higher of the start plus `overStart`, and `floor`.
     /// "Turned up" alone is not enough: on 2026-12-05 three rising readings (73, 79, 84, 91)
-    /// came just before the fall to 48.
-    static let overStart = 15.0
-    static let floor = 110.0
+    /// came just before the fall to 48. Every number is his to set, within these ranges.
+    static let floorKey = "HeldBolus.floor"
+    static let floorDefault = 110
+    static var floor: Double { number(floorKey, floorDefault, 90 ... 180) }
+    static let overStartKey = "HeldBolus.overStart"
+    static let overStartDefault = 15
+    static var overStart: Double { number(overStartKey, overStartDefault, 0 ... 50) }
     /// And rising at least this much over fifteen minutes, with the last reading up too.
-    static let rise15 = 10.0
+    static let rise15Key = "HeldBolus.rise15"
+    static let rise15Default = 10
+    static var rise15: Double { number(rise15Key, rise15Default, 3 ... 30) }
     /// Dropped when it has not been given by then.
-    static let expiryMinutes = 120.0
+    static let expiryMinutesKey = "HeldBolus.expiryMinutes"
+    static let expiryMinutesDefault = 120
+    static var expiryMinutes: Double { number(expiryMinutesKey, expiryMinutesDefault, 30 ... 240) }
     /// Smaller amounts are not worth a bolus: it keeps waiting.
     static let leastUnits = 0.1
 

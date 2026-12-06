@@ -898,7 +898,7 @@ extension Treatments {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Hold until glucose rises")
                             Text(
-                                "Given when glucose is rising above \(state.holdBolusLine): at most \(state.amount.description) U, less if less is needed. Dropped after 2 hours or after rescue carbs."
+                                "Given when glucose is rising above \(state.holdBolusLine): at most \(state.amount.description) U, less if less is needed. Dropped after \(Int(HeldBolusConfig.expiryMinutes)) minutes or after rescue carbs."
                             )
                             .font(.caption)
                             .foregroundColor(.secondary)
