@@ -466,3 +466,5 @@
 {"kind":"foodChanged","payload":{"action":"added","meal":"Skinny Pop Kettle Popcorn","source":"phone"},"timestamp":"2026-12-06T04:03:12.349Z"}
 {"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-06T03:17:36.426Z"}
 {"kind":"smbDelivered","payload":{"bg":146,"floorActivated":false,"insulinReq":3.1,"iob":1.8130000000000002,"minutesSinceWindowOpen":null,"units":0.6},"timestamp":"2026-12-06T04:07:07.602Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.7,"finished":true,"minutes":14.99298809965,"rate":3},"timestamp":"2026-12-06T03:57:05.572Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":60,"rate":0},"timestamp":"2026-12-06T04:12:05.153Z"}
