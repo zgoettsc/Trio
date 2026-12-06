@@ -1013,6 +1013,40 @@ final class MealPresetStore {
         presets = presets.filter { $0.id != id }
     }
 
+    /// Meals named on Z-Score that this phone does not have (a JSON list of name, carbs, size,
+    /// speed). Each name is added once, unstarred, with the carbs he logged for it as "now" and
+    /// nothing later; a name he later deletes here does not come back. Carbs are held to 5...150.
+    /// Returns the meals added, for the record.
+    func importNamed(_ json: String) -> [MealPreset] {
+        guard let data = json.data(using: .utf8),
+              let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else { return [] }
+        var seen = Set(UserDefaults.standard.stringArray(forKey: "MealPreset.importedNames") ?? [])
+        var list = presets
+        var added: [MealPreset] = []
+        for item in items.prefix(200) {
+            guard let raw = item["name"] as? String else { continue }
+            let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+            let key = name.lowercased()
+            guard !name.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            guard !list.contains(where: { $0.name.lowercased() == key }) else { continue }
+            var meal = MealPreset()
+            meal.name = name
+            meal.starred = false
+            meal.portions = 0
+            let carbs = (item["carbs"] as? NSNumber)?.intValue ?? 0
+            meal.carbsNow = min(max(carbs, 5), 150)
+            if let size = item["size"] as? String, ["small", "medium", "large"].contains(size) { meal.size = size }
+            if let speed = item["speed"] as? String, ["fast", "normal", "slow"].contains(speed) { meal.speed = speed }
+            list.append(meal)
+            added.append(meal)
+        }
+        UserDefaults.standard.set(Array(seen), forKey: "MealPreset.importedNames")
+        if !added.isEmpty { presets = list }
+        return added
+    }
+
     struct AppliedEdit {
         let action: String
         let meal: MealPreset

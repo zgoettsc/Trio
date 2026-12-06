@@ -684,6 +684,12 @@ final class AlgorithmTelemetryFirestoreUploader {
                 (fields[key] as? [String: Any])?["stringValue"] as? String
             }
             HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
+            // Meals named on Z-Score that this phone does not have: added once each, unstarred.
+            if let named = field("mealNames") {
+                for meal in MealPresetStore.shared.importNamed(named) {
+                    FoodLog.changed("added", meal: meal, source: "dashboard")
+                }
+            }
             defaults.removeObject(forKey: MedStore.statusKey)
         } catch {
             defaults.set(
