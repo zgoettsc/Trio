@@ -424,3 +424,4 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":50.00481586655,"rate":0},"timestamp":"2026-12-06T02:02:06.888Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.7},"timestamp":"2026-12-06T02:52:07.179Z"}
 {"kind":"mealPlanCancelled","payload":{"grams":15,"portions":1,"source":"phone"},"timestamp":"2026-12-06T02:54:44.125Z"}
+{"kind":"settingsChanged","payload":{"changes":"appDefaults.MealPlan.portionNotice: (not set) -> off","count":1},"timestamp":"2026-12-06T02:55:04.511Z"}
