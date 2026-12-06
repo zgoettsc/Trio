@@ -219,6 +219,9 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         for extra in MealPlanShadow.shared.note(event: event) {
             logger.appendEvent(extra)
         }
+        for extra in HeldBolusStore.shared.note(event: event) {
+            logger.appendEvent(extra)
+        }
         // Every event-kind here is user-meaningful (quick-action activation,
         // bolus, carb entry, override change). Push immediately — pushNow()
         // debounces at 30s so back-to-back events coalesce.
@@ -230,6 +233,10 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         logger.appendLoopSample(sample)
         logPodChangeIfNeeded()
         for extra in MealPlanShadow.shared.note(sample: sample) {
+            logger.appendEvent(extra)
+        }
+        // A held meal bolus: given when glucose is rising above its line, never during a low alert.
+        for extra in HeldBolusStore.shared.note(sample: sample) {
             logger.appendEvent(extra)
         }
         for extra in RescueHoldPolicy.drainEvents() {

@@ -54,6 +54,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealPortionShadow // a later portion of a slow meal released, held or dropped; payload `live` says whether carbs were really entered
     case mealPlanConfirmed // an Ate label was confirmed from the watch: carbs entered, and a bolus if `bolus` is true
     case mealPlanCancelled // pending later portions were cancelled by hand
+    case heldBolus // a meal bolus held until glucose rises: payload `action` is held, waiting, released, dropped or cancelled
     case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
     case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
     case rescueHold // the rescue hold changed state; payload state (holding, meal, high, none), live (false: recorded only)
@@ -1570,5 +1571,203 @@ final class MealPlanShadow {
             "grams": .double(grams),
             "source": .string(source)
         ])
+    }
+}
+
+
+// MARK: - Held meal bolus
+
+/// A meal bolus he approved that waits for glucose to rise before it is given, so the insulin
+/// does not get ahead of a slow meal (2026-12-05: 3.5 U at 97 and flat, 48 mg/dL 77 minutes later).
+/// Off unless switched on by hand. Never more than he approved; less when less is needed.
+enum HeldBolusConfig {
+    static let enabledKey = "HeldBolus.enabled"
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+
+    /// Given only above this line: the higher of the start plus `overStart`, and `floor`.
+    /// "Turned up" alone is not enough: on 2026-12-05 three rising readings (73, 79, 84, 91)
+    /// came just before the fall to 48.
+    static let overStart = 15.0
+    static let floor = 110.0
+    /// And rising at least this much over fifteen minutes, with the last reading up too.
+    static let rise15 = 10.0
+    /// Dropped when it has not been given by then.
+    static let expiryMinutes = 120.0
+    /// Smaller amounts are not worth a bolus: it keeps waiting.
+    static let leastUnits = 0.1
+
+    static func line(startBG: Double) -> Double { max(startBG + overStart, floor) }
+}
+
+final class HeldBolusStore {
+    static let shared = HeldBolusStore()
+
+    struct Held: Codable, Equatable {
+        var id: String
+        var at: Date
+        var units: Double
+        var startBG: Double
+        var meal: String
+    }
+
+    private static let storeKey = "HeldBolus.current"
+    private let lock = NSLock()
+    private var recent: [(at: Date, bg: Double)] = []
+    private var lastWaitReason = ""
+
+    /// Gives the bolus: (what is held, units to give now). Set by the Garmin manager, which has the pump.
+    var releaseHandler: ((Held, Double) -> Void)?
+    /// True while a low alert is running. Unknown counts as running: nothing is given.
+    var lowAlertProvider: (() -> Bool)?
+
+    private(set) var current: Held?
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storeKey) {
+            current = try? JSONDecoder().decode(Held.self, from: data)
+        }
+    }
+
+    private func save() {
+        if let current, let data = try? JSONEncoder().encode(current) {
+            UserDefaults.standard.set(data, forKey: Self.storeKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.storeKey)
+        }
+    }
+
+    private func event(_ action: String, _ held: Held, at: Date, _ more: [String: AlgorithmTelemetryJSONValue] = [:])
+        -> AlgorithmTelemetryEvent
+    {
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "id": .string(held.id),
+            "action": .string(action),
+            "units": .double(held.units),
+            "startBG": .double(held.startBG),
+            "line": .double(HeldBolusConfig.line(startBG: held.startBG)),
+            "meal": .string(held.meal),
+            "minutesHeld": .double((at.timeIntervalSince(held.at) / 60).rounded())
+        ]
+        for (k, v) in more { payload[k] = v }
+        return AlgorithmTelemetryEvent(kind: .heldBolus, timestamp: at, windowId: nil, payload: payload)
+    }
+
+    /// Holds a bolus he has just approved. One at a time: a new one replaces what was held.
+    func hold(units: Double, startBG: Double, meal: String) -> [AlgorithmTelemetryEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        var out: [AlgorithmTelemetryEvent] = []
+        let now = Date()
+        if let old = current { out.append(event("dropped", old, at: now, ["reason": .string("replaced by a new one")])) }
+        let held = Held(id: UUID().uuidString, at: now, units: units, startBG: startBG, meal: meal)
+        current = held
+        lastWaitReason = ""
+        save()
+        out.append(event("held", held, at: now))
+        return out
+    }
+
+    /// Cancelled by hand. Nothing is given.
+    func cancel(source: String) -> AlgorithmTelemetryEvent? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let held = current else { return nil }
+        current = nil
+        save()
+        return event("cancelled", held, at: Date(), ["source": .string(source)])
+    }
+
+    /// Rescue carbs end the wait: insulin held for a meal is not given after a low.
+    func note(event incoming: AlgorithmTelemetryEvent) -> [AlgorithmTelemetryEvent] {
+        guard incoming.kind == .rescueCarbsLogged else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let held = current, incoming.timestamp >= held.at else { return [] }
+        current = nil
+        save()
+        return [event("dropped", held, at: incoming.timestamp, ["reason": .string("rescue carbs logged")])]
+    }
+
+    /// Why it is still waiting, or nil when it may be given. Pure, so it can be replayed.
+    static func waitReason(
+        startBG: Double, bg: Double, delta: Double, change15: Double?, lowAlert: Bool
+    ) -> String? {
+        let line = HeldBolusConfig.line(startBG: startBG)
+        if lowAlert { return "low alert" }
+        if bg < line { return "glucose under \(Int(line))" }
+        guard let change15 else { return "no reading from 15 minutes ago" }
+        if delta <= 0 || change15 < HeldBolusConfig.rise15 { return "not rising \(Int(HeldBolusConfig.rise15)) in 15 min" }
+        return nil
+    }
+
+    /// What is needed now by the loop's own numbers: carbs on board over the carb ratio, plus the
+    /// correction to target, less insulin on board. Never negative.
+    static func needed(bg: Double, iob: Double?, cob: Double?, carbRatio: Double?, isf: Double?, target: Double?) -> Double? {
+        guard let carbRatio, carbRatio > 0, let isf, isf > 0, let target, let iob else { return nil }
+        return max(0, (cob ?? 0) / carbRatio + (bg - target) / isf - iob)
+    }
+
+    /// Called once per loop.
+    func note(sample: AlgorithmTelemetryLoopSample) -> [AlgorithmTelemetryEvent] {
+        // Without the pump side wired up nothing can be given, so nothing is decided.
+        guard releaseHandler != nil else { return [] }
+        let lowAlert = lowAlertProvider?() ?? true
+        lock.lock()
+        defer { lock.unlock() }
+        guard let bg = sample.bg else { return [] }
+        let now = sample.timestamp
+        let before = recent
+            .filter { abs(now.timeIntervalSince($0.at) - 900) <= 180 }
+            .min { abs(now.timeIntervalSince($0.at) - 900) < abs(now.timeIntervalSince($1.at) - 900) }
+        let change15: Double? = before.map { bg - $0.bg }
+        recent.append((at: now, bg: bg))
+        recent.removeAll { now.timeIntervalSince($0.at) > 30 * 60 }
+        guard let held = current else { return [] }
+
+        if !HeldBolusConfig.enabled {
+            current = nil
+            save()
+            return [event("dropped", held, at: now, ["reason": .string("switched off")])]
+        }
+        if now.timeIntervalSince(held.at) > HeldBolusConfig.expiryMinutes * 60 {
+            current = nil
+            save()
+            return [event("dropped", held, at: now, ["reason": .string("not given in \(Int(HeldBolusConfig.expiryMinutes)) minutes"), "bg": .double(bg)])]
+        }
+        // Only on a fresh reading.
+        guard Date().timeIntervalSince(now) <= 10 * 60 else { return [] }
+
+        var why = Self.waitReason(
+            startBG: held.startBG, bg: bg, delta: sample.delta5m ?? 0, change15: change15, lowAlert: lowAlert
+        )
+        var give = 0.0
+        if why == nil {
+            let need = Self.needed(
+                bg: bg, iob: sample.iob, cob: sample.cob, carbRatio: sample.carbRatio, isf: sample.isf, target: sample.target
+            )
+            if let need {
+                give = (min(held.units, need) * 20).rounded(.down) / 20
+                if give < HeldBolusConfig.leastUnits { why = "nothing needed yet" }
+            } else {
+                why = "no ratio, sensitivity or insulin on board to work with"
+            }
+        }
+        if let why {
+            // One line per change of reason, not one per loop.
+            guard why != lastWaitReason else { return [] }
+            lastWaitReason = why
+            return [event("waiting", held, at: now, ["reason": .string(why), "bg": .double(bg)])]
+        }
+        current = nil
+        save()
+        let handler = releaseHandler
+        DispatchQueue.main.async { handler?(held, give) }
+        return [event("released", held, at: now, [
+            "give": .double(give),
+            "bg": .double(bg),
+            "change15m": change15.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null,
+            "iob": sample.iob.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null,
+            "cob": sample.cob.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null
+        ])]
     }
 }

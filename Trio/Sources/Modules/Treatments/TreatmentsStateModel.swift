@@ -108,6 +108,16 @@ extension Treatments {
         /// watch does; both stay editable and nothing is given until the button is pressed.
         var ateSize: String?
         var ateSpeed: String?
+        /// Hold the bolus until glucose is rising above its line (held meal bolus, when switched on).
+        var holdBolus: Bool = false
+        /// The switch is offered: the feature is on, there are carbs and a pump bolus to hold.
+        var canHoldBolus: Bool {
+            HeldBolusConfig.enabled && amount > 0 && carbs > 0 && !externalInsulin
+        }
+        /// Glucose it has to be above, rising, before the held bolus is given.
+        var holdBolusLine: Int {
+            Int(HeldBolusConfig.line(startBG: Double(truncating: currentBG as NSNumber)))
+        }
         /// What the size last filled in. Carbs or a bolus that differ from these were typed,
         /// and are left alone when the size or speed changes.
         var ateFilledCarbs: Decimal?
@@ -614,6 +624,11 @@ extension Treatments {
                 if carbs == filled { carbs = 0 }
                 ateFilledCarbs = nil
             }
+            // Held bolus: offered switched on for a slow meal while glucose is not rising.
+            if HeldBolusConfig.enabled {
+                let slow = (atePreset?.speedTag ?? ateSpeed) == "slow"
+                holdBolus = slow && deltaBG <= 0
+            }
             await updateForecasts()
             insulinCalculated = await calculateInsulin()
             if fills, ateSize != nil || atePresetId != nil, ateFilledCarbs != nil {
@@ -802,7 +817,28 @@ extension Treatments {
                     )
                 }
 
-                if isInsulinGiven {
+                if isInsulinGiven, holdBolus, canHoldBolus {
+                    // Approved now, given later: the same unlock as a bolus, then it waits for
+                    // glucose to rise above its line. Never more than this amount.
+                    do {
+                        guard try await unlockmanager.unlock() else { return hideModal() }
+                    } catch {
+                        await MainActor.run {
+                            self.showDeterminationFailureAlert = true
+                            self.determinationFailureMessage = parseAuthenticationError(from: error)
+                        }
+                        return
+                    }
+                    let units = Double(truncating: min(amount, maxBolus) as NSNumber)
+                    let mealName = atePreset?.name ?? (ateNewName.isEmpty ? (ateSize ?? "meal") : ateNewName)
+                    for event in HeldBolusStore.shared.hold(
+                        units: units, startBG: Double(truncating: currentBG as NSNumber), meal: mealName
+                    ) {
+                        algorithmTelemetryManager.logEvent(event)
+                    }
+                    hideModal()
+                    return
+                } else if isInsulinGiven {
                     await handleInsulin(isExternal: externalInsulin)
                 } else {
                     hideModal()

@@ -893,6 +893,19 @@ extension Treatments {
             }
 
             return Section {
+                if state.canHoldBolus, !shouldDisplayBolusProgress {
+                    Toggle(isOn: $state.holdBolus) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Hold until glucose rises")
+                            Text(
+                                "Given when glucose is rising above \(state.holdBolusLine): at most \(state.amount.description) U, less if less is needed. Dropped after 2 hours or after rescue carbs."
+                            )
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        }
+                    }
+                    .listRowBackground(Color.chart)
+                }
                 if shouldDisplayBolusProgress {
                     bolusInProgressView
                         .listRowBackground(Color.clear)
@@ -1037,6 +1050,8 @@ extension Treatments {
                 let over = NSDecimalNumber(decimal: state.iob + state.amount - state.maxIOB).doubleValue
                 bolusString += String(format: " (%.1f U over Max IOB)", over)
             }
+
+            if state.holdBolus, state.canHoldBolus { bolusString = String(localized: "Hold Bolus") }
 
             // Note: when a pump bolus is in progress, the row is rendered by `bolusInProgressView`
             // (Home-style card), so this label's in-progress branch is intentionally absent.

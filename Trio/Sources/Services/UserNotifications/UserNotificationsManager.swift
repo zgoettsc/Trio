@@ -11,6 +11,8 @@ import UserNotifications
 protocol UserNotificationsManager {
     /// Tells the phone that a later portion of a slow meal was entered as carbs.
     func postMealPortionNotice(_ text: String)
+    /// A held meal bolus was given, or could not be.
+    func postHeldBolusNotice(_ text: String)
     func getNotificationSettings(completionHandler: @escaping (UNNotificationSettings) -> Void)
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void)
     @MainActor func applySnooze(for duration: TimeInterval) async
@@ -1181,6 +1183,17 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             serviceResolver?.resolve(GarminManager.self)?.logDidNotEat(source: "notification", id: "")
         }
         removeGlucoseNotifications()
+    }
+
+    func postHeldBolusNotice(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Held meal bolus"
+        content.body = text
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "Trio.heldBolus", content: content, trigger: nil)
+        notificationCenter.add(request) { error in
+            if let error { warning(.service, "Unable to post the held bolus notice", error: error) }
+        }
     }
 
     func postMealPortionNotice(_ text: String) {

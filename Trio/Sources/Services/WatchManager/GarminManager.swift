@@ -277,6 +277,14 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
             self?.enterMealPortion(planId: planId, number: number, of: count, grams: grams, pendingAfter: pendingAfter)
         }
 
+        // A meal bolus held until glucose rises is given here.
+        HeldBolusStore.shared.lowAlertProvider = { [weak self] in
+            self?.serviceResolver.resolve(UserNotificationsManager.self)?.lowAlertActive ?? true
+        }
+        HeldBolusStore.shared.releaseHandler = { [weak self] held, units in
+            self?.giveHeldBolus(held, units: units)
+        }
+
         connectIQ?.initialize(withUrlScheme: "Trio", uiOverrideDelegate: self)
 
         restoreDevices()
@@ -2297,6 +2305,51 @@ extension BaseGarminManager {
     }
 
     /// Cancels the later portions still to come. True if there were any.
+    /// Gives a held meal bolus now that glucose is rising above its line. `units` is already the
+    /// lesser of what he approved and what is needed now; the pump's maximum bolus still applies.
+    /// Not given with the loop open or the switch off.
+    func giveHeldBolus(_ held: HeldBolusStore.Held, units: Double) {
+        guard HeldBolusConfig.enabled, settingsManager.settings.closedLoop, units > 0 else {
+            logHeldBolus(held, action: "dropped", note: "loop open or switched off")
+            return
+        }
+        let amount = min(units, held.units, Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber))
+        Task {
+            var answered = false
+            await self.apsManager.enactBolus(amount: amount, isSMB: false) { success, message in
+                guard !answered else { return }
+                answered = true
+                let shown = String(format: "%.2f", amount)
+                let text = success
+                    ? "Held bolus: \(shown) U given, glucose rising"
+                    : "Held bolus NOT given: \(message)"
+                self.logHeldBolus(held, action: success ? "given" : "failed", note: success ? "" : message, units: amount)
+                AlertStatusStore.shared.noteActivity(text)
+                DispatchQueue.main.async {
+                    _ = self.sendAlert(kind: "meal", level: 1, text: text, id: UUID().uuidString)
+                    self.serviceResolver.resolve(UserNotificationsManager.self)?.postHeldBolusNotice(text)
+                }
+            }
+        }
+    }
+
+    private func logHeldBolus(_ held: HeldBolusStore.Held, action: String, note: String, units: Double? = nil) {
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .heldBolus, timestamp: Date(), windowId: nil,
+            payload: [
+                "id": .string(held.id), "action": .string(action), "units": .double(held.units),
+                "given": units.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null, "note": .string(note), "meal": .string(held.meal)
+            ]
+        ))
+    }
+
+    /// Cancels a held meal bolus by hand. Nothing is given.
+    @discardableResult func cancelHeldBolus(source: String) -> Bool {
+        guard let event = HeldBolusStore.shared.cancel(source: source) else { return false }
+        serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(event)
+        return true
+    }
+
     @discardableResult func cancelPendingMealPortions(source: String) -> Bool {
         guard let event = MealPlanShadow.shared.cancelPending(source: source) else { return false }
         serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(event)

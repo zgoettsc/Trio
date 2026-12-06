@@ -331,6 +331,7 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.capLaterKey) private var capLater: Int = MealPlanConfig.capLaterDefault
     @AppStorage(MealPlanConfig.rescueCancelsKey) private var rescueCancels: Bool = false
     @AppStorage(MealPlanConfig.portionNoticeKey) private var portionNotice: Bool = true
+    @AppStorage(HeldBolusConfig.enabledKey) private var heldBolus: Bool = false
     @State private var pendingText: String = ""
     @AppStorage(BolusCheckConfig.enabledKey) private var bolusCheck: Bool = false
     @AppStorage(WatchConfirmConfig.modeKey) private var confirmMode: String = WatchConfirmConfig.modeDefault
@@ -392,6 +393,12 @@ struct MealPlanSettingsView: View {
                     Toggle(isOn: $suggest) { MineLabel("Offer carbs and a bolus on the watch") }
                     note(
                         "Off: an Ate label is a label only. On: after an Ate label, the watch shows the carbs for its size and the bolus this app's calculator recommends for them, the same as typing those carbs into the bolus screen. For a meal eaten 15 to 60 minutes ago the carbs are entered at that time and the bolus covers what is still on board, as the bolus screen does when you set an earlier time. Confirm on the watch to enter the carbs and give that bolus, or choose carbs only, or leave it as a label. Nothing is entered or given without that confirmation."
+                    )
+                }
+                Section(header: Text("Held Meal Bolus")) {
+                    Toggle(isOn: $heldBolus) { MineLabel("Offer to hold a meal bolus until glucose rises") }
+                    note(
+                        "Off: nothing changes. On: the bolus screen shows \"Hold until glucose rises\" when you enter carbs with a bolus (switched on for you for a slow meal while glucose is not rising). The carbs are entered at once; the bolus you approve is not given. It is given later, with nobody confirming, when glucose is above the higher of 110 and 15 over where it started, has risen 10 or more in 15 minutes, and the last reading was up. The amount is then the lesser of what you approved and what is needed at that moment (carbs on board over your ratio, plus the correction, less insulin on board), never more than Max Bolus. Not given: on a reading older than 10 minutes, with the loop open, during a low alert. Dropped: after rescue carbs, or when not given within 2 hours. One at a time. The main screen shows a banner with Cancel while it waits, and the watch and phone say when it is given."
                     )
                 }
                 Section(header: Text("Stage 3: Later Portions of Slow Meals")) {
