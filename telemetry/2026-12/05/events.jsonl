@@ -465,3 +465,4 @@
 {"kind":"mealPlanConfirmed","payload":{"bolus":false,"bolusChanged":true,"carbs":20,"carbsChanged":false,"carbsLater":0,"enteredCarbs":20,"external":false,"laterLive":false,"offeredUnits":1.65,"planId":"DA825D11-1ACE-4AD8-95DE-59813C920F54","size":"small","sizeCarbs":20,"source":"phone","speed":"normal","units":0},"timestamp":"2026-12-06T04:03:12.347Z"}
 {"kind":"foodChanged","payload":{"action":"added","meal":"Skinny Pop Kettle Popcorn","source":"phone"},"timestamp":"2026-12-06T04:03:12.349Z"}
 {"kind":"carbEntry","payload":{"carbs":20,"duringMealWindow":false,"enteredBy":"Trio","fat":0,"fpuID":null,"isFPU":false,"note":"","protein":0},"timestamp":"2026-12-06T03:17:36.426Z"}
+{"kind":"smbDelivered","payload":{"bg":146,"floorActivated":false,"insulinReq":3.1,"iob":1.8130000000000002,"minutesSinceWindowOpen":null,"units":0.6},"timestamp":"2026-12-06T04:07:07.602Z"}
