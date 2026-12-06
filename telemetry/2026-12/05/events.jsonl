@@ -474,3 +474,6 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0.25,"finished":true,"minutes":5.012248351183334,"rate":3},"timestamp":"2026-12-06T04:17:06.354Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T04:22:07.091Z"}
 {"kind":"healthLog","payload":{"bgAtLog":152,"name":"Sex","source":"watch"},"timestamp":"2026-12-06T04:28:19.000Z"}
+{"kind":"overrideStarted","payload":{"durationMinutes":180,"name":"Night Guard","overrideId":"3C28E94A-01E4-485F-9055-D8BFCD33F083","percentage":80,"targetMgdL":120},"timestamp":"2026-12-06T04:28:35.127Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":15.017676500483333,"rate":0},"timestamp":"2026-12-06T04:22:07.091Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T04:37:08.152Z"}
