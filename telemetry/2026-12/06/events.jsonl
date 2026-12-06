@@ -219,3 +219,5 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.003670082483334,"rate":0},"timestamp":"2026-12-06T15:07:05.683Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T15:17:05.905Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":83,"level":2,"night":false,"reason":"likelyLow","type":"low"},"timestamp":"2026-12-06T15:27:05.818Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.017776683966668,"rate":0},"timestamp":"2026-12-06T15:17:05.905Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T15:27:06.972Z"}
