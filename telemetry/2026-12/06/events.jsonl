@@ -225,3 +225,6 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":10.046009733283334,"rate":0},"timestamp":"2026-12-06T15:27:06.972Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T15:37:09.734Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":72,"level":2,"night":false,"reason":"repeatUnacknowledged","type":"low"},"timestamp":"2026-12-06T15:42:09.001Z"}
+{"kind":"carbEntry","payload":{"carbs":17,"duringMealWindow":false,"enteredBy":"Trio-RescueCarbs","fat":0,"fpuID":null,"isFPU":false,"note":"Rescue (watch)","protein":0},"timestamp":"2026-12-06T15:45:20.000Z"}
+{"kind":"rescueCarbsLogged","payload":{"bgAtLog":72,"carbs":17,"custom":false,"presetName":"Made Good Granola Bar","source":"watch"},"timestamp":"2026-12-06T15:45:20.000Z"}
+{"kind":"glucoseAlertSnoozed","payload":{"bg":72,"minutes":20,"source":"rescue","type":"low","until":1796573122.264755},"timestamp":"2026-12-06T15:45:22.270Z"}
