@@ -989,11 +989,19 @@ final class MealPresetStore {
     func noteUse(_ id: String, use: MealUse? = nil) {
         var list = presets
         guard let i = list.firstIndex(where: { $0.id == id || $0.shortId == id }) else { return }
-        list[i].uses += 1
         if let use {
             var log = list[i].useLog ?? []
-            log.append(use)
+            // The same meal logged again within 45 minutes (a corrected entry) is one use, not
+            // two: the later entry replaces the earlier one. (2026-12-04: one dinner counted twice.)
+            if let last = log.last, abs(use.date.timeIntervalSince(last.date)) <= 45 * 60 {
+                log[log.count - 1] = use
+            } else {
+                log.append(use)
+                list[i].uses += 1
+            }
             list[i].useLog = Array(log.suffix(MealPresetStore.keptUses))
+        } else {
+            list[i].uses += 1
         }
         presets = list
     }

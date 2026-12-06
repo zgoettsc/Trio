@@ -684,6 +684,15 @@ final class AlgorithmTelemetryFirestoreUploader {
                 (fields[key] as? [String: Any])?["stringValue"] as? String
             }
             HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
+            // Rescue foods named on Z-Score that this phone does not have: added once each, off the watch.
+            if let named = field("rescueNames") {
+                await MainActor.run {
+                    guard var settings = TrioApp.resolver.resolve(SettingsManager.self),
+                          let list = RescuePreset.importing(named, into: settings.settings.rescuePresets)
+                    else { return }
+                    settings.settings.rescuePresets = list
+                }
+            }
             // Meals named on Z-Score that this phone does not have: added once each, unstarred.
             if let named = field("mealNames") {
                 for meal in MealPresetStore.shared.importNamed(named) {

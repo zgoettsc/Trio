@@ -2149,6 +2149,7 @@ struct MealDosingEditView: View {
     @State var draft = MealPreset()
     @State var loaded = false
     @State var makeDefault = true
+    @State var askDefault = false
 
     init(mealId: String) {
         self.mealId = mealId
@@ -2171,7 +2172,8 @@ struct MealDosingEditView: View {
         return count < 26 ? String(Character(UnicodeScalar(UInt8(65 + count)))) : "S\(count + 1)"
     }
 
-    private func save() {
+    private func save(asDefault: Bool? = nil) {
+        let makeDefault = asDefault ?? self.makeDefault
         guard var meal = stored else { return }
         meal.name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MealPreset.nameLimit))
         if meal.name.isEmpty { meal.name = "Meal" }
@@ -2198,11 +2200,15 @@ struct MealDosingEditView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Toggle("Make strategy \(nextLetter) the default", isOn: $makeDefault).font(.footnote)
+                            Text("Saved as strategy \(nextLetter). You are asked whether it becomes the default.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     Button {
-                        save()
+                        // A new strategy never becomes the default without being asked
+                        // (2026-12-04: an edit made mid-meal silently became the default).
+                        if !changes.isEmpty, !inPlace { askDefault = true } else { save() }
                     } label: {
                         Text(changes.isEmpty ? "Save" : (inPlace ? "Save the dosing" : "Save as strategy \(nextLetter)"))
                             .font(.headline)
@@ -2213,6 +2219,17 @@ struct MealDosingEditView: View {
                 }
                 .padding()
                 .background(.bar)
+                .confirmationDialog(
+                    "Make strategy \(nextLetter) the default for this meal?",
+                    isPresented: $askDefault,
+                    titleVisibility: .visible
+                ) {
+                    Button("Yes, use \(nextLetter) from now on") { save(asDefault: true) }
+                    Button("No, keep \(stored?.currentLetter ?? "A") as the default") { save(asDefault: false) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("The default is what Trio fills in when you pick this meal. Either way the new strategy is saved and can be used once or made the default later.")
+                }
             }
             .onAppear {
                 if !loaded, let stored {

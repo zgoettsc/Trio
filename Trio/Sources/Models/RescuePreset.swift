@@ -77,3 +77,30 @@ struct RescuePreset: Codable, Equatable, Identifiable {
     /// RescueCarbsSheet's custom-entry path until presets are added.
     static let defaults: [RescuePreset] = []
 }
+
+extension RescuePreset {
+    /// Rescue foods named on Z-Score that this phone does not have (a JSON list of name and
+    /// carbs). Each name is added once, off the watch; one deleted here later does not come back.
+    /// Carbs are held to 5...60. Returns the list with the new ones added, or nil when nothing is new.
+    static func importing(_ json: String, into list: [RescuePreset]) -> [RescuePreset]? {
+        guard let data = json.data(using: .utf8),
+              let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else { return nil }
+        var seen = Set(UserDefaults.standard.stringArray(forKey: "RescuePreset.importedNames") ?? [])
+        var out = list
+        var added = false
+        for item in items.prefix(100) {
+            guard let raw = item["name"] as? String else { continue }
+            let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            let key = name.lowercased()
+            guard !name.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
+            guard !out.contains(where: { $0.name.lowercased() == key }) else { continue }
+            let grams = (item["carbs"] as? NSNumber)?.intValue ?? 15
+            out.append(RescuePreset(name: name, carbs: Decimal(min(max(grams, 5), 60)), starred: false))
+            added = true
+        }
+        UserDefaults.standard.set(Array(seen), forKey: "RescuePreset.importedNames")
+        return added ? out : nil
+    }
+}
