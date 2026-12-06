@@ -1199,8 +1199,13 @@ extension Home {
                 // header / glucose-bobble / pump panels down. zIndex keeps it above
                 // those panels; the banner internally handles dismissal.
                 .overlay(alignment: .top) {
-                    whyHighLowBanner
-                        .zIndex(1)
+                    // The "why am I high / low" banner is no longer shown here (owner, 2026-12-02).
+                    // In its place: later meal carbs still to come, with a cancel button.
+                    VStack(spacing: 6) {
+                        HeldBolusBanner(resolver: resolver)
+                        MealPendingBanner(resolver: resolver)
+                    }
+                    .zIndex(1)
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 8) {
@@ -1579,6 +1584,101 @@ func formatTimeRange(start: String?, end: String?) -> String {
 
 /// A dismissible banner that appears when glucose is out of range
 /// Provides quick access to AI analysis of why glucose might be high or low
+/// Shown on the main screen while a meal bolus is held until glucose rises. Cancel gives nothing.
+struct HeldBolusBanner: View {
+    let resolver: Resolver
+    @State private var askingHeld = false
+    @State private var round = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let version = round
+            if let held = HeldBolusStore.shared.current {
+                HStack(spacing: 10) {
+                    Image(systemName: "pause.circle.fill").font(.title3).foregroundColor(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Bolus held: up to \(String(format: "%.2f", held.units)) U")
+                            .font(.subheadline).fontWeight(.semibold).foregroundColor(.white)
+                        Text("Given when glucose is rising above \(Int(HeldBolusConfig.line(startBG: held.startBG)))")
+                            .font(.caption).foregroundColor(.white.opacity(0.9))
+                    }
+                    Spacer()
+                    Button { askingHeld = true } label: {
+                        Text("Cancel")
+                            .font(.caption).fontWeight(.medium)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.white.opacity(0.25))
+                            .foregroundColor(.white)
+                            .cornerRadius(16)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.insulin.opacity(0.9))
+                .cornerRadius(12)
+                .padding(.horizontal, 12)
+                .tag(version)
+                .confirmationDialog("Cancel the held bolus?", isPresented: $askingHeld, titleVisibility: .visible) {
+                    Button("Cancel it: give nothing", role: .destructive) {
+                        (resolver.resolve(GarminManager.self) as? BaseGarminManager)?.cancelHeldBolus(source: "phone")
+                        round += 1
+                    }
+                    Button("Keep it", role: .cancel) {}
+                }
+            }
+        }
+    }
+}
+
+/// Shown on the main screen while later portions of a slow meal are still to come.
+/// One tap, then a confirmation, cancels them. Hidden when nothing is pending.
+struct MealPendingBanner: View {
+    let resolver: Resolver
+    @State private var asking = false
+    @State private var round = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let pending = MealPlanShadow.shared.pending()
+            let version = round
+            if pending.live > 0 {
+                HStack(spacing: 10) {
+                    Image(systemName: "fork.knife.circle.fill").font(.title3).foregroundColor(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Slow meal: \(Int(pending.grams.rounded())) g still to come")
+                            .font(.subheadline).fontWeight(.semibold).foregroundColor(.white)
+                        Text("\(pending.live) portion\(pending.live == 1 ? "" : "s"), entered when glucose allows")
+                            .font(.caption).foregroundColor(.white.opacity(0.9))
+                    }
+                    Spacer()
+                    Button { asking = true } label: {
+                        Text("Cancel")
+                            .font(.caption).fontWeight(.medium)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.white.opacity(0.25))
+                            .foregroundColor(.white)
+                            .cornerRadius(16)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.purple.opacity(0.9))
+                .cornerRadius(12)
+                .padding(.horizontal, 12)
+                .tag(version)
+                .confirmationDialog("Cancel the later carbs of this meal?", isPresented: $asking, titleVisibility: .visible) {
+                    Button("Cancel the later carbs", role: .destructive) {
+                        (resolver.resolve(GarminManager.self) as? BaseGarminManager)?
+                            .cancelPendingMealPortions(source: "phone")
+                        round += 1
+                    }
+                    Button("Keep them", role: .cancel) {}
+                }
+            }
+        }
+    }
+}
+
 struct WhyHighLowBannerView: View {
     let currentBG: Decimal
     let bgTrend: String

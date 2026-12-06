@@ -517,6 +517,7 @@ final class AlgorithmTelemetryFirestoreUploader {
         // The medication plan set up in Z-Score is read back on the same occasion. Its own
         // failure never stops the upload.
         await syncHealth(keychain: keychain, force: false)
+        await fetchFoodEdits(keychain: keychain)
         do {
             more = try await run(files: files, keychain: keychain)
             UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
@@ -532,6 +533,47 @@ final class AlgorithmTelemetryFirestoreUploader {
         }
         if failed { return false }
         return more || again
+    }
+
+    /// Reads `users/{uid}/meta/foodEdits`: changes to saved meals made on Z-Score, each checked by
+    /// the server (the authenticator code, for anything that changes dosing) before it was put
+    /// there. Each is applied once, within this phone's own ranges and limits. At most once every
+    /// two minutes.
+    func fetchFoodEdits(keychain: Keychain) async {
+        let defaults = UserDefaults.standard
+        let lastTry = defaults.double(forKey: "MealPreset.editsLastTry")
+        guard Date().timeIntervalSince1970 - lastTry > 120 else { return }
+        defaults.set(Date().timeIntervalSince1970, forKey: "MealPreset.editsLastTry")
+        do {
+            let projectId = Self.projectId
+            guard !projectId.isEmpty else { return }
+            let user = try await signedIn(keychain: keychain, forcePassword: false)
+            guard let url = URL(
+                string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/users/\(user.uid)/meta/foodEdits"
+            ) else { return }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            request.setValue("Bearer \(user.idToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                defaults.set(status == 404 ? "none yet" : "could not read (\(status))", forKey: "MealPreset.editsStatus")
+                return
+            }
+            guard let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let fields = document["fields"] as? [String: Any],
+                  let holder = fields["json"] as? [String: Any],
+                  let json = holder["stringValue"] as? String
+            else { return }
+            let applied = MealPresetStore.shared.apply(dashboardEdits: json)
+            for item in applied {
+                FoodLog.changed(item.action, meal: item.meal, strategy: item.strategy, changes: item.changes, source: "dashboard")
+            }
+            defaults.set("read " + AlgorithmTelemetryCoding.dateFormatter.string(from: Date()), forKey: "MealPreset.editsStatus")
+        } catch {
+            defaults.set("could not reach the database", forKey: "MealPreset.editsStatus")
+        }
     }
 
     /// Reads `users/{uid}/meta/medPlan`, which Z-Score writes: one text field holding the plan.
@@ -611,6 +653,18 @@ final class AlgorithmTelemetryFirestoreUploader {
                 HealthShared.noteSent(pending)
             }
 
+            // Names given to meals on this phone ("What I ate"), for Z-Score.
+            if let ate = AteNames.shared.pending {
+                let stamp = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+                let document: [String: Any] = [
+                    "name": name,
+                    "fields": ["ateTrio": ["stringValue": ate], "ateTrioUpdated": ["stringValue": stamp]]
+                ]
+                let write: [String: Any] = ["update": document, "updateMask": ["fieldPaths": ["ateTrio", "ateTrioUpdated"]]]
+                try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
+                AteNames.shared.noteSent(ate)
+            }
+
             // 2. Read the latest copy.
             guard let url = URL(string: "https://firestore.googleapis.com/v1/" + name) else { return }
             var request = URLRequest(url: url)
@@ -642,6 +696,23 @@ final class AlgorithmTelemetryFirestoreUploader {
                 (fields[key] as? [String: Any])?["stringValue"] as? String
             }
             HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
+            // Names given to meals on Z-Score.
+            if let dash = field("ateDash") { AteNames.shared.apply(theirs: dash) }
+            // Rescue foods named on Z-Score that this phone does not have: added once each, off the watch.
+            if let named = field("rescueNames") {
+                await MainActor.run {
+                    guard var settings = TrioApp.resolver.resolve(SettingsManager.self),
+                          let list = RescuePreset.importing(named, into: settings.settings.rescuePresets)
+                    else { return }
+                    settings.settings.rescuePresets = list
+                }
+            }
+            // Meals named on Z-Score that this phone does not have: added once each, unstarred.
+            if let named = field("mealNames") {
+                for meal in MealPresetStore.shared.importNamed(named) {
+                    FoodLog.changed("added", meal: meal, source: "dashboard")
+                }
+            }
             defaults.removeObject(forKey: MedStore.statusKey)
         } catch {
             defaults.set(

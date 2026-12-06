@@ -187,7 +187,8 @@ extension BolusCalculatorConfig {
                         Text(
                             "Safety: Tough Meal mode automatically deactivates after the configured duration. It also reverts to normal limits if BG drops rapidly."
                         )
-                    }
+                    },
+                    isMine: true
                 )
 
                 SettingInputSection(

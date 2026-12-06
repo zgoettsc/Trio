@@ -530,7 +530,7 @@ extension AIInsightsConfig {
                     header: Text("Health Metrics"),
                     footer: Text("Include health data from Apple Health (activity, sleep, heart rate, HRV, workouts) when chatting with Claude. Changes apply to new conversations.")
                 ) {
-                    Toggle("Include Health Metrics", isOn: $state.chatShowHealthMetrics)
+                    Toggle(isOn: $state.chatShowHealthMetrics) { MineLabel("Include Health Metrics") }
                         .onChange(of: state.chatShowHealthMetrics) { _, _ in state.saveQuickAnalysisSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -945,19 +945,19 @@ extension AIInsightsConfig {
                     header: Text("Data to Include"),
                     footer: Text("Toggle which sections of your treatment data to include in the analysis sent to Claude.")
                 ) {
-                    Toggle("Insulin Settings (DIA, Max IOB, Max Bolus)", isOn: $state.qaShowInsulinSettings)
+                    Toggle(isOn: $state.qaShowInsulinSettings) { MineLabel("Insulin Settings (DIA, Max IOB, Max Bolus)") }
                         .onChange(of: state.qaShowInsulinSettings) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Carb Ratios", isOn: $state.qaShowCarbRatios)
+                    Toggle(isOn: $state.qaShowCarbRatios) { MineLabel("Carb Ratios") }
                         .onChange(of: state.qaShowCarbRatios) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Insulin Sensitivity Factors (ISF)", isOn: $state.qaShowISF)
+                    Toggle(isOn: $state.qaShowISF) { MineLabel("Insulin Sensitivity Factors (ISF)") }
                         .onChange(of: state.qaShowISF) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Basal Rates", isOn: $state.qaShowBasalRates)
+                    Toggle(isOn: $state.qaShowBasalRates) { MineLabel("Basal Rates") }
                         .onChange(of: state.qaShowBasalRates) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Target Glucose Ranges", isOn: $state.qaShowTargets)
+                    Toggle(isOn: $state.qaShowTargets) { MineLabel("Target Glucose Ranges") }
                         .onChange(of: state.qaShowTargets) { _, _ in state.saveQuickAnalysisSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -966,16 +966,16 @@ extension AIInsightsConfig {
                     header: Text("Statistics & History"),
                     footer: Text("Include glucose statistics and detailed treatment history.")
                 ) {
-                    Toggle("Statistics Summary", isOn: $state.qaShowStatistics)
+                    Toggle(isOn: $state.qaShowStatistics) { MineLabel("Statistics Summary") }
                         .onChange(of: state.qaShowStatistics) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Loop Data (BG, IOB, COB, Temp Basals)", isOn: $state.qaShowLoopData)
+                    Toggle(isOn: $state.qaShowLoopData) { MineLabel("Loop Data (BG, IOB, COB, Temp Basals)") }
                         .onChange(of: state.qaShowLoopData) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Carb Entries", isOn: $state.qaShowCarbEntries)
+                    Toggle(isOn: $state.qaShowCarbEntries) { MineLabel("Carb Entries") }
                         .onChange(of: state.qaShowCarbEntries) { _, _ in state.saveQuickAnalysisSettings() }
 
-                    Toggle("Bolus History", isOn: $state.qaShowBolusHistory)
+                    Toggle(isOn: $state.qaShowBolusHistory) { MineLabel("Bolus History") }
                         .onChange(of: state.qaShowBolusHistory) { _, _ in state.saveQuickAnalysisSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -984,7 +984,7 @@ extension AIInsightsConfig {
                     header: Text("Health Metrics"),
                     footer: Text("Include health data from Apple Health (activity, sleep, heart rate, HRV, workouts). Configure which data types are enabled in Settings > Apple Health.")
                 ) {
-                    Toggle("Include Health Metrics", isOn: $state.qaShowHealthMetrics)
+                    Toggle(isOn: $state.qaShowHealthMetrics) { MineLabel("Include Health Metrics") }
                         .onChange(of: state.qaShowHealthMetrics) { _, _ in state.saveQuickAnalysisSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -1052,19 +1052,19 @@ extension AIInsightsConfig {
                     header: Text("Data to Include"),
                     footer: Text("Toggle which sections of your treatment data to include in the report sent to Claude.")
                 ) {
-                    Toggle("Insulin Settings (DIA, Max IOB, Max Bolus)", isOn: $state.drShowInsulinSettings)
+                    Toggle(isOn: $state.drShowInsulinSettings) { MineLabel("Insulin Settings (DIA, Max IOB, Max Bolus)") }
                         .onChange(of: state.drShowInsulinSettings) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Carb Ratios", isOn: $state.drShowCarbRatios)
+                    Toggle(isOn: $state.drShowCarbRatios) { MineLabel("Carb Ratios") }
                         .onChange(of: state.drShowCarbRatios) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Insulin Sensitivity Factors (ISF)", isOn: $state.drShowISF)
+                    Toggle(isOn: $state.drShowISF) { MineLabel("Insulin Sensitivity Factors (ISF)") }
                         .onChange(of: state.drShowISF) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Basal Rates", isOn: $state.drShowBasalRates)
+                    Toggle(isOn: $state.drShowBasalRates) { MineLabel("Basal Rates") }
                         .onChange(of: state.drShowBasalRates) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Target Glucose Ranges", isOn: $state.drShowTargets)
+                    Toggle(isOn: $state.drShowTargets) { MineLabel("Target Glucose Ranges") }
                         .onChange(of: state.drShowTargets) { _, _ in state.saveDoctorReportSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -1073,16 +1073,16 @@ extension AIInsightsConfig {
                     header: Text("Statistics & History"),
                     footer: Text("Include glucose statistics and detailed treatment history.")
                 ) {
-                    Toggle("Multi-Timeframe Statistics", isOn: $state.drShowStatistics)
+                    Toggle(isOn: $state.drShowStatistics) { MineLabel("Multi-Timeframe Statistics") }
                         .onChange(of: state.drShowStatistics) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Loop Data (BG, IOB, COB, Temp Basals)", isOn: $state.drShowLoopData)
+                    Toggle(isOn: $state.drShowLoopData) { MineLabel("Loop Data (BG, IOB, COB, Temp Basals)") }
                         .onChange(of: state.drShowLoopData) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Carb Entries", isOn: $state.drShowCarbEntries)
+                    Toggle(isOn: $state.drShowCarbEntries) { MineLabel("Carb Entries") }
                         .onChange(of: state.drShowCarbEntries) { _, _ in state.saveDoctorReportSettings() }
 
-                    Toggle("Bolus History", isOn: $state.drShowBolusHistory)
+                    Toggle(isOn: $state.drShowBolusHistory) { MineLabel("Bolus History") }
                         .onChange(of: state.drShowBolusHistory) { _, _ in state.saveDoctorReportSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -1091,7 +1091,7 @@ extension AIInsightsConfig {
                     header: Text("Health Metrics"),
                     footer: Text("Include health data from Apple Health (activity, sleep, heart rate, HRV, workouts). Configure which data types are enabled in Settings > Apple Health.")
                 ) {
-                    Toggle("Include Health Metrics", isOn: $state.drShowHealthMetrics)
+                    Toggle(isOn: $state.drShowHealthMetrics) { MineLabel("Include Health Metrics") }
                         .onChange(of: state.drShowHealthMetrics) { _, _ in state.saveDoctorReportSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -1233,7 +1233,7 @@ extension AIInsightsConfig {
                     header: Text("Health Metrics"),
                     footer: Text("Include recent health data (activity, sleep, heart rate, HRV, workouts) to help identify lifestyle factors affecting your glucose.")
                 ) {
-                    Toggle("Include Health Metrics", isOn: $state.whlShowHealthMetrics)
+                    Toggle(isOn: $state.whlShowHealthMetrics) { MineLabel("Include Health Metrics") }
                         .onChange(of: state.whlShowHealthMetrics) { _, _ in state.saveWhyHighLowSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -1691,6 +1691,22 @@ extension AIInsightsConfig {
 
         /// Optional callback when user accepts the carb estimate (for integration with bolus calculator)
         var onAcceptCarbs: ((Decimal) -> Void)?
+        /// From the treatment page: a saved meal can be chosen in place of the estimate, or the
+        /// photo kept with no number taken from it.
+        var onPickMeal: ((MealPreset) -> Void)?
+        var onKeepPhotoOnly: (() -> Void)?
+        /// What was added to or taken off the photo's estimate with the quick buttons.
+        @State private var carbAdjustment: Decimal = 0
+
+        /// A saved meal whose name appears in what the photo was said to show.
+        private func savedMealMatch(_ result: CarbEstimateResult) -> MealPreset? {
+            let text = (result.items.map(\.name).joined(separator: " ") + " " + (result.notes ?? "") + " " + state.foodDescription)
+                .lowercased()
+            return MealPresetStore.shared.all.first { meal in
+                let name = meal.name.lowercased().trimmingCharacters(in: .whitespaces)
+                return name.count >= 4 && text.contains(name)
+            }
+        }
 
         var body: some View {
             ScrollView {
@@ -1990,19 +2006,67 @@ extension AIInsightsConfig {
                 // Action buttons
                 if let onAccept = onAcceptCarbs {
                     // From bolus calculator - button to use carbs
+                    // A saved meal the description names: its own dosing is offered first.
+                    if let onPickMeal, let match = savedMealMatch(result) {
+                        Button(action: {
+                            onPickMeal(match)
+                            dismiss()
+                        }) {
+                            VStack(spacing: 2) {
+                                Label("Use \(match.name)", systemImage: "star.fill")
+                                Text("looks like your saved meal · strategy \(match.currentLetter)")
+                                    .font(.caption)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(8)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
+                    // Your number: the estimate is only where it starts. Both are kept.
+                    let mine = result.totalCarbs + carbAdjustment
+                    VStack(spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Your number")
+                                Text("photo said \(NSDecimalNumber(decimal: result.totalCarbs).intValue) g")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(NSDecimalNumber(decimal: max(mine, 0)).intValue) g").font(.title2.bold())
+                        }
+                        HStack(spacing: 8) {
+                            ForEach([-10, -5, 5, 10], id: \.self) { step in
+                                Button(step > 0 ? "+\(step)" : "\(step)") {
+                                    if result.totalCarbs + carbAdjustment + Decimal(step) >= 0 { carbAdjustment += Decimal(step) }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+
                     Button(action: {
-                        onAccept(result.totalCarbs)
+                        onAccept(max(mine, 0))
                         dismiss()
                     }) {
                         HStack {
                             Image(systemName: "checkmark.circle.fill")
-                            Text("Use \(NSDecimalNumber(decimal: result.totalCarbs).intValue)g in Calculator")
+                            Text("Use \(NSDecimalNumber(decimal: max(mine, 0)).intValue) g")
                         }
                         .frame(maxWidth: .infinity)
                         .padding()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
+
+                    if let onKeepPhotoOnly {
+                        Button("Only keep the photo") {
+                            onKeepPhotoOnly()
+                            dismiss()
+                        }
+                        .font(.subheadline)
+                    }
                 } else {
                     // Standalone mode - show carbs prominently with copy option
                     VStack(spacing: 12) {
@@ -3235,16 +3299,16 @@ extension AIInsightsConfig {
                     header: Text("Recommendations to Include"),
                     footer: Text("Choose which profile settings Claude-o-Tune should analyze and recommend changes for.")
                 ) {
-                    Toggle("Pattern Analysis", isOn: $state.cotIncludePatternAnalysis)
+                    Toggle(isOn: $state.cotIncludePatternAnalysis) { MineLabel("Pattern Analysis") }
                         .onChange(of: state.cotIncludePatternAnalysis) { _, _ in state.saveClaudeOTuneSettings() }
 
-                    Toggle("Basal Rate Recommendations", isOn: $state.cotIncludeBasalRecommendations)
+                    Toggle(isOn: $state.cotIncludeBasalRecommendations) { MineLabel("Basal Rate Recommendations") }
                         .onChange(of: state.cotIncludeBasalRecommendations) { _, _ in state.saveClaudeOTuneSettings() }
 
-                    Toggle("ISF Recommendations", isOn: $state.cotIncludeISFRecommendations)
+                    Toggle(isOn: $state.cotIncludeISFRecommendations) { MineLabel("ISF Recommendations") }
                         .onChange(of: state.cotIncludeISFRecommendations) { _, _ in state.saveClaudeOTuneSettings() }
 
-                    Toggle("Carb Ratio Recommendations", isOn: $state.cotIncludeCRRecommendations)
+                    Toggle(isOn: $state.cotIncludeCRRecommendations) { MineLabel("Carb Ratio Recommendations") }
                         .onChange(of: state.cotIncludeCRRecommendations) { _, _ in state.saveClaudeOTuneSettings() }
                 }
                 .listRowBackground(Color.chart)
@@ -3277,7 +3341,7 @@ extension AIInsightsConfig {
                     header: Text("Health Metrics"),
                     footer: Text("Include health data from Apple Health (activity, sleep, heart rate, HRV, workouts) to improve pattern detection and lifestyle correlation analysis.")
                 ) {
-                    Toggle("Include Health Metrics", isOn: $state.cotIncludeHealthMetrics)
+                    Toggle(isOn: $state.cotIncludeHealthMetrics) { MineLabel("Include Health Metrics") }
                         .onChange(of: state.cotIncludeHealthMetrics) { _, _ in state.saveClaudeOTuneSettings() }
                 }
                 .listRowBackground(Color.chart)

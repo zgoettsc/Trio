@@ -25,6 +25,16 @@ struct RescueCarbsSheet: View {
 
     private let resolver: Resolver = TrioApp.resolver
 
+    /// From the Rescue tab of the treatment page: opens on this food or this amount.
+    let initialPreset: RescuePreset?
+    let initialCarbs: Decimal?
+    @State private var appliedInitial = false
+
+    init(initialPreset: RescuePreset? = nil, initialCarbs: Decimal? = nil) {
+        self.initialPreset = initialPreset
+        self.initialCarbs = initialCarbs
+    }
+
     @State private var step: Step = .picker
     @State private var pickedPreset: RescuePreset?
     @State private var carbsText: String = ""
@@ -56,6 +66,20 @@ struct RescueCarbsSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(appState.trioBackgroundColor(for: colorScheme))
+            .onAppear {
+                guard !appliedInitial else { return }
+                appliedInitial = true
+                if let initialPreset {
+                    select(preset: initialPreset)
+                } else if let initialCarbs {
+                    pickedPreset = nil
+                    carbsText = format(initialCarbs)
+                    fatText = ""
+                    proteinText = ""
+                    entryDate = Date()
+                    step = .confirm
+                }
+            }
             .navigationTitle(step == .picker ? "Rescue" : "Confirm rescue")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

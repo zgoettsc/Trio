@@ -150,7 +150,7 @@ extension SmartSenseConfig {
                     exportSection
                 }
             }
-            .scrollContentBackground(.hidden)
+            .trioSettingsBackground()
             .navigationTitle("Smart Sense")
             .navigationBarTitleDisplayMode(.automatic)
             .onAppear {

@@ -9,6 +9,7 @@ extension History.RootView {
                 Spacer()
                 filterFutureEntriesButton
             }
+            MealLabelRows()
             if !carbEntryStored.isEmpty {
                 ForEach(carbEntryStored.filter({ !showFutureEntries ? $0.date ?? Date() <= Date() : true })) { item in
                     mealView(item)
@@ -112,6 +113,35 @@ extension History.RootView {
             )
             .tint(!state.settingsManager.settings.useFPUconversion && meal.isFPU ? Color(.systemGray4) : Color.blue)
             .disabled(!state.settingsManager.settings.useFPUconversion && meal.isFPU)
+        }
+    }
+}
+
+/// The Ate and "didn't eat" labels of the last 48 hours, newest first, with swipe to delete.
+/// A label is a marker only; carbs entered for the same meal are their own rows below.
+struct MealLabelRows: View {
+    @ObservedObject private var store = WatchLabelStore.shared
+
+    var body: some View {
+        ForEach(store.labels.sorted { $0.date > $1.date }) { label in
+            HStack {
+                Image(systemName: "tag.fill").foregroundColor(Color.purple)
+                Text("Label")
+                Text(label.text)
+                MineDot()
+                Spacer()
+                Text(Formatter.dateFormatter.string(from: label.date))
+            }
+            .swipeActions {
+                Button("Delete", systemImage: "trash.fill", role: .none) {
+                    WatchLabelStore.shared.delete(label)
+                }.tint(.red)
+            }
+            .contextMenu {
+                Button("Delete", systemImage: "trash.fill", role: .destructive) {
+                    WatchLabelStore.shared.delete(label)
+                }
+            }
         }
     }
 }
