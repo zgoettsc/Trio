@@ -365,3 +365,7 @@
 {"kind":"glucoseAlertSnoozed","payload":{"bg":64,"minutes":20,"source":"rescue","type":"low","until":1796516589.1314878},"timestamp":"2026-12-06T00:03:09.133Z"}
 {"kind":"rescueHold","payload":{"bg":64,"endAbove":150,"live":true,"minutes":75,"rescueAt":1796515386.384273,"state":"holding","until":1796519886.384273},"timestamp":"2026-12-06T00:03:09.193Z"}
 {"kind":"glucoseAlertSent","payload":{"bg":52,"level":3,"night":false,"reason":"stillFalling","type":"low"},"timestamp":"2026-12-06T00:07:05.962Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":9.94059079885,"rate":0},"timestamp":"2026-12-05T23:57:10.415Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":120,"rate":0},"timestamp":"2026-12-06T00:07:06.854Z"}
+{"kind":"glucoseAlertSent","payload":{"id":"7AC278D3-223B-4E42-881E-809A00753D1A","type":"watchSeen"},"timestamp":"2026-12-06T00:07:14.470Z"}
+{"kind":"glucoseAlertSnoozed","payload":{"bg":52,"minutes":20,"source":"openedTrio","type":"low","until":1796516989.3184562},"timestamp":"2026-12-06T00:09:49.320Z"}
