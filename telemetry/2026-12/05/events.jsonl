@@ -438,3 +438,7 @@
 {"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":4.9910909156,"rate":0},"timestamp":"2026-12-06T03:17:06.667Z"}
 {"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.35},"timestamp":"2026-12-06T03:22:06.135Z"}
 {"kind":"smbDelivered","payload":{"bg":86,"floorActivated":false,"insulinReq":0.67,"iob":-0.16699999999999998,"minutesSinceWindowOpen":null,"units":0.3},"timestamp":"2026-12-06T03:27:07.324Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0,"finished":true,"minutes":5.0346961995,"rate":0.35},"timestamp":"2026-12-06T03:22:06.135Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":2.2},"timestamp":"2026-12-06T03:27:08.219Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.15,"finished":true,"minutes":4.9949930489,"rate":2.2},"timestamp":"2026-12-06T03:27:08.219Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.45},"timestamp":"2026-12-06T03:32:07.921Z"}
