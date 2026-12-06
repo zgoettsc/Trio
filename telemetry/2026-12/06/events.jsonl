@@ -172,3 +172,6 @@
 {"kind":"healthLog","payload":{"bgAtLog":102,"item":"mx5gofr6-8y7fc8","name":"Took Vitamin D","source":"watch"},"timestamp":"2026-12-06T13:22:30.000Z"}
 {"kind":"healthLog","payload":{"bgAtLog":102,"item":"mx5gpvkb-pjj0nk","name":"Took 10x Health Multivitamin","source":"watch"},"timestamp":"2026-12-06T13:22:30.000Z"}
 {"kind":"smbDelivered","payload":{"bg":102,"floorActivated":false,"insulinReq":0.13999999999999999,"iob":0.05500000000000001,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-12-06T13:27:06.305Z"}
+{"kind":"pumpTempBasal","payload":{"deliveredUnits":0.15,"finished":true,"minutes":9.992109032466667,"rate":1},"timestamp":"2026-12-06T13:17:07.291Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":1.35},"timestamp":"2026-12-06T13:27:06.819Z"}
+{"kind":"smbDelivered","payload":{"bg":103,"floorActivated":false,"insulinReq":0.19,"iob":0.14300000000000002,"minutesSinceWindowOpen":null,"units":0.05},"timestamp":"2026-12-06T13:32:08.179Z"}
