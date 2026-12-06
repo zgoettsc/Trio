@@ -1211,6 +1211,12 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         DispatchQueue.main.async {
             guard !id.isEmpty, id == self.pendingWatchAlertID else { return }
             self.pendingWatchAlertID = nil
+            // Shown on the watch: a low alert is then repeated less (see LowAlertPolicy.repeats).
+            if self.lowAlertState.active, self.lowAlertState.seen != true {
+                var low = self.lowAlertState
+                low.seen = true
+                self.lowAlertState = low
+            }
             self.notificationCenter
                 .removePendingNotificationRequests(withIdentifiers: [self.pendingWatchAlertIdentifier])
             self.logAlertTelemetry(kind: .glucoseAlertSent, payload: [
@@ -2033,6 +2039,11 @@ struct LowAlertState: Codable, Equatable {
     var currentLevel: Int?
     /// The hold-off was started by logging rescue carbs, so they are given time to work.
     var carbsHold: Bool?
+    /// Glucose and time of the last low alert sent, and whether the watch showed it. They decide
+    /// whether an alert not yet acknowledged is repeated.
+    var alertValue: Int?
+    var alertAt: Date?
+    var seen: Bool?
 }
 
 enum LowAlertReason: String {
@@ -2170,13 +2181,50 @@ enum LowAlertPolicy {
 
     /// Decides whether this reading warrants a low alert, and updates `state`.
     ///
-    /// - Before acknowledging: each level alerts when first reached; levels 2 and 3 repeat on
-    ///   every new reading until acknowledged; level 1 alerts once.
+    /// - Before acknowledging: each level alerts when first reached; levels 2 and 3 repeat as
+    ///   `repeats` allows until acknowledged; level 1 alerts once.
     /// - After acknowledging: quiet, except for a further fall of `config.step` below the
     ///   acknowledged value (or below the low limit, whichever is lower), and a check at the end
     ///   of the hold-off for "still low and not rising".
     /// - At night: only below `NightConfig.lowLine`, and only while still falling or not recovering.
     static func evaluate(
+        state: inout LowAlertState,
+        config: LowAlertConfig,
+        readings r: LowReadings,
+        lowLine: Int,
+        night: Bool,
+        token: String,
+        now: Date
+    ) -> LowAlertDecision? {
+        let decision = decide(
+            state: &state, config: config, readings: r, lowLine: lowLine, night: night, token: token, now: now
+        )
+        if decision != nil {
+            state.alertValue = r.g0
+            state.alertAt = now
+            state.seen = false
+        }
+        return decision
+    }
+
+    /// A fall of this much since the last alert is news worth repeating.
+    static let repeatFall = 5
+    /// Under the low limit, an alert the watch has shown is repeated after this long without recovery.
+    static let repeatSeenAfter: TimeInterval = 15 * 60
+
+    /// Whether an alert not yet acknowledged is said again on this reading.
+    /// At or above the low limit: only after a further fall (2026-12-05: repeated at 73 and flat,
+    /// five minutes after the first). Under it: every reading until a device has shown it; once
+    /// shown, only after a further fall or `repeatSeenAfter` without recovery.
+    static func repeats(state: LowAlertState, g0: Int, lowLine: Int, now: Date) -> Bool {
+        let fell = state.alertValue.map { g0 <= $0 - repeatFall } ?? true
+        if fell { return true }
+        if g0 >= lowLine { return false }
+        guard state.seen ?? false else { return true }
+        return state.alertAt.map { now.timeIntervalSince($0) >= repeatSeenAfter } ?? true
+    }
+
+    private static func decide(
         state: inout LowAlertState,
         config: LowAlertConfig,
         readings r: LowReadings,
@@ -2257,6 +2305,7 @@ enum LowAlertPolicy {
                 if let g1 = r.g1, r.g0 >= g1 + risingBy, r.g0 >= urgentLine {
                     return nil
                 }
+                guard repeats(state: state, g0: r.g0, lowLine: lowLine, now: now) else { return nil }
                 state.lastAlertToken = token
                 // Worded for what this reading shows, not for the worst moment of the low.
                 return LowAlertDecision(level: current.level, reason: .repeatUnacknowledged)
