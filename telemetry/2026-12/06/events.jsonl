@@ -1,0 +1,2 @@
+{"kind":"smbDelivered","payload":{"bg":135,"floorActivated":false,"insulinReq":0.44000000000000006,"iob":0.835,"minutesSinceWindowOpen":null,"units":0.2},"timestamp":"2026-12-06T06:02:08.253Z"}
+{"kind":"pumpTempBasal","payload":{"finished":false,"minutes":30,"rate":0.35},"timestamp":"2026-12-06T06:02:08.750Z"}
