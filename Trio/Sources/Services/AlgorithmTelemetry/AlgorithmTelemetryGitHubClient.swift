@@ -653,6 +653,18 @@ final class AlgorithmTelemetryFirestoreUploader {
                 HealthShared.noteSent(pending)
             }
 
+            // Names given to meals on this phone ("What I ate"), for Z-Score.
+            if let ate = AteNames.shared.pending {
+                let stamp = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+                let document: [String: Any] = [
+                    "name": name,
+                    "fields": ["ateTrio": ["stringValue": ate], "ateTrioUpdated": ["stringValue": stamp]]
+                ]
+                let write: [String: Any] = ["update": document, "updateMask": ["fieldPaths": ["ateTrio", "ateTrioUpdated"]]]
+                try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
+                AteNames.shared.noteSent(ate)
+            }
+
             // 2. Read the latest copy.
             guard let url = URL(string: "https://firestore.googleapis.com/v1/" + name) else { return }
             var request = URLRequest(url: url)
@@ -684,6 +696,8 @@ final class AlgorithmTelemetryFirestoreUploader {
                 (fields[key] as? [String: Any])?["stringValue"] as? String
             }
             HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
+            // Names given to meals on Z-Score.
+            if let dash = field("ateDash") { AteNames.shared.apply(theirs: dash) }
             // Rescue foods named on Z-Score that this phone does not have: added once each, off the watch.
             if let named = field("rescueNames") {
                 await MainActor.run {

@@ -1842,3 +1842,96 @@ final class HeldBolusStore {
         ])]
     }
 }
+
+// MARK: - What I ate: names for meals, shared with Z-Score
+
+/// What one meal was, or why it has no name. Keyed by the minute of the meal's first carb entry,
+/// the same key Z-Score uses, so a name given in either place shows in both.
+struct AteMark: Codable, Equatable {
+    /// The name, when it has one.
+    var n: String?
+    /// "hidden" (not a meal), "forgot" (stop asking) or "none" (a name taken back).
+    var s: String?
+    /// When it was set, in milliseconds: the newer of two marks for a meal stands.
+    var t: Double
+}
+
+final class AteNames {
+    static let shared = AteNames()
+
+    private static let mineKey = "AteNames.mine"
+    private static let theirsKey = "AteNames.theirs"
+    private static let pendingKey = "AteNames.pending"
+    private let lock = NSLock()
+    /// Set on this phone, and what Z-Score last sent.
+    private var mine: [String: AteMark]
+    private var theirs: [String: AteMark]
+
+    private static func read(_ key: String) -> [String: AteMark] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let map = try? JSONDecoder().decode([String: AteMark].self, from: data) else { return [:] }
+        return map
+    }
+
+    private init() {
+        mine = Self.read(Self.mineKey)
+        theirs = Self.read(Self.theirsKey)
+    }
+
+    static func key(_ date: Date) -> Int { Int((date.timeIntervalSince1970 / 60).rounded()) }
+
+    private func text(_ map: [String: AteMark]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(map)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    /// Names a meal, or marks it as not a meal or not remembered. `name` nil with `state` "none" takes a name back.
+    func mark(key: Int, name: String?, state: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        mine[String(key)] = AteMark(n: name, s: state, t: Date().timeIntervalSince1970 * 1000)
+        // Three weeks is kept: older meals are no longer asked about anywhere.
+        let oldest = Self.key(Date().addingTimeInterval(-21 * 86400))
+        mine = mine.filter { (Int($0.key) ?? 0) >= oldest }
+        UserDefaults.standard.set(try? JSONEncoder().encode(mine), forKey: Self.mineKey)
+        UserDefaults.standard.set(true, forKey: Self.pendingKey)
+    }
+
+    /// The mark that stands for a meal: the newest of this phone's and Z-Score's, within a minute of the key.
+    func mark(for key: Int) -> AteMark? {
+        lock.lock()
+        defer { lock.unlock() }
+        var best: AteMark?
+        for k in [key, key - 1, key + 1] {
+            for found in [mine[String(k)], theirs[String(k)]] {
+                if let found, found.t >= (best?.t ?? -1) { best = found }
+            }
+        }
+        return best
+    }
+
+    /// This phone's marks as text for the shared record, when something has changed since it was sent.
+    var pending: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return UserDefaults.standard.bool(forKey: Self.pendingKey) ? text(mine) : nil
+    }
+
+    func noteSent(_ sent: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if text(mine) == sent { UserDefaults.standard.set(false, forKey: Self.pendingKey) }
+    }
+
+    /// What Z-Score holds, read from the shared record.
+    func apply(theirs json: String) {
+        guard let data = json.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: AteMark].self, from: data) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard map != theirs else { return }
+        theirs = map
+        UserDefaults.standard.set(try? JSONEncoder().encode(map), forKey: Self.theirsKey)
+    }
+}

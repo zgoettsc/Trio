@@ -32,6 +32,9 @@ extension Treatments {
 
         @State private var tab: TreatmentTab = .meal
         @State private var showSavedMeals = false
+        @State private var showWhatIAte = false
+        /// Meals of the last three days still waiting for a name.
+        @State private var ateToName = 0
         @State private var mealPageId: String?
         @State private var newMealMode = false
         @State private var rescuePick: RescuePick?
@@ -731,6 +734,13 @@ extension Treatments {
             .sheet(isPresented: $showRescueAdd) {
                 RescuePresetEditSheet(preset: nil) { saveRescue($0) }
             }
+            .sheet(isPresented: $showWhatIAte, onDismiss: {
+                state.reloadAtePresets()
+                Task { ateToName = await countToName() }
+            }) {
+                WhatIAteView()
+            }
+            .task { ateToName = await countToName() }
             .sheet(isPresented: $showSavedMeals, onDismiss: { state.reloadAtePresets() }) {
                 SavedMealsSheet { meal in
                     state.ateStrategyOnce = nil
@@ -1227,9 +1237,48 @@ extension Treatments {
 
         /// The Meal tab: a saved meal (starred chips, or the whole list), or a new one by size and
         /// speed, with a photo for either.
+        /// How many meals of the last three days have no name yet.
+        private func countToName() async -> Int {
+            let meals = await AteLoader.load()
+            return meals.filter { meal in
+                guard let mark = AteNames.shared.mark(for: meal.key) else { return meal.ownName == nil }
+                if let name = mark.n, !name.isEmpty { return false }
+                if mark.s == "hidden" || mark.s == "forgot" { return false }
+                return meal.ownName == nil
+            }.count
+        }
+
+        private var whatIAteRow: some View {
+            Button {
+                showWhatIAte = true
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("What I ate").font(.subheadline).fontWeight(.semibold).foregroundStyle(Color.primary)
+                        Text(
+                            ateToName == 0 ? "everything has a name"
+                                : ateToName == 1 ? "1 meal to name" : "\(ateToName) meals to name"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(ateToName == 0 ? Color.secondary : Color.purple)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(ateToName == 0 ? Color(.tertiarySystemFill) : Color.purple.opacity(0.18))
+                )
+            }
+            .buttonStyle(.borderless)
+        }
+
         private var mealSection: some View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
+                    whatIAteRow
                     if presetsOn {
                         if !state.atePresets.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -2237,5 +2286,621 @@ struct MealDosingEditView: View {
                     loaded = true
                 }
             }
+    }
+}
+
+// MARK: - What I ate
+
+/// One meal as it was eaten: carb entries less than 45 minutes apart count as one, with the
+/// boluses given around them and a watch label if there was one. The same rule as Z-Score's
+/// "What I ate", so both list the same meals under the same key.
+struct AteMeal: Identifiable, Equatable {
+    let key: Int
+    let date: Date
+    let end: Date
+    let carbs: Double
+    let bolus: Double
+    /// "medium, normal" from the watch label, when there was one.
+    let label: String?
+    /// A name it already has without being asked: a note on the carbs, or the saved meal it was dosed as.
+    let ownName: String?
+    let trace: [MealReading]
+    let startBG: Double?
+    let peak: Double?
+    let low: Double?
+    let minutesAbove: Int
+    /// Less than two hours of glucose after it yet.
+    let measuring: Bool
+
+    var id: Int { key }
+
+    static func == (a: AteMeal, b: AteMeal) -> Bool { a.key == b.key && a.carbs == b.carbs && a.trace.count == b.trace.count }
+
+    var what: String {
+        if let label { return label.prefix(1).uppercased() + label.dropFirst() }
+        return carbs > 0 ? "\(Int(carbs.rounded())) g carbs" : "No carbs entered"
+    }
+
+    var entered: String {
+        var parts: [String] = []
+        if carbs > 0 { parts.append("\(Int(carbs.rounded())) g") }
+        if bolus > 0 { parts.append(String(format: "%.2f U", bolus)) }
+        return parts.isEmpty ? "nothing entered" : parts.joined(separator: " and ")
+    }
+}
+
+enum AteLoader {
+    private static let skipNotes = ["rescue", "estimator edit", "ate label", "slow meal"]
+
+    /// "M normal" as the watch label store keeps it, spelled out.
+    private static func spelled(_ text: String) -> String? {
+        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let size = ["S": "small", "M": "medium", "L": "large"][parts[0]] else { return nil }
+        return "\(size), \(parts[1])"
+    }
+
+    /// The meals of the last `days` days, newest first.
+    static func load(days: Int = 3) async -> [AteMeal] {
+        let now = Date()
+        let since = now.addingTimeInterval(-Double(days) * 86400)
+        let context = CoreDataStack.shared.newTaskContext()
+
+        var entries: [(date: Date, carbs: Double, note: String)] = []
+        if let results = try? await CoreDataStack.shared.fetchEntitiesAsync(
+            ofType: CarbEntryStored.self,
+            onContext: context,
+            predicate: NSPredicate(format: "date >= %@ AND isFPU == NO AND carbs > 0", since as NSDate),
+            key: "date",
+            ascending: true
+        ) {
+            entries = await context.perform { () -> [(date: Date, carbs: Double, note: String)] in
+                guard let rows = results as? [CarbEntryStored] else { return [] }
+                var out: [(date: Date, carbs: Double, note: String)] = []
+                for row in rows {
+                    guard let date = row.date, !row.isRescueCarbs else { continue }
+                    let note = row.note ?? ""
+                    if note.lowercased().hasPrefix("rescue") { continue }
+                    out.append((date: date, carbs: row.carbs, note: note))
+                }
+                return out
+            }
+        }
+
+        var boluses: [(date: Date, units: Double)] = []
+        if let results = try? await CoreDataStack.shared.fetchEntitiesAsync(
+            ofType: PumpEventStored.self,
+            onContext: context,
+            predicate: NSPredicate(format: "timestamp >= %@ AND bolus != nil", since.addingTimeInterval(-1800) as NSDate),
+            key: "timestamp",
+            ascending: true
+        ) {
+            boluses = await context.perform { () -> [(date: Date, units: Double)] in
+                guard let rows = results as? [PumpEventStored] else { return [] }
+                var out: [(date: Date, units: Double)] = []
+                for row in rows {
+                    guard let date = row.timestamp, let bolus = row.bolus, !bolus.isSMB, let amount = bolus.amount else { continue }
+                    out.append((date: date, units: amount.doubleValue))
+                }
+                return out
+            }
+        }
+
+        let readings = await MealGlucose.load(since: since.addingTimeInterval(-3600))
+        let labels = await MainActor.run { WatchLabelStore.shared.labels.filter { $0.text != "no food" && $0.date >= since } }
+        let saved = MealPresetStore.shared.all
+
+        // Carb entries less than 45 minutes after the last one join its meal.
+        var groups: [(start: Date, end: Date, carbs: Double, note: String?)] = []
+        for entry in entries {
+            let trimmed = entry.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            let name: String? = trimmed.isEmpty || skipNotes.contains(where: { lower.hasPrefix($0) }) ? nil : trimmed
+            if let last = groups.last, entry.date.timeIntervalSince(last.end) <= 45 * 60 {
+                groups[groups.count - 1] = (start: last.start, end: entry.date, carbs: last.carbs + entry.carbs, note: last.note ?? name)
+            } else {
+                groups.append((start: entry.date, end: entry.date, carbs: entry.carbs, note: name))
+            }
+        }
+        // A watch label with no carbs entered is a meal too.
+        for label in labels {
+            let covered = groups.contains { label.date >= $0.start.addingTimeInterval(-45 * 60) && label.date <= $0.end.addingTimeInterval(45 * 60) }
+            if !covered { groups.append((start: label.date, end: label.date, carbs: 0, note: nil)) }
+        }
+        groups.sort { $0.start < $1.start }
+
+        var out: [AteMeal] = []
+        for (index, group) in groups.enumerated() {
+            let near = { (date: Date) -> Bool in
+                date >= group.start.addingTimeInterval(-45 * 60) && date <= group.end.addingTimeInterval(45 * 60)
+            }
+            // Results cover the 8 hours after, or up to the next meal.
+            var limit = min(group.start.addingTimeInterval(8 * 3600), now)
+            if index + 1 < groups.count { limit = min(limit, groups[index + 1].start) }
+            let after = readings.filter { $0.date >= group.start && $0.date <= limit }
+            let trace = readings.filter { $0.date >= group.start.addingTimeInterval(-30 * 60) && $0.date <= group.start.addingTimeInterval(4 * 3600) }
+            let start = readings
+                .filter { abs($0.date.timeIntervalSince(group.start)) <= 20 * 60 }
+                .min { abs($0.date.timeIntervalSince(group.start)) < abs($1.date.timeIntervalSince(group.start)) }
+            let lowest = after.map(\.value).min()
+            let label = labels.first { near($0.date) }
+            let dosedAs = saved.first { meal in (meal.useLog ?? []).contains { near($0.date) } }
+            let own = boluses.filter { $0.date >= group.start.addingTimeInterval(-30 * 60) && $0.date <= group.end.addingTimeInterval(60 * 60) }
+            out.append(AteMeal(
+                key: AteNames.key(group.start),
+                date: group.start,
+                end: group.end,
+                carbs: group.carbs,
+                bolus: own.reduce(0) { $0 + $1.units },
+                label: label.flatMap { spelled($0.text) },
+                ownName: group.note ?? dosedAs?.name,
+                trace: trace,
+                startBG: start?.value,
+                peak: after.map(\.value).max(),
+                low: lowest.flatMap { $0 < 70 ? $0 : nil },
+                minutesAbove: after.filter { $0.value > 180 }.count * 5,
+                measuring: (after.last?.date ?? group.start) < group.start.addingTimeInterval(2 * 3600)
+            ))
+        }
+        return out.reversed()
+    }
+
+    /// Sends names given here to Z-Score and reads the ones given there.
+    static func sync() async {
+        await AlgorithmTelemetryFirestoreUploader.shared.syncHealth(keychain: BaseKeychain(), force: true)
+    }
+}
+
+/// The small glucose trace on a "What I ate" row: half an hour before to four hours after,
+/// with a mark at the meal and a dotted line at 180.
+struct AteSpark: View {
+    let meal: AteMeal
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let x = { (date: Date) -> CGFloat in
+                CGFloat((date.timeIntervalSince(meal.date) + 1800) / (4.5 * 3600)) * w
+            }
+            let y = { (value: Double) -> CGFloat in
+                h - CGFloat((min(max(value, 40), 260) - 40) / 220) * h
+            }
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: y(180)))
+                    path.addLine(to: CGPoint(x: w, y: y(180)))
+                }
+                .stroke(Color.secondary.opacity(0.6), style: StrokeStyle(lineWidth: 0.8, dash: [2, 2]))
+                Path { path in
+                    path.move(to: CGPoint(x: x(meal.date), y: 0))
+                    path.addLine(to: CGPoint(x: x(meal.date), y: h))
+                }
+                .stroke(Color.orange, lineWidth: 1)
+                Path { path in
+                    for (index, reading) in meal.trace.enumerated() {
+                        let point = CGPoint(x: x(reading.date), y: y(reading.value))
+                        if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                }
+                .stroke(meal.low != nil ? Color.red : Color.primary, lineWidth: 1.6)
+            }
+        }
+        .frame(width: 64, height: 30)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One meal on the "What I ate" lists: when, what was entered, how it went.
+struct AteRow: View {
+    let meal: AteMeal
+    let title: String
+    let dim: Bool
+
+    private func tag(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.caption2).fontWeight(.semibold)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(color.opacity(0.22))
+            .foregroundStyle(color)
+            .clipShape(Capsule())
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(meal.date.formatted(date: .omitted, time: .shortened) + (meal.label != nil ? " · watch" : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.body).fontWeight(.semibold).foregroundStyle(dim ? Color.secondary : Color.primary)
+                Text(meal.entered + (title == meal.what || meal.label == nil ? "" : " · " + (meal.label ?? "")))
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    if let peak = meal.peak {
+                        tag(meal.measuring ? "\(Int(peak)) so far" : "peak \(Int(peak))", peak > 180 ? .purple : .gray)
+                    }
+                    if let low = meal.low {
+                        tag("low \(Int(low))", .red)
+                    } else if meal.minutesAbove > 0 {
+                        tag("\(meal.minutesAbove) min above 180", .purple)
+                    } else if meal.peak != nil, !meal.measuring {
+                        tag("in range", .green)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            Spacer(minLength: 4)
+            AteSpark(meal: meal)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Meal tab > What I ate: every meal still waiting for a name, and the ones already named.
+/// Naming a meal here or on Z-Score clears it in both.
+struct WhatIAteView: View {
+    @Environment(\.dismiss) var dismiss
+    @State var meals: [AteMeal] = []
+    @State var loaded = false
+    @State var tab = 0
+    @State var picking: AteMeal?
+    /// Bumped when a mark changes, so the lists are worked out again.
+    @State var round = 0
+    @State var lastNamed: (key: Int, text: String)?
+
+    /// The name a meal has, and why it has none: "hidden", "forgot" or nil.
+    private func standing(_ meal: AteMeal) -> (name: String?, state: String?) {
+        guard let mark = AteNames.shared.mark(for: meal.key) else { return (meal.ownName, nil) }
+        if let name = mark.n, !name.isEmpty { return (name, nil) }
+        if mark.s == "hidden" || mark.s == "forgot" { return (nil, mark.s) }
+        return (meal.ownName, nil)
+    }
+
+    private var toName: [AteMeal] {
+        _ = round
+        return meals.filter { let s = standing($0); return s.name == nil && s.state == nil }
+    }
+
+    private var named: [AteMeal] {
+        _ = round
+        return meals.filter { let s = standing($0); return s.name != nil || s.state == "forgot" }
+    }
+
+    private func day(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "Today" }
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        return date.formatted(.dateTime.weekday(.wide))
+    }
+
+    private func byDay(_ list: [AteMeal]) -> [(day: String, meals: [AteMeal])] {
+        var out: [(day: String, meals: [AteMeal])] = []
+        for meal in list {
+            let name = day(meal.date)
+            if let last = out.last, last.day == name {
+                out[out.count - 1].meals.append(meal)
+            } else {
+                out.append((day: name, meals: [meal]))
+            }
+        }
+        return out
+    }
+
+    private func reload() async {
+        meals = await AteLoader.load()
+        loaded = true
+        await AteLoader.sync()
+        round += 1
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("", selection: $tab) {
+                        Text(toName.isEmpty ? "To name" : "To name · \(toName.count)").tag(0)
+                        Text("Named").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+
+                let list = tab == 0 ? toName : named
+                if list.isEmpty {
+                    Section {
+                        Text(
+                            !loaded ? "Loading…"
+                                : tab == 0 ? "Nothing to name. Every meal of the last three days has a name."
+                                : "Nothing named in the last three days."
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+                    .listRowBackground(Color.chart)
+                }
+                ForEach(byDay(list), id: \.day) { group in
+                    Section(header: Text(group.day)) {
+                        ForEach(group.meals) { meal in
+                            let s = standing(meal)
+                            Button {
+                                picking = meal
+                            } label: {
+                                AteRow(
+                                    meal: meal,
+                                    title: s.name ?? (s.state == "forgot" ? "Not remembered" : meal.what),
+                                    dim: s.state == "forgot"
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .listRowBackground(Color.chart)
+                }
+                Section(
+                    footer: Text(
+                        tab == 0
+                            ? "Everything eaten in the last three days that has no name yet, newest first. Tap one to say what it was. The same list as \"to name\" on Z-Score: naming it in either place clears it in both."
+                            : "Tap a meal to change what it was."
+                    )
+                ) {}
+            }
+            .scrollContentBackground(.hidden)
+            .trioSettingsBackground()
+            .navigationTitle("What I ate")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let last = lastNamed {
+                    HStack {
+                        Text(last.text).font(.subheadline).foregroundStyle(.white)
+                        Spacer()
+                        Button("Undo") {
+                            AteNames.shared.mark(key: last.key, name: nil, state: "none")
+                            lastNamed = nil
+                            round += 1
+                            Task { await AteLoader.sync() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(Color.green.opacity(0.85))
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .padding(.horizontal, 12).padding(.bottom, 6)
+                }
+            }
+            .sheet(item: $picking) { meal in
+                WhatWasItView(meal: meal, current: standing(meal).name) { text in
+                    round += 1
+                    lastNamed = (key: meal.key, text: text)
+                    let key = meal.key
+                    Task {
+                        await AteLoader.sync()
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                        if lastNamed?.key == key { lastNamed = nil }
+                    }
+                }
+            }
+            .task { await reload() }
+        }
+    }
+}
+
+/// "What was it?": pick something eaten before, or give a new name. A new name becomes a saved
+/// meal with what was entered this time.
+struct WhatWasItView: View {
+    let meal: AteMeal
+    let current: String?
+    /// Called with a line saying what was done, after the mark is set.
+    let onDone: (String) -> Void
+
+    @Environment(\.dismiss) var dismiss
+    @State var search = ""
+    @State var saved: [MealPreset] = MealPresetStore.shared.all
+
+    init(meal: AteMeal, current: String?, onDone: @escaping (String) -> Void) {
+        self.meal = meal
+        self.current = current
+        self.onDone = onDone
+    }
+
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func shown(_ list: [MealPreset]) -> [MealPreset] {
+        let q = query.lowercased()
+        return q.isEmpty ? list : list.filter { $0.name.lowercased().contains(q) }
+    }
+
+    private func byName(_ a: MealPreset, _ b: MealPreset) -> Bool {
+        a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+    }
+
+    /// Minutes into the day, for "eaten around this time before".
+    private func minutes(_ date: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+    }
+
+    /// Saved meals eaten within 90 minutes of this time of day before, most often first.
+    private var aroundNow: [MealPreset] {
+        let at = minutes(meal.date)
+        let counted: [(meal: MealPreset, count: Int)] = shown(saved).compactMap { one in
+            let count = (one.useLog ?? []).filter { use in
+                let gap = abs(minutes(use.date) - at)
+                return min(gap, 1440 - gap) <= 90 && abs(use.date.timeIntervalSince(meal.date)) > 3600
+            }.count
+            return count > 0 ? (meal: one, count: count) : nil
+        }
+        return counted.sorted { $0.count > $1.count }.prefix(3).map(\.meal)
+    }
+
+    private var starred: [MealPreset] { shown(saved.filter(\.starred)).sorted(by: byName) }
+
+    private func letter(_ one: MealPreset) -> String {
+        guard let first = one.name.trimmingCharacters(in: .whitespaces).uppercased().first, first.isLetter else { return "#" }
+        return String(first)
+    }
+
+    private var groups: [(letter: String, meals: [MealPreset])] {
+        Dictionary(grouping: shown(saved), by: letter)
+            .map { (letter: $0.key, meals: $0.value.sorted(by: byName)) }
+            .sorted { a, b in a.letter == "#" ? false : (b.letter == "#" ? true : a.letter < b.letter) }
+    }
+
+    private var isNew: Bool {
+        !query.isEmpty && !saved.contains { $0.name.lowercased() == query.lowercased() }
+    }
+
+    private func used(_ one: MealPreset) -> String {
+        let count = max(one.uses, (one.useLog ?? []).count)
+        return count == 0 ? "not eaten yet" : count == 1 ? "eaten once" : "eaten \(count) times"
+    }
+
+    private func finish(_ text: String) {
+        dismiss()
+        onDone(text)
+    }
+
+    private func choose(_ one: MealPreset) {
+        AteNames.shared.mark(key: meal.key, name: one.name, state: nil)
+        finish("\(meal.date.formatted(date: .omitted, time: .shortened)) is \(one.name)")
+    }
+
+    /// A new name: saved as a meal, unstarred, with what was entered this time as its dosing.
+    private func makeNew() {
+        let name = String(query.prefix(MealPreset.nameLimit))
+        var made = MealPreset()
+        made.name = name
+        made.starred = false
+        made.portions = 0
+        let size = meal.label?.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespaces) }
+        let speed = meal.label?.split(separator: ",").last.map { String($0).trimmingCharacters(in: .whitespaces) }
+        let bySize = ["small": 20, "medium": 40, "large": 60]
+        let grams = meal.carbs > 0 ? Int(meal.carbs.rounded()) : (size.flatMap { bySize[$0] } ?? 15)
+        made.carbsNow = min(max(grams, 5), 150)
+        if let size, bySize[size] != nil { made.size = size }
+        if let speed, ["fast", "normal", "slow"].contains(speed) { made.speed = speed }
+        MealPresetStore.shared.save(made)
+        FoodLog.changed("added", meal: made, source: "named")
+        AteNames.shared.mark(key: meal.key, name: name, state: nil)
+        finish("\(meal.date.formatted(date: .omitted, time: .shortened)) is \(name), a new meal")
+    }
+
+    private func row(_ one: MealPreset) -> some View {
+        Button { choose(one) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: one.starred ? "star.fill" : "fork.knife")
+                    .foregroundStyle(one.starred ? Color.yellow : Color.secondary)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(one.name).foregroundStyle(Color.primary).lineLimit(1)
+                    Text(used(one)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let current, current.lowercased() == one.name.lowercased() {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                }
+            }
+        }
+    }
+
+    private func letterHeader(_ one: String) -> some View {
+        Text(one == groups.first?.letter ? "All meals: \(one)" : one).id("ate-letter-" + one)
+    }
+
+    private func letterIndex(_ proxy: ScrollViewProxy) -> some View {
+        let letters = groups.map(\.letter)
+        return VStack(spacing: 2) {
+            ForEach(letters, id: \.self) { one in
+                Text(one)
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 22, height: 16)
+            }
+        }
+        .padding(.vertical, 6)
+        .background(Color.chart.opacity(0.85))
+        .clipShape(Capsule())
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0).onChanged { value in
+                guard !letters.isEmpty else { return }
+                let at = Int((value.location.y - 6) / 18)
+                proxy.scrollTo("ate-letter-" + letters[min(max(at, 0), letters.count - 1)], anchor: .top)
+            }
+        )
+        .padding(.trailing, 2)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                List {
+                    Section {
+                        AteRow(meal: meal, title: meal.what, dim: false)
+                    }
+                    .listRowBackground(Color.chart)
+
+                    if isNew {
+                        Section(
+                            footer: Text("Saved as a meal with what you entered this time (\(meal.entered)). It shows on Z-Score too.")
+                        ) {
+                            Button { makeNew() } label: {
+                                Label("New meal: \"\(query)\"", systemImage: "plus.circle.fill")
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                        .listRowBackground(Color.chart)
+                    }
+                    if !aroundNow.isEmpty {
+                        Section(header: Text("Eaten around this time before")) { ForEach(aroundNow) { row($0) } }
+                            .listRowBackground(Color.chart)
+                    }
+                    if !starred.isEmpty {
+                        Section(header: Text("Starred")) { ForEach(starred) { row($0) } }
+                            .listRowBackground(Color.chart)
+                    }
+                    ForEach(groups, id: \.letter) { group in
+                        Section(header: letterHeader(group.letter)) {
+                            ForEach(group.meals) { row($0) }
+                        }
+                        .listRowBackground(Color.chart)
+                    }
+                    Section(
+                        footer: Text("Type or say a name in the search field: it filters your meals as you go, and offers to save a new one when none matches.")
+                    ) {
+                        Button {
+                            AteNames.shared.mark(key: meal.key, name: nil, state: "hidden")
+                            finish("\(meal.date.formatted(date: .omitted, time: .shortened)) removed: not a meal")
+                        } label: {
+                            Label("Not a meal", systemImage: "xmark.circle").foregroundStyle(Color.primary)
+                        }
+                        Button {
+                            AteNames.shared.mark(key: meal.key, name: nil, state: "forgot")
+                            finish("\(meal.date.formatted(date: .omitted, time: .shortened)) marked as not remembered")
+                        } label: {
+                            Label("I don't remember", systemImage: "questionmark.circle").foregroundStyle(Color.primary)
+                        }
+                    }
+                    .listRowBackground(Color.chart)
+                }
+                .scrollContentBackground(.hidden)
+                .overlay(alignment: .trailing) {
+                    if groups.count > 1 { letterIndex(proxy) }
+                }
+            }
+            .searchable(
+                text: $search,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search, or say or type a new name"
+            )
+            .trioSettingsBackground()
+            .navigationTitle("What was it?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+            }
+        }
     }
 }
