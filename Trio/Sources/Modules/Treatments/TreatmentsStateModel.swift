@@ -704,10 +704,10 @@ extension Treatments {
                 photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: Double(truncating: carbs as NSNumber)
             )]
             MealPresetStore.shared.save(meal)
+            // Always recorded at the time it was eaten, like the carbs and the label, never at the
+            // time it was typed in: a meal logged afterwards belongs to when it was eaten.
             algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
-                kind: .foodChanged, timestamp: Date(), windowId: nil,
-                // `ateAt`: when it was eaten, which is earlier than now for a meal logged afterwards,
-                // so Z-Score can put the name on the right meal.
+                kind: .foodChanged, timestamp: date, windowId: nil,
                 payload: [
                     "action": .string("added"), "meal": .string(meal.name), "source": .string("phone"),
                     "ateAt": .double(date.timeIntervalSince1970)
@@ -772,7 +772,7 @@ extension Treatments {
                     ))
                     MealPresetStore.shared.photoLog = log
                     algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
-                        kind: .foodChanged, timestamp: Date(), windowId: nil,
+                        kind: .foodChanged, timestamp: date, windowId: nil,
                         payload: [
                             "action": .string("photo"), "meal": .string(mealName),
                             "photoGrams": .double(photoGrams), "enteredGrams": .double(total)
