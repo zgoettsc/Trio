@@ -2359,7 +2359,11 @@ enum AteLoader {
                 for row in rows {
                     guard let date = row.date, !row.isRescueCarbs else { continue }
                     let note = row.note ?? ""
-                    if note.lowercased().hasPrefix("rescue") { continue }
+                    let lower = note.trimmingCharacters(in: .whitespaces).lowercased()
+                    if lower.hasPrefix("rescue") { continue }
+                    // The later portions of a slow meal are entered by Trio, not eaten then:
+                    // they belong to the meal they were planned for and are never a meal of their own.
+                    if lower.hasPrefix("slow meal") { continue }
                     out.append((date: date, carbs: row.carbs, note: note))
                 }
                 return out
