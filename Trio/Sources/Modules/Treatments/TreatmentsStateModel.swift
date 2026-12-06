@@ -682,7 +682,7 @@ extension Treatments {
             let name = ateNewName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard atePresetId == nil, !name.isEmpty, carbs > 0 else { return }
             var meal = MealPreset()
-            meal.name = String(name.prefix(24))
+            meal.name = String(name.prefix(MealPreset.nameLimit))
             meal.starred = false
             meal.portions = 0
             meal.size = ateSize

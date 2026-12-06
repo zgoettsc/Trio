@@ -712,6 +712,9 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     var size: String?
     var speed: String?
 
+    /// Longest meal name kept (it was 24 until 2026-12-05, which cut real names short).
+    static let nameLimit = 80
+
     /// The size tag: as set, or the size whose grams are nearest to this meal's carbs in all.
     var sizeTag: String {
         if let size, ["small", "medium", "large"].contains(size) { return size }
@@ -1026,10 +1029,19 @@ final class MealPresetStore {
         var added: [MealPreset] = []
         for item in items.prefix(200) {
             guard let raw = item["name"] as? String else { continue }
-            let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+            let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MealPreset.nameLimit))
             let key = name.lowercased()
             guard !name.isEmpty, !seen.contains(key) else { continue }
             seen.insert(key)
+            // A name that was cut at 24 letters before the limit was raised gets its full name back.
+            if name.count > 24,
+               let cut = list.firstIndex(where: { $0.name.count == 24 && key.hasPrefix($0.name.lowercased()) })
+            {
+                list[cut].name = name
+                list[cut].updatedAt = Date()
+                added.append(list[cut])
+                continue
+            }
             guard !list.contains(where: { $0.name.lowercased() == key }) else { continue }
             var meal = MealPreset()
             meal.name = name
@@ -1076,7 +1088,7 @@ final class MealPresetStore {
                 guard let sent = edit["meal"] as? [String: Any],
                       let rawName = sent["name"] as? String
                 else { continue }
-                let name = String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+                let name = String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MealPreset.nameLimit))
                 guard !name.isEmpty else { continue }
                 let existing = find(mealId)
                 var draft = existing ?? MealPreset()
@@ -1117,7 +1129,7 @@ final class MealPresetStore {
             case "label":
                 guard var meal = find(mealId) else { continue }
                 if let name = edit["name"] as? String, !name.trimmingCharacters(in: .whitespaces).isEmpty {
-                    meal.name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+                    meal.name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MealPreset.nameLimit))
                 }
                 if let starred = edit["starred"] as? Bool { meal.starred = starred }
                 if let size = tag("size", ["small", "medium", "large"]) { meal.size = size }

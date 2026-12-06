@@ -2173,7 +2173,7 @@ struct MealDosingEditView: View {
 
     private func save() {
         guard var meal = stored else { return }
-        meal.name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        meal.name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(MealPreset.nameLimit))
         if meal.name.isEmpty { meal.name = "Meal" }
         meal.starred = draft.starred
         meal.size = draft.size
