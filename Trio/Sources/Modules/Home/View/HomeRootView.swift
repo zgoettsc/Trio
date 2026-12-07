@@ -1599,7 +1599,7 @@ struct HeldBolusBanner: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Bolus held: up to \(String(format: "%.2f", held.units)) U")
                             .font(.subheadline).fontWeight(.semibold).foregroundColor(.white)
-                        Text("Given when glucose is rising above \(Int(HeldBolusConfig.line(startBG: held.startBG)))")
+                        Text("Given when glucose is rising above \(Int(HeldBolusConfig.line(startBG: held.startBG))). No automatic boluses until then.")
                             .font(.caption).foregroundColor(.white.opacity(0.9))
                     }
                     Spacer()

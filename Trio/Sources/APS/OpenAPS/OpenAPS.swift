@@ -597,6 +597,12 @@ final class OpenAPS {
             )
             let rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
 
+            // A meal bolus held until glucose rises: no automatic boluses while it waits, or the
+            // loop gives the meal's insulin itself and the held bolus then lands on top of it
+            // (2026-12-06: 3.3 U automatic in 25 minutes, then 0.8 U released, 77 mg/dL an hour later).
+            // Temp basals still follow glucose, within Max Basal.
+            let heldBolusHoldsSMBs = HeldBolusConfig.enabled && HeldBolusStore.shared.current != nil
+
             // Compute tough meal state from persisted settings
             let trioSettings = self.storage.retrieve(OpenAPS.Trio.settings, as: TrioSettings.self) ?? TrioSettings()
             var toughMealActive = false
@@ -653,7 +659,7 @@ final class OpenAPS {
                 duration: activeOverrides.first?.duration?.decimalValue ?? 0,
                 unlimited: isOverrideIndefinite,
                 overrideTarget: overrideTargetBG,
-                smbIsOff: disableSMBs || rescueHoldsSMBs,
+                smbIsOff: disableSMBs || rescueHoldsSMBs || heldBolusHoldsSMBs,
                 advancedSettings: activeOverrides.first?.advancedSettings ?? false,
                 isfAndCr: activeOverrides.first?.isfAndCr ?? false,
                 isf: activeOverrides.first?.isf ?? false,

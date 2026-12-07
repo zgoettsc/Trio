@@ -800,6 +800,31 @@ extension Treatments {
                 let isFatPresent = fat > 0
                 let isProteinPresent = protein > 0
 
+                // A bolus to be held is approved and put on hold BEFORE the carbs are saved. While it
+                // is held the loop gives no automatic boluses (OpenAPS.swift), and the hold has to
+                // exist before the loop first sees the carbs. (2026-12-06: the hold was made 45 s
+                // after the carbs, and the loop gave 3.3 U for them in the next 25 minutes.)
+                var heldHere = false
+                if isInsulinGiven, holdBolus, canHoldBolus {
+                    do {
+                        guard try await unlockmanager.unlock() else { return hideModal() }
+                    } catch {
+                        await MainActor.run {
+                            self.showDeterminationFailureAlert = true
+                            self.determinationFailureMessage = parseAuthenticationError(from: error)
+                        }
+                        return
+                    }
+                    let units = Double(truncating: min(amount, maxBolus) as NSNumber)
+                    let mealName = atePreset?.name ?? (ateNewName.isEmpty ? (ateSize ?? "meal") : ateNewName)
+                    for event in HeldBolusStore.shared.hold(
+                        units: units, startBG: Double(truncating: currentBG as NSNumber), meal: mealName
+                    ) {
+                        algorithmTelemetryManager.logEvent(event)
+                    }
+                    heldHere = true
+                }
+
                 if isCarbsPresent || isFatPresent || isProteinPresent {
                     await saveMeal()
                 }
@@ -822,25 +847,8 @@ extension Treatments {
                     )
                 }
 
-                if isInsulinGiven, holdBolus, canHoldBolus {
-                    // Approved now, given later: the same unlock as a bolus, then it waits for
-                    // glucose to rise above its line. Never more than this amount.
-                    do {
-                        guard try await unlockmanager.unlock() else { return hideModal() }
-                    } catch {
-                        await MainActor.run {
-                            self.showDeterminationFailureAlert = true
-                            self.determinationFailureMessage = parseAuthenticationError(from: error)
-                        }
-                        return
-                    }
-                    let units = Double(truncating: min(amount, maxBolus) as NSNumber)
-                    let mealName = atePreset?.name ?? (ateNewName.isEmpty ? (ateSize ?? "meal") : ateNewName)
-                    for event in HeldBolusStore.shared.hold(
-                        units: units, startBG: Double(truncating: currentBG as NSNumber), meal: mealName
-                    ) {
-                        algorithmTelemetryManager.logEvent(event)
-                    }
+                if heldHere {
+                    // Approved above and waiting: nothing is given now.
                     hideModal()
                     return
                 } else if isInsulinGiven {

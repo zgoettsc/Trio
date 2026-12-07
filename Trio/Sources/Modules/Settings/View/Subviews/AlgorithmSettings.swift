@@ -146,7 +146,7 @@ struct HeldBolusSettingsView: View {
                 Section {
                     Toggle(isOn: $enabled) { MineLabel("Offer to hold a meal bolus until glucose rises") }
                     note(
-                        "Off: nothing changes. On: the bolus screen shows \"Hold until glucose rises\" when you enter carbs with a bolus. The carbs are entered at once; the bolus you approve is not given. It is given later, with nobody confirming, when the rule below is met. The amount is then the lesser of what you approved and what is needed at that moment (carbs on board over your ratio, plus the correction, less insulin on board), never more than Max Bolus."
+                        "Off: nothing changes. On: the bolus screen shows \"Hold until glucose rises\" when you enter carbs with a bolus. The carbs are entered at once; the bolus you approve is not given, and Trio gives no automatic boluses while it waits (temp basals still follow glucose). It is given later, with nobody confirming, when the rule below is met. The amount is then the lesser of what you approved and what is needed at that moment (carbs on board over your ratio, plus the correction, less insulin on board), never more than Max Bolus."
                     )
                     Toggle(isOn: $preselect) { MineLabel("Switch it on for me for a slow meal while glucose is not rising") }
                     note("Off: the switch on the bolus screen always starts off and you choose each time.")
