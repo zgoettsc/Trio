@@ -20,6 +20,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case userBolus        // manual bolus initiated through the Trio bolus screen
     case externalBolus    // user-recorded "external" insulin administered outside Trio
     case carbEntry        // every local carb/fat/protein entry, regardless of meal window
+    case carbEntryRemoved // a carb entry deleted or moved in History; stamped with the entry's own time
     case overrideStarted  // user enabled an override profile (percentage / target shift)
     case overrideCancelled
     case tempTargetStarted

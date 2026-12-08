@@ -429,6 +429,9 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
         taskContext.transactionAuthor = "deleteCarbs"
 
         var carbEntryFromCoreData: CarbEntryStored?
+        // What is being removed, for the record: Z-Score otherwise keeps showing an entry that
+        // was deleted or moved in History (an edit is a removal and a new entry).
+        var removed: (date: Date, carbs: Double, isFPU: Bool)?
 
         await taskContext.perform {
             do {
@@ -436,6 +439,9 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
                 guard let carbEntry = carbEntryFromCoreData else {
                     debugPrint("Carb entry for batch delete not found. \(DebuggingIdentifiers.failed)")
                     return
+                }
+                if let date = carbEntry.date {
+                    removed = (date: date, carbs: carbEntry.carbs, isFPU: carbEntry.isFPU)
                 }
 
                 // entry has fpuID
@@ -474,6 +480,16 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
             } catch {
                 debugPrint("\(DebuggingIdentifiers.failed) Error deleting carb entry: \(error)")
             }
+        }
+        if let removed, !removed.isFPU, removed.carbs > 0 {
+            var payload: [String: AlgorithmTelemetryJSONValue] = [:]
+            payload["carbs"] = .double(removed.carbs)
+            algorithmTelemetryManager?.logEvent(AlgorithmTelemetryEvent(
+                kind: .carbEntryRemoved,
+                timestamp: removed.date,
+                windowId: settings.settings.mealWindowId,
+                payload: payload
+            ))
         }
     }
 
