@@ -14,6 +14,9 @@ extension Treatments {
         }
 
         @FocusState private var focusedField: FocusedField?
+        /// The new meal's name field. It has no toolbar of its own, so the keyboard is put away
+        /// by Done (on the keyboard and beside the field), by picking a size or speed, or by scrolling.
+        @FocusState private var ateNameFocused: Bool
 
         let resolver: Resolver
 
@@ -349,6 +352,7 @@ extension Treatments {
                 if !pushed {
                     Button {
                         pushed = true
+                        state.dateTouched = true
                     } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
                         .padding(.trailing, 5)
                 } else {
@@ -662,6 +666,7 @@ extension Treatments {
                         }
                     }
                     .listSectionSpacing(sectionSpacing)
+                    .scrollDismissesKeyboard(.immediately)
                 }
                 .blur(radius: state.isAwaitingDeterminationResult ? 5 : 0)
 
@@ -686,6 +691,15 @@ extension Treatments {
                 // Rescue is a tab now; the stock "Presets" and the older "Meals" buttons are gone:
                 // a meal is one thing, the saved meals on the Meal tab.
             })
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                // A page left open while the phone was away: the time moves up to now unless
+                // it was set by hand, and the suggestion is worked out again for it.
+                state.freshenDate()
+                Task { @MainActor in
+                    await state.updateForecasts()
+                    state.insulinCalculated = await state.calculateInsulin()
+                }
+            }
             .onAppear {
                 configureView {
                     state.isActive = true
@@ -1358,9 +1372,19 @@ extension Treatments {
                         ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
                         ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
                         if presetsOn {
-                            TextField("Name it to save it (optional)", text: $state.ateNewName)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.subheadline)
+                            HStack {
+                                TextField("Name it to save it (optional)", text: $state.ateNewName)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.subheadline)
+                                    .focused($ateNameFocused)
+                                    .submitLabel(.done)
+                                    .onSubmit { ateNameFocused = false }
+                                if ateNameFocused {
+                                    Button("Done") { ateNameFocused = false }
+                                        .buttonStyle(.borderless)
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
                         }
                     }
                     Text(ateSummary)
@@ -1368,6 +1392,8 @@ extension Treatments {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
+                .onChange(of: state.ateSize) { _, _ in ateNameFocused = false }
+                .onChange(of: state.ateSpeed) { _, _ in ateNameFocused = false }
                 .onChange(of: state.atePresetId) { _, _ in
                     Task { await state.ateSelectionChanged() }
                 }

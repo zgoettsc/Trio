@@ -100,7 +100,20 @@ extension Treatments {
         var note: String = ""
 
         var date = Date()
-        let defaultDate = Date()
+        var defaultDate = Date()
+        /// True once the time was set by hand (or by picking a detected meal). Until then the
+        /// entry's time is "now", however long the page has been open: on 2026-12-08 a page left
+        /// open since 9:29 am saved a 12:47 pm lunch at 9:29, so Trio saw the bolus and no carbs.
+        var dateTouched = false
+
+        /// Brings an untouched time up to now. Called when the app comes back to the front and
+        /// again just before saving.
+        func freshenDate() {
+            guard !dateTouched, abs(date.timeIntervalSinceNow) > 30 else { return }
+            let now = Date()
+            date = now
+            defaultDate = now
+        }
 
         /// "Ate" label chosen on this screen: small / medium / large and fast / normal / slow.
         /// Saved as a label at the entry's time. With stage 2 on (Meal Sizes and Slow Meals)
@@ -722,6 +735,7 @@ extension Treatments {
                 debug(.bolusState, "invokeTreatmentsTask fired")
                 await MainActor.run {
                     self.addButtonPressed = true
+                    self.freshenDate()
                 }
 
                 // "Ate" label: recorded at the entry's time, whatever else is entered. A size is
@@ -1113,6 +1127,7 @@ extension Treatments {
             fat = Decimal(meal.fat)
             protein = Decimal(meal.protein)
             date = meal.detectedAt
+            dateTouched = true
             selectedMealID = meal.id
         }
 
