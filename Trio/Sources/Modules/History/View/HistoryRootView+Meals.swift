@@ -74,6 +74,13 @@ extension History.RootView {
                 }
             }
         }
+        // A tap opens the editor too; it was only behind a swipe or a long press.
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard state.settingsManager.settings.useFPUconversion || !meal.isFPU else { return }
+            state.carbEntryToEdit = meal
+            state.showCarbEntryEditor = true
+        }
         .contextMenu {
             Button(
                 "Delete",
