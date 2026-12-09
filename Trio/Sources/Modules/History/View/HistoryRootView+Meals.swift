@@ -128,6 +128,14 @@ extension History.RootView {
 /// A label is a marker only; carbs entered for the same meal are their own rows below.
 struct MealLabelRows: View {
     @ObservedObject private var store = WatchLabelStore.shared
+    /// The label whose time is being changed, and the time picked for it.
+    @State private var editing: WatchLabel?
+    @State private var editedDate = Date()
+
+    private func edit(_ label: WatchLabel) {
+        editedDate = label.date
+        editing = label
+    }
 
     var body: some View {
         ForEach(store.labels.sorted { $0.date > $1.date }) { label in
@@ -139,16 +147,69 @@ struct MealLabelRows: View {
                 Spacer()
                 Text(Formatter.dateFormatter.string(from: label.date))
             }
+            .contentShape(Rectangle())
+            .onTapGesture { edit(label) }
             .swipeActions {
                 Button("Delete", systemImage: "trash.fill", role: .none) {
                     WatchLabelStore.shared.delete(label)
                 }.tint(.red)
+                Button("Edit", systemImage: "pencil", role: .none) {
+                    edit(label)
+                }.tint(.blue)
             }
             .contextMenu {
                 Button("Delete", systemImage: "trash.fill", role: .destructive) {
                     WatchLabelStore.shared.delete(label)
                 }
+                Button("Edit", systemImage: "pencil") { edit(label) }
+            }
+            // One sheet per row, shown only by the row being edited.
+            .sheet(isPresented: Binding(
+                get: { editing?.id == label.id },
+                set: { if !$0 { editing = nil } }
+            )) {
+                labelEditor(label)
             }
         }
+    }
+
+    private func labelEditor(_ label: WatchLabel) -> some View {
+            NavigationView {
+                Form {
+                    Section(
+                        header: Text("When it was eaten"),
+                        footer: Text(
+                            "Moves the label only. Carbs and insulin for the meal are their own entries; change a carb entry's time from its own row."
+                        )
+                    ) {
+                        DatePicker(
+                            "Time",
+                            selection: $editedDate,
+                            in: ...Date(),
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                    }
+                    Section {
+                        HStack {
+                            Text("Label")
+                            Spacer()
+                            Text(label.text).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .navigationTitle("Edit label")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { editing = nil }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Save") {
+                            WatchLabelStore.shared.move(label, to: editedDate)
+                            editing = nil
+                        }
+                    }
+                }
+            }
     }
 }

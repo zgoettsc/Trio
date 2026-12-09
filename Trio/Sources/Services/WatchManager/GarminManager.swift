@@ -2585,6 +2585,32 @@ final class WatchLabelStore: ObservableObject {
         ))
     }
 
+    /// Moves a label to the time the meal was really eaten (History, Meals). Only the marker
+    /// moves; carbs and insulin are their own entries. The record notes the move so Z-Score
+    /// shows the label at its new time.
+    func move(_ label: WatchLabel, to date: Date) {
+        guard abs(date.timeIntervalSince(label.date)) >= 30 else { return }
+        DispatchQueue.main.async {
+            var updated = self.labels.filter { $0.id != label.id }
+            updated.append(WatchLabel(id: label.id, date: date, text: label.text, planId: label.planId))
+            self.labels = updated
+            if let data = try? JSONEncoder().encode(updated) {
+                UserDefaults.standard.set(data, forKey: self.defaultsKey)
+            }
+        }
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "labelAt": .double(label.date.timeIntervalSince1970),
+            "movedTo": .double(date.timeIntervalSince1970)
+        ]
+        if let plan = label.planId { payload["planId"] = .string(plan) }
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .watchAteLabelMoved,
+            timestamp: Date(),
+            windowId: nil,
+            payload: payload
+        ))
+    }
+
     func add(id: String, date: Date, text: String, planId: String? = nil) {
         let label = WatchLabel(id: id.isEmpty ? UUID().uuidString : id, date: date, text: text, planId: planId)
         DispatchQueue.main.async {

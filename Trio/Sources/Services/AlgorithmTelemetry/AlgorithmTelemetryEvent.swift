@@ -57,6 +57,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealPlanCancelled // pending later portions were cancelled by hand
     case heldBolus // a meal bolus held until glucose rises: payload `action` is held, waiting, released, dropped or cancelled
     case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
+    case watchAteLabelMoved // a meal label given a new time in History
     case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
     case rescueHold // the rescue hold changed state; payload state (holding, meal, high, none), live (false: recorded only)
     case overrideAutoEnded // an override with no end time was ended at night by the rule in Alerts > Overrides
