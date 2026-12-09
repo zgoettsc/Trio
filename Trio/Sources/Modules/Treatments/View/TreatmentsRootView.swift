@@ -15,7 +15,7 @@ extension Treatments {
 
         @FocusState private var focusedField: FocusedField?
         /// The new meal's name field. It has no toolbar of its own, so the keyboard is put away
-        /// by Done (on the keyboard and beside the field), by picking a size or speed, or by scrolling.
+        /// by Done (on the keyboard and beside the field) or by picking a size or speed.
         @FocusState private var ateNameFocused: Bool
 
         let resolver: Resolver
@@ -666,7 +666,6 @@ extension Treatments {
                         }
                     }
                     .listSectionSpacing(sectionSpacing)
-                    .scrollDismissesKeyboard(.immediately)
                 }
                 .blur(radius: state.isAwaitingDeterminationResult ? 5 : 0)
 
@@ -691,15 +690,6 @@ extension Treatments {
                 // Rescue is a tab now; the stock "Presets" and the older "Meals" buttons are gone:
                 // a meal is one thing, the saved meals on the Meal tab.
             })
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-                // A page left open while the phone was away: the time moves up to now unless
-                // it was set by hand, and the suggestion is worked out again for it.
-                state.freshenDate()
-                Task { @MainActor in
-                    await state.updateForecasts()
-                    state.insulinCalculated = await state.calculateInsulin()
-                }
-            }
             .onAppear {
                 configureView {
                     state.isActive = true

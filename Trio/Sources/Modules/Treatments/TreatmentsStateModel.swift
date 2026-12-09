@@ -266,6 +266,20 @@ extension Treatments {
             }
 
             debug(.bolusState, "subscribe fired")
+            // A page left open while the phone was away: when Trio comes back to the front the
+            // time moves up to now (unless set by hand) and the suggestion is worked out again.
+            // Done here, not as a view modifier: the page's body is at the type-checker's limit.
+            NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self else { return }
+                    self.freshenDate()
+                    Task { @MainActor in
+                        await self.updateForecasts()
+                        self.insulinCalculated = await self.calculateInsulin()
+                    }
+                }
+                .store(in: &subscriptions)
             coreDataPublisher =
                 changedObjectsOnManagedObjectContextDidSavePublisher()
                     .receive(on: queue)
