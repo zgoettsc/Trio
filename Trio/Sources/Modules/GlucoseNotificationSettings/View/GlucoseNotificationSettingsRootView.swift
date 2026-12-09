@@ -67,6 +67,11 @@ extension GlucoseNotificationSettings {
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
         @AppStorage(OverrideReminderConfig.enabledKey) private var overrideReminderEnabled: Bool = true
         @AppStorage(OverrideReminderConfig.hoursKey) private var overrideReminderHours: Int = 4
+        @AppStorage(OverrideReminderConfig.workoutEnabledKey) private var overrideWorkout: Bool = true
+        @AppStorage(OverrideReminderConfig.workoutWaitKey) private var overrideWorkoutWait: Int = 20
+        @AppStorage(OverrideReminderConfig.workoutFloorKey) private var overrideWorkoutFloor: Int = 90
+        @AppStorage(OverrideReminderConfig.workoutRiseKey) private var overrideWorkoutRise: Int = 10
+        @AppStorage(OverrideReminderConfig.workoutLatestKey) private var overrideWorkoutLatest: Int = 90
         @AppStorage(OverrideNightEndConfig.enabledKey) private var overrideNightEnd: Bool = true
         @AppStorage(OverrideNightEndConfig.hoursKey) private var overrideNightHours: Int = 4
         @AppStorage(OverrideNightEndConfig.minutesKey) private var overrideNightMinutes: Int = 90
@@ -638,6 +643,31 @@ extension GlucoseNotificationSettings {
             }.listRowBackground(Color.chart)
         }
 
+        /// The same question after a workout Garmin recorded, with every number adjustable.
+        @ViewBuilder var overrideWorkoutRows: some View {
+            Toggle(isOn: $overrideWorkout) { MineLabel("Ask sooner after a workout") }
+            if overrideWorkout {
+                Stepper(value: $overrideWorkoutWait, in: 0 ... 120, step: 5) {
+                    MineLabel("Not in the first \(overrideWorkoutWait) minutes after it ends")
+                }
+                Stepper(value: $overrideWorkoutFloor, in: 70 ... 150, step: 5) {
+                    MineLabel("When glucose is \(overrideWorkoutFloor) or more")
+                }
+                Stepper(value: $overrideWorkoutRise, in: 3 ... 30) {
+                    MineLabel("And up \(overrideWorkoutRise) or more in 15 minutes")
+                }
+                Stepper(value: $overrideWorkoutLatest, in: 30 ... 240, step: 15) {
+                    MineLabel("Or \(overrideWorkoutLatest) minutes after it ends, whatever glucose is doing")
+                }
+                Text(
+                    "Uses the workout your Garmin records; it reaches Trio within about five minutes of the end. The workout must have ended while the override was on. Still one prompt per override, and nothing is cancelled unless you do it."
+                )
+                .lineLimit(nil)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+            }
+        }
+
         /// "Still on?" for an override that has no end time.
         var overrideCheckSection: some View {
             Section {
@@ -652,6 +682,8 @@ extension GlucoseNotificationSettings {
                     .lineLimit(nil)
                     .font(.footnote)
                     .foregroundColor(.secondary)
+
+                    overrideWorkoutRows
 
                     Toggle(isOn: $overrideNightEnd) { MineLabel("At night, end an override left on") }
                     if overrideNightEnd {

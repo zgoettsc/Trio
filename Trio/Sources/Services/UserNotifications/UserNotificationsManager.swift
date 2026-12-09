@@ -768,14 +768,18 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
               let running = await garmin.openEndedOverride()
         else { return }
         let hours = OverrideReminderConfig.hours
-        guard now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
+        // Two reasons to ask: it has run for the hours set, or a workout recorded while it was
+        // on is over and glucose has turned upward. Either way one prompt per override.
+        let afterWorkout = WorkoutEndStore.shared.question(now: now, overrideStarted: running.started)
+        guard afterWorkout != nil || now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
         let stamp = running.started.timeIntervalSince1970
         guard abs(UserDefaults.standard.double(forKey: OverrideReminderConfig.lastStartKey) - stamp) > 1 else { return }
         UserDefaults.standard.set(stamp, forKey: OverrideReminderConfig.lastStartKey)
 
         let content = UNMutableNotificationContent()
         content.title = "\(running.name) still on?"
-        content.body = "This override has run for \(hours) hours and has no end time. Turn it off if you no longer need it."
+        content.body = afterWorkout
+            ?? "This override has run for \(hours) hours and has no end time. Turn it off if you no longer need it."
         content.sound = .default
         content.categoryIdentifier = NotificationCategoryIdentifier.trioOverrideReminder.rawValue
         var trigger: UNNotificationTrigger?
@@ -797,6 +801,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         )
         logAlertTelemetry(kind: .glucoseAlertSent, payload: [
             "type": .string("overrideStillOn"),
+            "why": .string(afterWorkout != nil ? "workoutEnded" : "hours"),
             "name": .string(running.name),
             "hours": .double(Double(hours))
         ])
@@ -3428,6 +3433,82 @@ enum OverrideReminderConfig {
 
     static var enabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
     static var hours: Int { min(max((UserDefaults.standard.object(forKey: hoursKey) as? Int) ?? 4, 1), 24) }
+
+    // After a workout: the same question, asked once the workout Garmin recorded is over and
+    // glucose has turned upward (8 and 9 Dec 2026: "Running" stayed on about 90 minutes past the
+    // run both mornings). Every number is his to set.
+    static let workoutEnabledKey = "OverrideReminder.workout"
+    static let workoutWaitKey = "OverrideReminder.workoutWait"
+    static let workoutFloorKey = "OverrideReminder.workoutFloor"
+    static let workoutRiseKey = "OverrideReminder.workoutRise"
+    static let workoutLatestKey = "OverrideReminder.workoutLatest"
+
+    private static func int(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    static var workoutEnabled: Bool { (UserDefaults.standard.object(forKey: workoutEnabledKey) as? Bool) ?? true }
+    /// Never asked sooner than this many minutes after the workout ended.
+    static var workoutWait: Int { int(workoutWaitKey, 20, 0 ... 120) }
+    /// Glucose must be at least this...
+    static var workoutFloor: Int { int(workoutFloorKey, 90, 70 ... 150) }
+    /// ...and have risen this much in fifteen minutes.
+    static var workoutRise: Int { int(workoutRiseKey, 10, 3 ... 30) }
+    /// Asked anyway this many minutes after the workout, whatever glucose is doing.
+    static var workoutLatest: Int { int(workoutLatestKey, 90, 30 ... 240) }
+}
+
+/// What the "still on?" question needs to know about workouts: when the last one Garmin recorded
+/// ended (read from the shared database with each sync) and the last glucose readings.
+final class WorkoutEndStore {
+    static let shared = WorkoutEndStore()
+    private static let endKey = "WorkoutEnd.lastEnd"
+    private static let typeKey = "WorkoutEnd.lastType"
+    private let lock = NSLock()
+    private var recent: [(at: Date, bg: Double)] = []
+
+    var lastEnd: Date? {
+        let value = UserDefaults.standard.double(forKey: Self.endKey)
+        return value > 0 ? Date(timeIntervalSince1970: value) : nil
+    }
+
+    /// Keeps the newest workout end seen.
+    func noteWorkout(end: Date, type: String) {
+        guard end > (lastEnd ?? .distantPast), end <= Date().addingTimeInterval(300) else { return }
+        UserDefaults.standard.set(end.timeIntervalSince1970, forKey: Self.endKey)
+        UserDefaults.standard.set(type, forKey: Self.typeKey)
+    }
+
+    func note(bg: Double, at: Date) {
+        lock.lock()
+        defer { lock.unlock() }
+        recent.append((at, bg))
+        recent.removeAll { at.timeIntervalSince($0.at) > 1800 }
+    }
+
+    /// The text of the question when it is time to ask about an override started at
+    /// `overrideStarted`, or nil. The workout must have ended while the override was on.
+    func question(now: Date, overrideStarted: Date) -> String? {
+        guard OverrideReminderConfig.workoutEnabled, let end = lastEnd, end > overrideStarted else { return nil }
+        let minutes = now.timeIntervalSince(end) / 60
+        guard minutes >= Double(OverrideReminderConfig.workoutWait), minutes <= 240 else { return nil }
+        lock.lock()
+        let readings = recent
+        lock.unlock()
+        if let latest = readings.last, now.timeIntervalSince(latest.at) <= 420,
+           let before = readings
+           .filter({ abs(latest.at.timeIntervalSince($0.at) - 900) <= 180 })
+           .min(by: { abs(latest.at.timeIntervalSince($0.at) - 900) < abs(latest.at.timeIntervalSince($1.at) - 900) }),
+           latest.bg >= Double(OverrideReminderConfig.workoutFloor),
+           latest.bg - before.bg >= Double(OverrideReminderConfig.workoutRise)
+        {
+            return "Your workout ended \(Int(minutes.rounded())) minutes ago and glucose is rising (\(Int(latest.bg)), up \(Int(latest.bg - before.bg)) in 15 minutes). Turn it off if you no longer need it."
+        }
+        if minutes >= Double(OverrideReminderConfig.workoutLatest) {
+            return "Your workout ended \(Int(minutes.rounded())) minutes ago. Turn it off if you no longer need it."
+        }
+        return nil
+    }
 }
 
 /// At night an override with no end time is ended once it has run long enough and glucose is

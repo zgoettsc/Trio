@@ -624,6 +624,51 @@ final class AlgorithmTelemetryFirestoreUploader {
     /// Changes made on this phone are sent first, then the latest copy is read back. At most once
     /// every two minutes unless `force` is set (a page that shows the data was opened, or
     /// something was just changed). If the record does not exist yet, the older plan is read.
+    /// Reads the newest Garmin activities (they arrive about twenty seconds after a workout ends)
+    /// and keeps the latest end time.
+    private func noteLatestWorkout(projectId: String, uid: String, idToken: String) async {
+        guard OverrideReminderConfig.workoutEnabled,
+              let url = URL(
+                  string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/users/\(uid):runQuery"
+              )
+        else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let query: [String: Any] = [
+            "structuredQuery": [
+                "from": [["collectionId": "garmin_activities"]],
+                "orderBy": [["field": ["fieldPath": "received"], "direction": "DESCENDING"]],
+                "limit": 4
+            ]
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: query)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return }
+        func number(_ value: Any?) -> Double? {
+            guard let value = value as? [String: Any] else { return nil }
+            if let text = value["integerValue"] as? String { return Double(text) }
+            if let double = value["doubleValue"] as? Double { return double }
+            if let number = value["doubleValue"] as? NSNumber { return number.doubleValue }
+            return nil
+        }
+        for row in rows {
+            guard let document = row["document"] as? [String: Any],
+                  let fields = document["fields"] as? [String: Any],
+                  fields["part"] == nil,
+                  let summary = ((fields["summary"] as? [String: Any])?["mapValue"] as? [String: Any])?["fields"] as? [String: Any],
+                  let start = number(summary["startTimeInSeconds"]),
+                  let duration = number(summary["durationInSeconds"])
+            else { continue }
+            let type = (summary["activityType"] as? [String: Any])?["stringValue"] as? String ?? ""
+            WorkoutEndStore.shared.noteWorkout(end: Date(timeIntervalSince1970: start + duration), type: type)
+        }
+    }
+
     func syncHealth(keychain: Keychain, force: Bool) async {
         let defaults = UserDefaults.standard
         let lastTry = defaults.double(forKey: HealthShared.lastTryKey)
@@ -634,6 +679,10 @@ final class AlgorithmTelemetryFirestoreUploader {
             guard !projectId.isEmpty else { return }
             let user = try await signedIn(keychain: keychain, forcePassword: false)
             let name = "projects/\(projectId)/databases/(default)/documents/users/\(user.uid)/meta/health"
+
+            // The last workout Garmin recorded, for the "override still on?" question. Read only;
+            // a failure here changes nothing else.
+            await noteLatestWorkout(projectId: projectId, uid: user.uid, idToken: user.idToken)
 
             // 1. Send what was changed here. Only the changed parts are written.
             let pending = HealthShared.pendingParts()

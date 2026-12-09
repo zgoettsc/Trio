@@ -239,6 +239,8 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         for extra in HeldBolusStore.shared.note(sample: sample) {
             logger.appendEvent(extra)
         }
+        // Glucose for the "override still on?" question after a workout.
+        if let bg = sample.bg { WorkoutEndStore.shared.note(bg: Double(bg), at: sample.timestamp) }
         for extra in RescueHoldPolicy.drainEvents() {
             logger.appendEvent(extra)
         }
