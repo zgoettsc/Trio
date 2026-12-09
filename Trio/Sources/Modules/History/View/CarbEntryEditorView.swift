@@ -141,6 +141,16 @@ struct CarbEntryEditorView: View {
     var body: some View {
         NavigationView {
             Form {
+                // First on the page: below the tags it went unseen.
+                Section(header: Text("When it was eaten")) {
+                    DatePicker(
+                        "Time",
+                        selection: $editedDate,
+                        in: ...Date(),
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                }.listRowBackground(Color.chart)
+
                 Section {
                     HStack {
                         Text("Carbs")
@@ -213,13 +223,6 @@ struct CarbEntryEditorView: View {
                     }.listRowBackground(Color.chart)
                 }
 
-                Section {
-                    DatePicker(
-                        "Time",
-                        selection: $editedDate,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                }.listRowBackground(Color.chart)
             }
             .safeAreaInset(
                 edge: .bottom,

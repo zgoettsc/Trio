@@ -187,6 +187,36 @@ struct RescueCarbsSheet: View {
                 .listRowBackground(Color.chart)
             }
 
+            // First on the page (it sat below fat and protein, where it went unseen): a rescue
+            // forgotten earlier is logged at the time it was eaten.
+            Section(
+                header: Text("When you ate it"),
+                footer: Text("Now, unless you set an earlier time.")
+            ) {
+                DatePicker(
+                    "Time",
+                    selection: $entryDate,
+                    in: ...Date(),
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                HStack(spacing: 8) {
+                    ForEach([0, 15, 30, 60, 120], id: \.self) { minutes in
+                        Button {
+                            entryDate = Date().addingTimeInterval(-Double(minutes) * 60)
+                        } label: {
+                            Text(minutes == 0 ? "Now" : minutes < 60 ? "\(minutes) min ago" : "\(minutes / 60) h ago")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemFill)))
+                                .foregroundStyle(Color.primary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
+
             Section(
                 header: Text("Carbs (g)"),
                 footer: Text("Required. Fast carbs you're eating to treat the low.")
@@ -215,18 +245,6 @@ struct RescueCarbsSheet: View {
             }
             .listRowBackground(Color.chart)
 
-            Section(
-                header: Text("Time"),
-                footer: Text("Defaults to now. Back-date if you're logging after the fact.")
-            ) {
-                DatePicker(
-                    "When",
-                    selection: $entryDate,
-                    in: ...Date(),
-                    displayedComponents: [.date, .hourAndMinute]
-                )
-            }
-            .listRowBackground(Color.chart)
 
             Section(
                 header: Text("Tags — optional"),
