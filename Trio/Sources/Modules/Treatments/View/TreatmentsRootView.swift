@@ -34,6 +34,9 @@ extension Treatments {
         }
 
         @State private var tab: TreatmentTab = .meal
+        /// The Meal flow's step: 1 what, 2 how much, 3 the dose. One question per screen.
+        @State private var mealStep = 1
+        @State private var mealSearch = ""
         @State private var showSavedMeals = false
         @State private var showWhatIAte = false
         /// Meals of the last three days still waiting for a name.
@@ -557,17 +560,10 @@ extension Treatments {
             ZStack(alignment: .center) {
                 VStack {
                     List {
-                        Section {
-                            Picker("", selection: $tab) {
-                                ForEach(TreatmentTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
+                        stepHeader
 
                         if tab == .meal {
-                            mealSection
+                            mealFlow
                         }
 
                         if tab == .carbs {
@@ -642,8 +638,9 @@ extension Treatments {
 
                         if tab == .rescue {
                             rescueSection
-                        } else {
-                            // The last hours and the forecast with this dose, on every tab that can give insulin.
+                        } else if tab != .meal || mealStep == 3 {
+                            // The last hours and the forecast with this dose, wherever insulin can be
+                            // given: the Carbs and Bolus pages, and the Meal flow's dose step.
                             Section {
                                 ForecastChart(state: state, chartHeight: 70)
                                     .padding(.vertical, 2)
@@ -654,7 +651,7 @@ extension Treatments {
                                     doseBanners
                                 }
                                 recommendationAndBolus
-                                if tab != .carbs {
+                                if tab == .bolus {
                                     timeRow
                                 }
                                 if tab != .meal {
@@ -703,6 +700,8 @@ extension Treatments {
                 }
                 // After configureView: the page's own services are only there once it has run.
                 rescueList = resolver.resolve(SettingsManager.self)?.settings.rescuePresets ?? []
+                // Opened with a meal already chosen: start at "how much".
+                if mealStep == 1, state.atePresetId != nil || state.ateSize != nil { mealStep = 2 }
                 state.reloadAtePresets()
             }
             .onDisappear {
@@ -747,9 +746,7 @@ extension Treatments {
             .task { ateToName = await countToName() }
             .sheet(isPresented: $showSavedMeals, onDismiss: { state.reloadAtePresets() }) {
                 SavedMealsSheet { meal in
-                    state.ateStrategyOnce = nil
-                    state.atePresetId = meal.id
-                    newMealMode = false
+                    pickMeal(meal)
                 }
             }
             .sheet(
@@ -1074,6 +1071,11 @@ extension Treatments {
             case (true, true, true):
                 return Text("Log Meal and \(bolusString)")
             case (true, true, false):
+                // Meal flow: the button says exactly what it will do.
+                if tab == .meal, !state.externalInsulin, !bolusString.contains("Max IOB") {
+                    let verb = state.holdBolus && state.canHoldBolus ? "hold" : "give"
+                    return Text("Log \(state.carbs.description) g and \(verb) \(state.amount.description) U")
+                }
                 return Text("Log Carbs and \(bolusString)")
             case (true, false, true):
                 return Text("Log FPU and \(bolusString)")
@@ -1210,6 +1212,7 @@ extension Treatments {
                     state.atePhotoFile = nil
                     state.atePhotoGrams = nil
                     photoNote = nil
+                    mealStep = 1
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title3)
@@ -1279,49 +1282,281 @@ extension Treatments {
             .buttonStyle(.borderless)
         }
 
+        // MARK: - The Meal flow in three steps (2026-12-10)
+
+        /// A saved meal chosen on step 1 (or from the full list): fill it in and go to "how much".
+        private func pickMeal(_ meal: MealPreset) {
+            state.ateStrategyOnce = nil
+            state.ateSize = nil
+            state.ateSpeed = nil
+            state.atePresetId = meal.id
+            newMealMode = false
+            mealSearch = ""
+            mealStep = 2
+            // The meal section that normally reacts to this is not on screen during step 1.
+            Task { await state.ateSelectionChanged() }
+        }
+
+        /// A new meal, by the name typed (or none): size and speed are chosen on step 2.
+        private func startNewMeal(named name: String) {
+            state.ateStrategyOnce = nil
+            state.atePresetId = nil
+            state.ateNewName = String(name.prefix(MealPreset.nameLimit))
+            newMealMode = true
+            mealSearch = ""
+            mealStep = 2
+            Task { await state.ateSelectionChanged() }
+        }
+
+        /// Saved meals for step 1: what matches the search, else the ones eaten most recently.
+        private var stepOneMeals: [MealPreset] {
+            let all = MealPresetStore.shared.all
+            let query = mealSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !query.isEmpty {
+                return Array(
+                    all.filter { $0.name.lowercased().contains(query) }
+                        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                        .prefix(8)
+                )
+            }
+            func last(_ meal: MealPreset) -> Date { meal.useLog?.map(\.date).max() ?? .distantPast }
+            return Array(all.sorted { last($0) > last($1) }.prefix(5))
+        }
+
+        private func stepMealText(_ meal: MealPreset) -> String {
+            let later = meal.portions * meal.portionGrams
+            return later > 0 ? "\(meal.carbsNow) + \(later) g" : "\(meal.carbsNow) g"
+        }
+
+        /// The top of the page: where you are in the Meal flow, or the way back to it.
+        @ViewBuilder private var stepHeader: some View {
+            Section {
+                HStack(spacing: 10) {
+                    if tab != .meal || mealStep > 1 {
+                        Button {
+                            if tab != .meal {
+                                tab = .meal
+                                mealStep = 1
+                            } else {
+                                mealStep -= 1
+                            }
+                        } label: {
+                            Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    Spacer()
+                    if tab == .meal {
+                        HStack(spacing: 6) {
+                            ForEach(1 ... 3, id: \.self) { index in
+                                Capsule()
+                                    .fill(index <= mealStep ? Color.accentColor : Color(.tertiarySystemFill))
+                                    .frame(width: 26, height: 4)
+                            }
+                        }
+                    } else {
+                        Text(tab == .carbs ? "Carbs only" : tab == .bolus ? "Bolus only" : "Rescue")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Spacer()
+                    // Balances the Back button so the middle stays centred.
+                    if tab != .meal || mealStep > 1 {
+                        Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon).hidden()
+                    }
+                }
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        }
+
+        @ViewBuilder private var mealFlow: some View {
+            if mealStep == 1 {
+                stepWhat
+            } else if mealStep == 2 {
+                mealSection
+                stepLater
+                Section { timeRow }.listRowBackground(Color.chart)
+                stepNext
+            } else {
+                stepSummary
+            }
+        }
+
+        /// Step 1: what are you eating? Search, the most recent meals, a new one, or something else.
+        @ViewBuilder private var stepWhat: some View {
+            let query = mealSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            let meals = presetsOn ? stepOneMeals : []
+            Section(header: Text("What are you eating?").textCase(nil).font(.headline).foregroundStyle(Color.primary)) {
+                if presetsOn {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search or type a new meal", text: $mealSearch)
+                            .focused($ateNameFocused)
+                            .submitLabel(.done)
+                            .onSubmit { ateNameFocused = false }
+                        if !mealSearch.isEmpty {
+                            Button { mealSearch = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    if !query.isEmpty, !meals.contains(where: { $0.name.caseInsensitiveCompare(query) == .orderedSame }) {
+                        Button { startNewMeal(named: query) } label: {
+                            Label("New meal \u{201C}\(query)\u{201D}", systemImage: "plus")
+                        }
+                    }
+                    ForEach(meals) { meal in
+                        Button { pickMeal(meal) } label: {
+                            HStack {
+                                Text(meal.name).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+                                Spacer()
+                                Text(stepMealText(meal)).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if query.isEmpty {
+                        Button { showSavedMeals = true } label: {
+                            HStack {
+                                Text("All meals A to Z")
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote)
+                            }
+                        }
+                        Button { startNewMeal(named: "") } label: { Label("New meal", systemImage: "plus") }
+                    }
+                } else {
+                    Button { startNewMeal(named: "") } label: { Label("A meal, by size and speed", systemImage: "fork.knife") }
+                }
+            }
+            .listRowBackground(Color.chart)
+
+            Section(header: Text("Something else")) {
+                HStack(spacing: 8) {
+                    Button { tab = .carbs } label: { mealPill("Just carbs").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderless)
+                    Button { tab = .bolus } label: { mealPill("Just a bolus").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderless)
+                    Button { tab = .rescue } label: { mealPill("Rescue").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderless)
+                }
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+
+            if ateToName > 0 {
+                Section {
+                    Button { showWhatIAte = true } label: {
+                        HStack {
+                            Text(ateToName == 1 ? "1 meal to name" : "\(ateToName) meals to name")
+                                .foregroundStyle(Color.purple)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+            }
+        }
+
+        /// The carbs that will be entered later for this meal, each with its clock time.
+        private var laterEntries: [(grams: Double, minutes: Int)] {
+            (state.atePresetSplit ?? state.slowMealSplit)?.later ?? []
+        }
+
+        private static let clockFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.timeStyle = .short
+            return formatter
+        }()
+
+        private func laterClock(_ minutes: Int) -> String {
+            Self.clockFormatter.string(from: state.date.addingTimeInterval(Double(minutes) * 60))
+        }
+
+        private var laterTotalText: String {
+            let later = Int(laterEntries.reduce(0.0) { $0 + $1.grams }.rounded())
+            let now = Int(truncating: state.carbs as NSNumber)
+            return "\(now + later) g in all. Smaller or bigger changes these too."
+        }
+
+        private var stepMealName: String {
+            if let preset = state.atePreset { return preset.name }
+            if !state.ateNewName.isEmpty { return state.ateNewName }
+            if let size = state.ateSize { return size + " meal" }
+            return "Meal"
+        }
+
+        /// Nothing to dose yet: no saved meal, no size, no carbs.
+        private var stepNothingChosen: Bool {
+            state.carbs == 0 && state.atePresetId == nil && state.ateSize == nil
+        }
+
+        /// Step 2: the later carb entries, listed.
+        @ViewBuilder private var stepLater: some View {
+            let later = laterEntries
+            if !later.isEmpty {
+                Section(
+                    header: Text(MealPlanConfig.autoEnabled ? "Entered later for you" : "Later carbs (recorded only)"),
+                    footer: Text(laterTotalText)
+                ) {
+                    ForEach(Array(later.enumerated()), id: \.offset) { _, entry in
+                        HStack {
+                            Text("\(Int(entry.grams.rounded())) g")
+                            Spacer()
+                            Text(laterClock(entry.minutes)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+            }
+        }
+
+        /// Step 2: on to the dose.
+        private var stepNext: some View {
+            Section {
+                Button { mealStep = 3 } label: {
+                    Text("Next: dose")
+                        .font(.headline)
+                        .foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(height: 35)
+                }
+                .disabled(stepNothingChosen)
+                .listRowBackground(stepNothingChosen ? Color(.systemGray) : Color(.systemBlue))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+
+        /// Step 3: what is being logged, above the forecast, the dose and the Hold switch.
+        @ViewBuilder private var stepSummary: some View {
+            let later = laterEntries
+            Section {
+                HStack {
+                    Text(stepMealName)
+                        .multilineTextAlignment(.leading)
+                    Spacer()
+                    Text("\(state.carbs.description) g now").foregroundStyle(.secondary)
+                }
+                if !later.isEmpty {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Entered later")
+                            Text(later.map { laterClock($0.minutes) }.joined(separator: " \u{00B7} "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(later.count) \u{00D7} \(Int((later.first?.grams ?? 0).rounded())) g").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
+        }
+
         private var mealSection: some View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    whatIAteRow
-                    if presetsOn {
-                        if !state.atePresets.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(state.atePresets) { preset in
-                                        let isSelected = state.atePresetId == preset.id
-                                        Button {
-                                            state.ateStrategyOnce = nil
-                                            state.atePresetId = isSelected ? nil : preset.id
-                                            newMealMode = false
-                                        } label: {
-                                            Label(preset.name, systemImage: "star.fill")
-                                                .font(.subheadline)
-                                                .padding(.vertical, 8)
-                                                .padding(.horizontal, 12)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 8)
-                                                        .fill(isSelected ? Color.accentColor : Color(.tertiarySystemFill))
-                                                )
-                                                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                        }
-                                        .buttonStyle(.borderless)
-                                    }
-                                }
-                            }
-                        }
-                        HStack(spacing: 8) {
-                            Button {
-                                showSavedMeals = true
-                            } label: { mealPill("All saved meals…") }
-                                .buttonStyle(.borderless)
-                            Button {
-                                state.ateStrategyOnce = nil
-                                state.atePresetId = nil
-                                newMealMode = true
-                            } label: { mealPill("New meal…", on: newMealMode && state.atePresetId == nil) }
-                                .buttonStyle(.borderless)
-                        }
-                    }
                     if let preset = state.atePreset {
                         chosenMealLine(preset)
                         ateChipRow(["smaller", "usual", "bigger"], selection: $state.atePortion)
