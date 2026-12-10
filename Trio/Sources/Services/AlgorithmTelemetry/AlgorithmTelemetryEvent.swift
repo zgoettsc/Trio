@@ -851,7 +851,8 @@ enum JudgeConfig {
         ("Judge.monthlyLimitUSD", "monthlyLimitUSD", 20), ("Judge.capPercent", "capPercent", 50), ("Judge.maxLater", "maxLater", 8),
         ("Judge.startedLow", "startedLow", 80), ("Judge.startedHigh", "startedHigh", 160), ("Judge.iobBeforeTenths", "iobBeforeTenths", 10),
         ("Judge.rescueBeforeMin", "rescueBeforeMin", 90), ("Judge.workoutBeforeH", "workoutBeforeH", 3),
-        ("Judge.dosedLateMin", "dosedLateMin", 30), ("Judge.otherMealH", "otherMealH", 3), ("Judge.sensorGapMin", "sensorGapMin", 30)
+        ("Judge.dosedLateMin", "dosedLateMin", 30), ("Judge.otherMealH", "otherMealH", 3), ("Judge.sensorGapMin", "sensorGapMin", 30),
+        ("Judge.earlyMinutes", "earlyMinutes", 90)
     ]
 
     static var enabled: Bool { (UserDefaults.standard.object(forKey: "Judge.enabled") as? Bool) ?? true }

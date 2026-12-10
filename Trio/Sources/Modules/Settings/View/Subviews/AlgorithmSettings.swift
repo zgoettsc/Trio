@@ -596,6 +596,7 @@ struct StrategySuggestionsSettingsView: View {
     @AppStorage("Judge.dosedLateMin") private var dosedLate = 30
     @AppStorage("Judge.otherMealH") private var otherMeal = 3
     @AppStorage("Judge.sensorGapMin") private var sensorGap = 30
+    @AppStorage("Judge.earlyMinutes") private var earlyMinutes = 90
 
     var body: some View {
         Form {
@@ -612,6 +613,14 @@ struct StrategySuggestionsSettingsView: View {
                 }
             }
             if enabled {
+                Section(
+                    header: Text("Early and late"),
+                    footer: Text(
+                        "A meal is judged in two phases. Early, up to this many minutes after eating, is decided by the carbs counted up front and whether the bolus is held. Late, from then to 8 hours, is decided by the later carb entries. A change here applies from the next time each meal is judged, a day after you next eat it; proposals already made keep the split they were judged with."
+                    )
+                ) {
+                    Stepper("Early phase: the first \(earlyMinutes) min", value: $earlyMinutes, in: 45 ... 180, step: 15)
+                }
                 Section(header: Text("Limits on a proposal"), footer: Text("Checked on the server: a proposal over these is never shown.")) {
                     Stepper("Most total carbs: highest for that meal +\(capPercent)%", value: $capPercent, in: 0 ... 150, step: 10)
                     Stepper("Most later entries: \(maxLater)", value: $maxLater, in: 0 ... 8)
