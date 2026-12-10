@@ -41,6 +41,8 @@ extension Treatments {
         @State private var judgeWhy: JudgeProposal?
         /// The meal whose strategies are open (step 2, "Strategy C").
         @State private var strategiesFor: String?
+        /// The meal just saved for later (step 1 says so once).
+        @State private var savedForLater: String?
         /// Bumped when a proposal is accepted or dismissed, so its card goes away.
         @State private var judgeTick = 0
         @State private var showSavedMeals = false
@@ -1474,7 +1476,10 @@ extension Treatments {
                         .prefix(8)
                 )
             }
-            func last(_ meal: MealPreset) -> Date { meal.useLog?.map(\.date).max() ?? .distantPast }
+            // Most recently eaten first; a meal saved ahead and not eaten yet counts from when it was saved.
+            func last(_ meal: MealPreset) -> Date {
+                meal.useLog?.map(\.date).max() ?? (meal.uses == 0 && meal.updatedAt > Date().addingTimeInterval(-7 * 86400) ? meal.updatedAt : .distantPast)
+            }
             return Array(all.sorted { last($0) > last($1) }.prefix(5))
         }
 
@@ -1543,6 +1548,15 @@ extension Treatments {
         @ViewBuilder private var stepWhat: some View {
             let query = mealSearch.trimmingCharacters(in: .whitespacesAndNewlines)
             let meals = presetsOn ? stepOneMeals : []
+            if let saved = savedForLater {
+                Section {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Saved: \(saved)").fontWeight(.semibold)
+                        Text("Not logged. Pick it here when you eat it.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .listRowBackground(Color.green.opacity(0.18))
+            }
             Section(header: Text("What are you eating?").textCase(nil).font(.headline).foregroundStyle(Color.primary)) {
                 if presetsOn {
                     HStack {
@@ -1567,6 +1581,9 @@ extension Treatments {
                         Button { pickMeal(meal) } label: {
                             HStack {
                                 Text(meal.name).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+                                if meal.uses == 0 {
+                                    Text("saved, not eaten yet").font(.caption2.weight(.semibold)).foregroundStyle(Color.purple)
+                                }
                                 if JudgeStore.shared.proposal(for: meal) != nil {
                                     Text("\u{2726} new idea")
                                         .font(.caption2.weight(.semibold))
@@ -1693,6 +1710,27 @@ extension Treatments {
                 .disabled(stepNothingChosen)
                 .listRowBackground(stepNothingChosen ? Color(.systemGray) : Color(.systemBlue))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                // A new meal can be set up ahead of time: saved with these numbers, nothing logged.
+                if presetsOn, state.atePresetId == nil, newMealMode {
+                    let ready = state.carbs > 0 && !state.ateNewName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button {
+                        guard let name = state.saveNewMealForLater() else { return }
+                        savedForLater = name
+                        state.ateSize = nil
+                        state.ateSpeed = nil
+                        state.ateNewName = ""
+                        newMealMode = false
+                        mealStep = 1
+                        Task { await state.ateSelectionChanged() }
+                    } label: {
+                        Text("Save for later, log nothing").frame(maxWidth: .infinity, alignment: .center)
+                    }
+                    .disabled(!ready)
+                }
+            } footer: {
+                if presetsOn, state.atePresetId == nil, newMealMode {
+                    Text("\u{201C}Save for later\u{201D} keeps the meal with these numbers: no carbs, no insulin, nothing in History. It needs a name and a size.")
+                }
             }
         }
 

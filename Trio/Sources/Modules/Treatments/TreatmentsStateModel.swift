@@ -718,6 +718,33 @@ extension Treatments {
             ))
         }
 
+        /// Saves the new meal being set up without logging it: no carbs, no insulin, no use.
+        /// Returns its name, or nil when there is nothing to save yet (no name or no carbs).
+        func saveNewMealForLater() -> String? {
+            let name = ateNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard atePresetId == nil, !name.isEmpty, carbs > 0 else { return nil }
+            var meal = MealPreset()
+            meal.name = String(name.prefix(MealPreset.nameLimit))
+            meal.starred = false
+            meal.portions = 0
+            meal.size = ateSize
+            meal.speed = ateSpeed ?? "normal"
+            let split = slowMealSplit
+            meal.carbsNow = Int((split?.now ?? Double(truncating: carbs as NSNumber)).rounded())
+            if let later = split?.later, let first = later.first {
+                meal.portions = later.count
+                meal.portionGrams = Int(first.grams.rounded())
+                meal.laterStart = first.minutes
+                meal.portionMinutes = later.count > 1 ? later[1].minutes - first.minutes : 45
+                meal.capLater = max(60, meal.portions * meal.portionGrams)
+            }
+            meal.uses = 0
+            MealPresetStore.shared.save(meal)
+            // "saved": made ahead of time, not eaten. Nothing downstream counts it as a meal.
+            FoodLog.changed("added", meal: meal, source: "saved")
+            return meal.name
+        }
+
         /// A new meal that was given a name (or a photo) is saved to the list, with this meal as
         /// its first use. Its dosing is what was entered: the carbs counted now, and the later
         /// portions of a slow meal.
