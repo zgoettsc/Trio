@@ -747,6 +747,16 @@ extension Treatments {
                 photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: Double(truncating: carbs as NSNumber)
             )]
             MealPresetStore.shared.save(meal)
+            // History shows the meal by its name, not by the size it was entered with ("S fast"
+            // for a new meal called Blackberries, 2026-12-10). Queued behind the label's own
+            // creation, which is also handed to the main queue.
+            let eatenAt = date
+            let mealName = meal.name
+            DispatchQueue.main.async {
+                if let label = WatchLabelStore.shared.label(forCarbsAt: eatenAt) {
+                    WatchLabelStore.shared.change(label, date: label.date, text: String(mealName.prefix(40)))
+                }
+            }
             // Always recorded at the time it was eaten, like the carbs and the label, never at the
             // time it was typed in: a meal logged afterwards belongs to when it was eaten.
             algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(

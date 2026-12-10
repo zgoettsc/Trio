@@ -2179,7 +2179,7 @@ extension BaseGarminManager {
             "strategy": .string(preset.currentLetter),
             "portion": .string(portion)
         ], at: date)
-        WatchLabelStore.shared.add(id: id, date: date, text: String(preset.name.prefix(12)), planId: planId)
+        WatchLabelStore.shared.add(id: id, date: date, text: String(preset.name.prefix(40)), planId: planId)
         let what = preset.name + (portion == "usual" ? "" : ", \(portion)")
         if source == "watch" {
             AlertStatusStore.shared.noteActivity(minutesAgo > 0 ? "Watch: \(what), \(minutesAgo) min ago" : "Watch: \(what)")
