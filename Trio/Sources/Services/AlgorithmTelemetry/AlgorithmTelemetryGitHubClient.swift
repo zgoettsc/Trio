@@ -747,6 +747,8 @@ final class AlgorithmTelemetryFirestoreUploader {
             HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
             // Names given to meals on Z-Score.
             if let dash = field("ateDash") { AteNames.shared.apply(theirs: dash) }
+            // Strategy proposals from the meal judge.
+            if let judged = field("judge") { JudgeStore.shared.apply(judged) }
             // Rescue foods named on Z-Score that this phone does not have: added once each, off the watch.
             if let named = field("rescueNames") {
                 await MainActor.run {

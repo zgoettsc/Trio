@@ -706,6 +706,8 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     /// change (the numbers above are then strategy A). The numbers above always mirror the default.
     var strategies: [MealStrategy]?
     var defaultLetter: String?
+    /// The default strategy holds the meal bolus until glucose is rising.
+    var hold: Bool?
     /// The last times it was eaten, newest last.
     var useLog: [MealUse]?
     /// Tags: "small", "medium" or "large", and "fast", "normal" or "slow". Labels for the record
@@ -736,10 +738,12 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
 
     /// The numbers above as a strategy.
     func asStrategy(_ letter: String) -> MealStrategy {
-        MealStrategy(
+        var made = MealStrategy(
             letter: letter, carbsNow: carbsNow, laterStart: laterStart, portions: portions, portionGrams: portionGrams,
             portionMinutes: portionMinutes, giveUpHours: giveUpHours, capLater: capLater
         )
+        made.hold = hold
+        return made
     }
 
     /// Every strategy, deleted ones included.
@@ -766,6 +770,7 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
         portionMinutes = found.portionMinutes
         giveUpHours = found.giveUpHours
         capLater = found.capLater
+        hold = found.hold
     }
 
     /// Saves edited dosing numbers as a new strategy; the old one is kept. Returns the new
@@ -836,6 +841,164 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
 }
 
 /// One set of dosing numbers for a meal. Changing the dosing never overwrites one: it adds one.
+// MARK: - The meal judge: proposals from the server, and what it is allowed to do
+
+/// Settings of the meal judge (Settings > Strategy Suggestions). They travel to the server in
+/// the record; the server enforces them. Every number is the owner's.
+enum JudgeConfig {
+    static let keys: [(key: String, name: String, fallback: Double)] = [
+        ("Judge.enabled", "enabled", 1), ("Judge.useAI", "useAI", 1), ("Judge.mealsNeeded", "mealsNeeded", 2),
+        ("Judge.monthlyLimitUSD", "monthlyLimitUSD", 20), ("Judge.capPercent", "capPercent", 50), ("Judge.maxLater", "maxLater", 8),
+        ("Judge.startedLow", "startedLow", 80), ("Judge.startedHigh", "startedHigh", 160), ("Judge.iobBeforeTenths", "iobBeforeTenths", 10),
+        ("Judge.rescueBeforeMin", "rescueBeforeMin", 90), ("Judge.workoutBeforeH", "workoutBeforeH", 3),
+        ("Judge.dosedLateMin", "dosedLateMin", 30), ("Judge.otherMealH", "otherMealH", 3), ("Judge.sensorGapMin", "sensorGapMin", 30)
+    ]
+
+    static var enabled: Bool { (UserDefaults.standard.object(forKey: "Judge.enabled") as? Bool) ?? true }
+
+    /// Sends the settings as they stand (a record the server reads the newest of).
+    static func send() {
+        var config: [String: Any] = [:]
+        for item in keys {
+            let stored = UserDefaults.standard.object(forKey: item.key)
+            if item.name == "enabled" || item.name == "useAI" {
+                config[item.name] = (stored as? Bool) ?? (item.fallback == 1)
+            } else if item.name == "iobBeforeTenths" {
+                config["iobBefore"] = Double((stored as? Int) ?? Int(item.fallback)) / 10
+            } else {
+                config[item.name] = (stored as? Int) ?? Int(item.fallback)
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return }
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .foodChanged, timestamp: Date(), windowId: nil,
+            payload: ["action": .string("judgeConfig"), "config": .string(text), "source": .string("phone")]
+        ))
+    }
+}
+
+/// One proposal from the judge, as the server left it in the shared record.
+struct JudgeProposal: Codable, Equatable {
+    struct Strategy: Codable, Equatable {
+        var carbsNow: Int
+        var portions: Int
+        var portionGrams: Int
+        var laterStart: Int
+        var portionMinutes: Int
+        var hold: Bool
+    }
+
+    struct Unusual: Codable, Equatable {
+        var when: String
+        var text: String
+    }
+
+    struct Use: Codable, Equatable {
+        var t: Double
+        var low: Double?
+        var lowMin: Double?
+        var chart: [[Double]]
+    }
+
+    var meal: String
+    var at: Double
+    var source: String
+    var from: String
+    var headline: String
+    var does: String
+    var unusual: [Unusual]
+    var strategy: Strategy
+    var warn: String?
+    var uses: [Use]
+
+    /// The proposal's numbers, line by line against the meal's current ones.
+    func changes(from current: MealPreset) -> [(label: String, text: String)] {
+        var out: [(label: String, text: String)] = []
+        if strategy.carbsNow != current.carbsNow { out.append(("Carbs now", "\(current.carbsNow) g \u{2192} \(strategy.carbsNow) g")) }
+        let was = current.portions > 0 ? "\(current.portions) \u{00D7} \(current.portionGrams) g" : "none"
+        let now = strategy.portions > 0
+            ? "\(strategy.portions) \u{00D7} \(strategy.portionGrams) g, from \(MealStrategy.clock(strategy.laterStart)), every \(strategy.portionMinutes) min"
+            : "none"
+        if strategy.portions != current.portions || strategy.portionGrams != current.portionGrams
+            || (strategy.portions > 0 && (strategy.laterStart != current.laterStart || strategy.portionMinutes != current.portionMinutes))
+        {
+            out.append(("Entered later", "\(was) \u{2192} \(now)"))
+        }
+        if strategy.hold != (current.hold ?? false) { out.append(("Hold bolus until rising", strategy.hold ? "off \u{2192} on" : "on \u{2192} off")) }
+        let total = strategy.carbsNow + strategy.portions * strategy.portionGrams
+        out.append(("Total carbs", total == current.carbsTotal ? "\(total) g, unchanged" : "\(current.carbsTotal) g \u{2192} \(total) g"))
+        return out
+    }
+}
+
+/// Proposals waiting in Trio. Read from the shared record with each sync; a proposal shows only
+/// when its meal is picked, until it is accepted or dismissed.
+final class JudgeStore {
+    static let shared = JudgeStore()
+    private static let rawKey = "Judge.raw"
+    private static let handledKey = "Judge.handled"
+    private var cache: [String: JudgeProposal]?
+    private(set) var spendText = ""
+
+    private static func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    func apply(_ json: String) {
+        guard json != UserDefaults.standard.string(forKey: Self.rawKey) else { return }
+        UserDefaults.standard.set(json, forKey: Self.rawKey)
+        cache = nil
+    }
+
+    private var proposals: [String: JudgeProposal] {
+        if let cache { return cache }
+        var out: [String: JudgeProposal] = [:]
+        if let text = UserDefaults.standard.string(forKey: Self.rawKey), let data = text.data(using: .utf8),
+           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            if let all = root["proposals"] as? [String: Any] {
+                for (name, value) in all {
+                    if let one = try? JSONSerialization.data(withJSONObject: value),
+                       let proposal = try? JSONDecoder().decode(JudgeProposal.self, from: one) { out[name] = proposal }
+                }
+            }
+            let month = String(ISO8601DateFormatter().string(from: Date()).prefix(7))
+            if let spend = (root["spend"] as? [String: Any])?[month] as? [String: Any] {
+                let usd = (spend["usd"] as? Double) ?? 0
+                let count = (spend["n"] as? Int) ?? 0
+                spendText = String(format: "$%.2f \u{00B7} %d judgement%@", usd, count, count == 1 ? "" : "s")
+            }
+        }
+        cache = out
+        return out
+    }
+
+    private var handled: [String: Double] {
+        (UserDefaults.standard.dictionary(forKey: Self.handledKey) as? [String: Double]) ?? [:]
+    }
+
+    /// The proposal for this meal, if one is waiting and still about its current strategy.
+    func proposal(for meal: MealPreset) -> JudgeProposal? {
+        guard JudgeConfig.enabled, let found = proposals[Self.key(meal.name)] else { return nil }
+        guard handled[Self.key(meal.name)] != found.at, found.from == meal.currentLetter else { return nil }
+        return found
+    }
+
+    /// Accepted or "Not now": it is not offered again. A later judgement is a new proposal.
+    func handle(_ proposal: JudgeProposal, action: String, letter: String? = nil) {
+        var all = handled
+        all[Self.key(proposal.meal)] = proposal.at
+        UserDefaults.standard.set(all, forKey: Self.handledKey)
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "action": .string("judge"), "choice": .string(action), "meal": .string(proposal.meal),
+            "judgedAt": .double(proposal.at / 1000), "judge": .string(proposal.source), "source": .string("phone")
+        ]
+        if let letter { payload["strategy"] = .string(letter) }
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .foodChanged, timestamp: Date(), windowId: nil, payload: payload
+        ))
+    }
+}
+
 struct MealStrategy: Codable, Identifiable, Equatable, Hashable {
     var letter: String
     var carbsNow: Int
@@ -853,6 +1016,8 @@ struct MealStrategy: Codable, Identifiable, Equatable, Hashable {
     /// What changed, in words: "counted now 30 -> 35 g".
     var changes: [String] = []
     var deleted: Bool = false
+    /// The meal bolus waits until glucose is rising (the Hold switch comes on by itself).
+    var hold: Bool?
 
     var id: String { letter }
 
@@ -860,7 +1025,7 @@ struct MealStrategy: Codable, Identifiable, Equatable, Hashable {
         let later = portions > 0 && portionGrams > 0
             ? "\(portions) × \(portionGrams) g from \(MealStrategy.clock(laterStart)), give up \(giveUpHours) h"
             : "nothing later"
-        return "\(carbsNow) g now · " + later
+        return "\(carbsNow) g now · " + later + (hold == true ? " · bolus held" : "")
     }
 
     static func clock(_ minutes: Int) -> String {
@@ -878,6 +1043,7 @@ struct MealStrategy: Codable, Identifiable, Equatable, Hashable {
         if portionMinutes != other.portionMinutes { out.append("minutes apart \(portionMinutes) -> \(other.portionMinutes)") }
         if giveUpHours != other.giveUpHours { out.append("give up after \(giveUpHours) -> \(other.giveUpHours) h") }
         if capLater != other.capLater { out.append("most later carbs \(capLater) -> \(other.capLater) g") }
+        if (hold ?? false) != (other.hold ?? false) { out.append((other.hold ?? false) ? "bolus held until rising" : "bolus no longer held") }
         return out
     }
 }

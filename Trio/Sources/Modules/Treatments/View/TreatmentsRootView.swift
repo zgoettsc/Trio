@@ -37,6 +37,10 @@ extension Treatments {
         /// The Meal flow's step: 1 what, 2 how much, 3 the dose. One question per screen.
         @State private var mealStep = 1
         @State private var mealSearch = ""
+        /// The judge's proposal being explained ("Why?").
+        @State private var judgeWhy: JudgeProposal?
+        /// Bumped when a proposal is accepted or dismissed, so its card goes away.
+        @State private var judgeTick = 0
         @State private var showSavedMeals = false
         @State private var showWhatIAte = false
         /// Meals of the last three days still waiting for a name.
@@ -1282,6 +1286,107 @@ extension Treatments {
             .buttonStyle(.borderless)
         }
 
+        // MARK: - The judge's proposal (2026-12-10)
+
+        /// Puts the proposed strategy on the meal being entered. `makeDefault` also makes it what
+        /// Trio fills in from now on. Nothing is dosed here: the dose is confirmed on step 3.
+        private func acceptProposal(_ proposal: JudgeProposal, makeDefault: Bool) {
+            guard let id = state.atePresetId, var meal = MealPresetStore.shared.find(id) else { return }
+            var edited = meal
+            edited.carbsNow = proposal.strategy.carbsNow
+            edited.portions = proposal.strategy.portions
+            if proposal.strategy.portions > 0 {
+                edited.portionGrams = proposal.strategy.portionGrams
+                edited.laterStart = proposal.strategy.laterStart
+                edited.portionMinutes = proposal.strategy.portionMinutes
+                edited.capLater = max(edited.capLater, proposal.strategy.portions * proposal.strategy.portionGrams)
+            }
+            edited.hold = proposal.strategy.hold
+            let base = meal.strategy(meal.currentLetter) ?? meal.asStrategy(meal.currentLetter)
+            let changes = base.differences(to: edited.asStrategy(""))
+            let letter = meal.addStrategy(edited: edited, source: proposal.source == "ai" ? "ai" : "rules", makeDefault: makeDefault)
+            MealPresetStore.shared.save(meal)
+            FoodLog.changed("strategy", meal: meal, strategy: letter, changes: changes, source: proposal.source == "ai" ? "ai" : "rules")
+            JudgeStore.shared.handle(proposal, action: makeDefault ? "default" : "once", letter: letter)
+            state.reloadAtePresets()
+            state.ateStrategyOnce = makeDefault ? nil : letter
+            judgeWhy = nil
+            judgeTick += 1
+            Task { await state.ateSelectionChanged() }
+        }
+
+        private func dismissProposal(_ proposal: JudgeProposal) {
+            JudgeStore.shared.handle(proposal, action: "notNow")
+            judgeWhy = nil
+            judgeTick += 1
+        }
+
+        /// Step 2: the proposal for the chosen meal, if one is waiting.
+        @ViewBuilder private var judgeCard: some View {
+            if judgeTick >= 0, state.ateStrategyOnce == nil, let id = state.atePresetId,
+               let meal = MealPresetStore.shared.find(id), let proposal = JudgeStore.shared.proposal(for: meal)
+            {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("\u{2726} Try a new strategy").font(.headline)
+                            Spacer()
+                            Text(proposal.uses.count == 1 ? "from 1 meal" : "from \(proposal.uses.count) meals")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(proposal.headline).font(.subheadline)
+                        ForEach(Array(proposal.changes(from: meal).enumerated()), id: \.offset) { _, line in
+                            HStack(alignment: .top) {
+                                Text(line.label).font(.subheadline)
+                                Spacer()
+                                Text(line.text).font(.subheadline.weight(.semibold)).multilineTextAlignment(.trailing)
+                            }
+                        }
+                        if let warn = proposal.warn, !warn.isEmpty {
+                            Text(warn).font(.caption).foregroundStyle(Color.orange)
+                        }
+                        Button { acceptProposal(proposal, makeDefault: true) } label: {
+                            Text("Use it and make it the default")
+                                .font(.subheadline.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.purple))
+                                .foregroundStyle(Color.white)
+                        }
+                        .buttonStyle(.borderless)
+                        Button { acceptProposal(proposal, makeDefault: false) } label: {
+                            Text("Use it this time only")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color(.tertiarySystemFill)))
+                                .foregroundStyle(Color.primary)
+                        }
+                        .buttonStyle(.borderless)
+                        HStack(spacing: 8) {
+                            Button { judgeWhy = proposal } label: { mealPill("Why?").frame(maxWidth: .infinity) }
+                                .buttonStyle(.borderless)
+                            Button { dismissProposal(proposal) } label: { mealPill("Not now").frame(maxWidth: .infinity) }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .listRowBackground(Color.purple.opacity(0.16))
+                .sheet(isPresented: Binding(get: { judgeWhy != nil }, set: { if !$0 { judgeWhy = nil } })) {
+                    if let why = judgeWhy {
+                        JudgeWhyView(
+                            proposal: why,
+                            onDefault: { acceptProposal(why, makeDefault: true) },
+                            onOnce: { acceptProposal(why, makeDefault: false) },
+                            onNotNow: { dismissProposal(why) }
+                        )
+                    }
+                }
+            }
+        }
+
         // MARK: - The Meal flow in three steps (2026-12-10)
 
         /// A saved meal chosen on step 1 (or from the full list): fill it in and go to "how much".
@@ -1373,6 +1478,7 @@ extension Treatments {
             if mealStep == 1 {
                 stepWhat
             } else if mealStep == 2 {
+                judgeCard
                 mealSection
                 stepLater
                 Section { timeRow }.listRowBackground(Color.chart)
@@ -1410,6 +1516,14 @@ extension Treatments {
                         Button { pickMeal(meal) } label: {
                             HStack {
                                 Text(meal.name).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+                                if JudgeStore.shared.proposal(for: meal) != nil {
+                                    Text("\u{2726} new idea")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.purple.opacity(0.22)))
+                                        .foregroundStyle(Color.purple)
+                                }
                                 Spacer()
                                 Text(stepMealText(meal)).font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -1515,7 +1629,11 @@ extension Treatments {
         /// Step 2: on to the dose.
         private var stepNext: some View {
             Section {
-                Button { mealStep = 3 } label: {
+                Button {
+                    // A strategy that holds the bolus switches Hold on; it stays yours to switch off.
+                    if state.atePreset?.hold == true, state.canHoldBolus { state.holdBolus = true }
+                    mealStep = 3
+                } label: {
                     Text("Next: dose")
                         .font(.headline)
                         .foregroundStyle(Color.white)
@@ -3190,6 +3308,134 @@ struct WhatWasItView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
             }
+        }
+    }
+}
+
+/// "Why?": the times the meal was eaten on one chart, the lows labelled, one pill for a meal
+/// that counted differently, and one sentence on what the new strategy does.
+struct JudgeWhyView: View {
+    let proposal: JudgeProposal
+    let onDefault: () -> Void
+    let onOnce: () -> Void
+    let onNotNow: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    private static let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE d MMM"
+        return formatter
+    }()
+
+    private struct Point: Identifiable {
+        let id: String
+        let meal: String
+        let minute: Double
+        let glucose: Double
+    }
+
+    private func label(_ use: JudgeProposal.Use) -> String {
+        Self.day.string(from: Date(timeIntervalSince1970: use.t / 1000))
+    }
+
+    private var points: [Point] {
+        proposal.uses.flatMap { use in
+            use.chart.compactMap { pair -> Point? in
+                guard pair.count == 2 else { return nil }
+                return Point(id: "\(use.t)-\(pair[0])", meal: label(use), minute: pair[0], glucose: pair[1])
+            }
+        }
+    }
+
+    private var lows: [Point] {
+        proposal.uses.compactMap { use -> Point? in
+            guard let low = use.low, let minute = use.lowMin, minute <= 240 else { return nil }
+            return Point(id: "low-\(use.t)", meal: label(use), minute: minute, glucose: low)
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    Text(proposal.headline)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                }
+                .listRowBackground(Color.purple.opacity(0.18))
+
+                Section {
+                    Chart {
+                        RectangleMark(yStart: .value("Low", 70), yEnd: .value("High", 180))
+                            .foregroundStyle(Color.green.opacity(0.10))
+                        ForEach(points) { point in
+                            LineMark(x: .value("Minutes", point.minute), y: .value("Glucose", point.glucose))
+                                .foregroundStyle(by: .value("Meal", point.meal))
+                                .interpolationMethod(.catmullRom)
+                        }
+                        ForEach(lows) { point in
+                            PointMark(x: .value("Minutes", point.minute), y: .value("Glucose", point.glucose))
+                                .foregroundStyle(Color.red)
+                                .annotation(position: .bottom) {
+                                    Text("\(Int(point.glucose)) at \(Int(point.minute)) min").font(.caption2.weight(.bold))
+                                }
+                        }
+                    }
+                    .chartXScale(domain: 0 ... 240)
+                    .chartXAxis {
+                        AxisMarks(values: [0.0, 60.0, 120.0, 180.0, 240.0]) { value in
+                            AxisGridLine()
+                            AxisValueLabel {
+                                if let minutes = value.as(Double.self) { Text(minutes == 0 ? "meal" : "+\(Int(minutes / 60)) h") }
+                            }
+                        }
+                    }
+                    .frame(height: 190)
+                    ForEach(Array(proposal.unusual.enumerated()), id: \.offset) { _, item in
+                        Text("\(item.when): \(item.text)")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.orange.opacity(0.2)))
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+
+                Section {
+                    Text(proposal.does).font(.subheadline.weight(.semibold))
+                    if let warn = proposal.warn, !warn.isEmpty {
+                        Text(warn).font(.caption).foregroundStyle(Color.orange)
+                    }
+                }
+
+                Section {
+                    Button {
+                        onDefault()
+                        dismiss()
+                    } label: {
+                        Text("Use it and make it the default").font(.headline).frame(maxWidth: .infinity)
+                    }
+                    .listRowBackground(Color.purple)
+                    .foregroundStyle(Color.white)
+                    Button {
+                        onOnce()
+                        dismiss()
+                    } label: {
+                        Text("Use it this time only").frame(maxWidth: .infinity)
+                    }
+                    Button {
+                        onNotNow()
+                        dismiss()
+                    } label: {
+                        Text("Not now").frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .navigationTitle("Why this strategy")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Back") { dismiss() } } }
         }
     }
 }

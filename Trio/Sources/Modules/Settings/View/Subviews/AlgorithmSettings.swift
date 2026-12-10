@@ -99,6 +99,9 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: HeldBolusSettingsView()) {
                         SettingsMenuRow(title: "Held Meal Bolus", detail: "Hold a meal bolus until glucose rises", mark: .mine)
                     }
+                    NavigationLink(destination: StrategySuggestionsSettingsView()) {
+                        SettingsMenuRow(title: "Strategy Suggestions", detail: "The meal judge: limits, cost, unusual meals", mark: .mine)
+                    }
                     NavigationLink(destination: MealPlanSettingsView(resolver: resolver, part: .watch)) {
                         SettingsMenuRow(title: "Bolus on the Watch", detail: "How to confirm on the watch, bolus check", mark: .mine)
                     }
@@ -572,5 +575,81 @@ struct MealPlanSettingsView: View {
         pendingText = p.live > 0
             ? "Still to come: \(p.portions) portions, \(grams) g (\(p.live) will be entered)"
             : "Still to come: \(p.portions) portions, \(grams) g (record only)"
+    }
+}
+
+/// The meal judge's settings: whether it suggests, what a proposal may do, what it may cost, and
+/// what counts as an unusual meal. Sent to the server when the page is left; enforced there.
+struct StrategySuggestionsSettingsView: View {
+    @AppStorage("Judge.enabled") private var enabled = true
+    @AppStorage("Judge.useAI") private var useAI = true
+    @AppStorage("Judge.mealsNeeded") private var mealsNeeded = 2
+    @AppStorage("Judge.monthlyLimitUSD") private var monthlyLimit = 20
+    @AppStorage("Judge.capPercent") private var capPercent = 50
+    @AppStorage("Judge.maxLater") private var maxLater = 8
+    @AppStorage("Judge.startedLow") private var startedLow = 80
+    @AppStorage("Judge.startedHigh") private var startedHigh = 160
+    @AppStorage("Judge.iobBeforeTenths") private var iobTenths = 10
+    @AppStorage("Judge.rescueBeforeMin") private var rescueBefore = 90
+    @AppStorage("Judge.workoutBeforeH") private var workoutBefore = 3
+    @AppStorage("Judge.dosedLateMin") private var dosedLate = 30
+    @AppStorage("Judge.otherMealH") private var otherMeal = 3
+    @AppStorage("Judge.sensorGapMin") private var sensorGap = 30
+
+    var body: some View {
+        Form {
+            Section(
+                footer: Text(
+                    "A day after a saved meal you have eaten before, its results are judged and a new strategy may be proposed. You see it only when you pick that meal again, and nothing changes unless you accept it."
+                )
+            ) {
+                Toggle("Suggest strategies", isOn: $enabled)
+                if enabled {
+                    Toggle("Use the AI judge", isOn: $useAI)
+                    Stepper("Meals needed before judging: \(mealsNeeded)", value: $mealsNeeded, in: 2 ... 6)
+                }
+            }
+            if enabled {
+                Section(header: Text("Limits on a proposal"), footer: Text("Checked on the server: a proposal over these is never shown.")) {
+                    Stepper("Most total carbs: highest for that meal +\(capPercent)%", value: $capPercent, in: 0 ... 150, step: 10)
+                    Stepper("Most later entries: \(maxLater)", value: $maxLater, in: 0 ... 8)
+                }
+                if useAI {
+                    Section(
+                        header: Text("Cost"),
+                        footer: Text("When the month reaches the limit, the fixed rules take over until the next month.")
+                    ) {
+                        Stepper("Monthly limit: $\(monthlyLimit)", value: $monthlyLimit, in: 0 ... 100, step: 5)
+                        HStack {
+                            Text("Spent this month")
+                            Spacer()
+                            Text(JudgeStore.shared.spendText.isEmpty ? "nothing yet" : JudgeStore.shared.spendText)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section(
+                    header: Text("What counts as an unusual meal"),
+                    footer: Text(
+                        "The fixed rules leave unusual meals out. The AI sees every meal with these marks on it and decides how much weight each deserves."
+                    )
+                ) {
+                    Stepper("Started low: under \(startedLow)", value: $startedLow, in: 60 ... 110, step: 5)
+                    Stepper("Started high: over \(startedHigh)", value: $startedHigh, in: 120 ... 250, step: 10)
+                    Stepper(
+                        "Insulin already on board: over \(String(format: "%.1f", Double(iobTenths) / 10)) U",
+                        value: $iobTenths, in: 0 ... 50, step: 5
+                    )
+                    Stepper("After a rescue: within \(rescueBefore) min", value: $rescueBefore, in: 15 ... 240, step: 15)
+                    Stepper("After a workout: within \(workoutBefore) h", value: $workoutBefore, in: 1 ... 12)
+                    Stepper("Dosed late: bolus over \(dosedLate) min after eating", value: $dosedLate, in: 10 ... 120, step: 5)
+                    Stepper("Another meal within \(otherMeal) h after", value: $otherMeal, in: 1 ... 6)
+                    Stepper("Sensor gap: over \(sensorGap) min missing", value: $sensorGap, in: 10 ... 120, step: 5)
+                }
+            }
+        }
+        .navigationTitle("Strategy Suggestions")
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { JudgeConfig.send() }
     }
 }
