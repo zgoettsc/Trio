@@ -932,6 +932,24 @@ struct JudgeProposal: Codable, Equatable {
     }
 }
 
+/// What became of one proposal: accepted as the default, used once, or "not now".
+struct JudgeRecord: Codable, Identifiable, Equatable {
+    var meal: String
+    var at: Double
+    var source: String
+    var from: String
+    /// The strategy it became, when accepted.
+    var to: String?
+    /// "default", "once" or "notNow".
+    var choice: String
+    var date: Date
+    var headline: String
+    var words: String
+
+    var id: String { meal + "-" + String(at) }
+    var accepted: Bool { choice != "notNow" && to != nil }
+}
+
 /// Proposals waiting in Trio. Read from the shared record with each sync; a proposal shows only
 /// when its meal is picked, until it is accepted or dismissed.
 final class JudgeStore {
@@ -983,11 +1001,47 @@ final class JudgeStore {
         return found
     }
 
+    private static let historyKey = "Judge.history"
+
+    /// Every proposal acted on, oldest first (Settings > Strategy Suggestions > Proposals and results).
+    var history: [JudgeRecord] {
+        guard let data = UserDefaults.standard.data(forKey: Self.historyKey),
+              let list = try? JSONDecoder().decode([JudgeRecord].self, from: data) else { return [] }
+        return list
+    }
+
+    /// Proposals not yet accepted or dismissed.
+    var waiting: [JudgeProposal] {
+        proposals.filter { handled[$0.key] != $0.value.at }.map(\.value).sorted { $0.at > $1.at }
+    }
+
+    /// Meals the judge has looked at (lower-cased names), proposal or not.
+    var judgedMeals: [String] {
+        guard let text = UserDefaults.standard.string(forKey: Self.rawKey), let data = text.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let done = root["done"] as? [String: Any] else { return [] }
+        return Array(done.keys)
+    }
+
     /// Accepted or "Not now": it is not offered again. A later judgement is a new proposal.
     func handle(_ proposal: JudgeProposal, action: String, letter: String? = nil) {
         var all = handled
         all[Self.key(proposal.meal)] = proposal.at
         UserDefaults.standard.set(all, forKey: Self.handledKey)
+        var made = MealStrategy(
+            letter: letter ?? "", carbsNow: proposal.strategy.carbsNow, laterStart: proposal.strategy.laterStart,
+            portions: proposal.strategy.portions, portionGrams: proposal.strategy.portionGrams,
+            portionMinutes: proposal.strategy.portionMinutes, giveUpHours: 5, capLater: 0
+        )
+        made.hold = proposal.strategy.hold
+        var past = history
+        past.append(JudgeRecord(
+            meal: proposal.meal, at: proposal.at, source: proposal.source, from: proposal.from, to: letter,
+            choice: action, date: Date(), headline: proposal.headline, words: MealStrategiesView.words(made)
+        ))
+        if let data = try? JSONEncoder().encode(Array(past.suffix(200))) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
         var payload: [String: AlgorithmTelemetryJSONValue] = [
             "action": .string("judge"), "choice": .string(action), "meal": .string(proposal.meal),
             "judgedAt": .double(proposal.at / 1000), "judge": .string(proposal.source), "source": .string("phone")

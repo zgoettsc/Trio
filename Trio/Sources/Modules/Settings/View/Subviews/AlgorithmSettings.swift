@@ -4,6 +4,7 @@
 //
 //  Created by Deniz Cengiz on 26.07.24.
 //
+import Charts
 import Foundation
 import SwiftUI
 import Swinject
@@ -604,6 +605,7 @@ struct StrategySuggestionsSettingsView: View {
                 )
             ) {
                 Toggle("Suggest strategies", isOn: $enabled)
+                NavigationLink("Proposals and results") { JudgeResultsView() }
                 if enabled {
                     Toggle("Use the AI judge", isOn: $useAI)
                     Stepper("Meals needed before judging: \(mealsNeeded)", value: $mealsNeeded, in: 2 ... 6)
@@ -651,5 +653,366 @@ struct StrategySuggestionsSettingsView: View {
         .navigationTitle("Strategy Suggestions")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { JudgeConfig.send() }
+    }
+}
+
+// MARK: - Proposals and results (2026-12-10)
+
+/// How one strategy of a meal has gone, from the results Trio keeps for each use.
+struct JudgeSide {
+    let letter: String
+    let uses: [MealUse]
+
+    var scored: [MealUse] { uses.filter(\.scored) }
+    var meals: Int { scored.count }
+    var lows: Int { scored.filter { ($0.lowest ?? 100) < 70 }.count }
+    var lowest: Int? { scored.compactMap(\.lowest).min().map { Int($0) } }
+    var averagePeak: Int? { meals == 0 ? nil : Int((scored.compactMap(\.peak).reduce(0, +) / Double(meals)).rounded()) }
+    var averageAbove: Int? { meals == 0 ? nil : scored.compactMap(\.minutesAbove180).reduce(0, +) / meals }
+}
+
+/// The verdict on an accepted proposal. Fixed rules, not the AI: the scorecard is kept
+/// independent of what it scores.
+enum JudgeVerdict {
+    case tooEarly, better, noBetter
+
+    static func of(before: JudgeSide, after: JudgeSide) -> JudgeVerdict {
+        guard after.meals >= 2 else { return .tooEarly }
+        let was = before.meals == 0 ? 1.0 : Double(before.lows) / Double(before.meals)
+        let now = Double(after.lows) / Double(after.meals)
+        let aboveOK = (after.averageAbove ?? 0) <= (before.averageAbove ?? 0) + 15
+        let fewerLows = now < was || (was == 0 && now == 0 && (after.averageAbove ?? 0) < (before.averageAbove ?? 0))
+        return fewerLows && aboveOK ? .better : .noBetter
+    }
+
+    var text: String {
+        switch self {
+        case .tooEarly: return "Too early"
+        case .better: return "Better"
+        case .noBetter: return "No better"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .tooEarly: return Color.secondary
+        case .better: return Color.green
+        case .noBetter: return Color.red
+        }
+    }
+}
+
+/// Settings > Strategy Suggestions > Proposals and results: every proposal, what was done with
+/// it, and how the meal has gone since against how it went before.
+struct JudgeResultsView: View {
+    @State private var filter = 0
+    @State private var records: [JudgeRecord] = []
+    @State private var waiting: [JudgeProposal] = []
+    @State private var kept: [String] = []
+
+    private func meal(_ name: String) -> MealPreset? {
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return MealPresetStore.shared.all.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }
+    }
+
+    private func sides(_ record: JudgeRecord) -> (before: JudgeSide, after: JudgeSide)? {
+        guard let to = record.to, let found = meal(record.meal) else { return nil }
+        return (JudgeSide(letter: record.from, uses: found.usesOf(record.from)), JudgeSide(letter: to, uses: found.usesOf(to)))
+    }
+
+    /// The newest record for each meal.
+    private var latest: [JudgeRecord] {
+        var seen = Set<String>()
+        return records.reversed().filter { seen.insert($0.meal.lowercased()).inserted }
+    }
+
+    private var accepted: [JudgeRecord] { latest.filter(\.accepted) }
+
+    private var lowsLine: String {
+        var before = (0, 0), after = (0, 0)
+        for record in accepted {
+            guard let pair = sides(record) else { continue }
+            before = (before.0 + pair.before.lows, before.1 + pair.before.meals)
+            after = (after.0 + pair.after.lows, after.1 + pair.after.meals)
+        }
+        return "\(before.0) of \(before.1) \u{2192} \(after.0) of \(after.1)"
+    }
+
+    private func reload() {
+        records = JudgeStore.shared.history
+        waiting = JudgeStore.shared.waiting
+        let handled = Set(records.map { $0.meal.lowercased() })
+        let pending = Set(waiting.map { $0.meal.lowercased() })
+        kept = JudgeStore.shared.judgedMeals.filter { !handled.contains($0) && !pending.contains($0) }.sorted()
+    }
+
+    private func tile(_ value: Int, _ label: String) -> some View {
+        VStack(spacing: 2) {
+            Text("\(value)").font(.title2.weight(.bold))
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    tile(records.count + waiting.count, "proposed")
+                    tile(records.filter(\.accepted).count, "accepted")
+                    tile(waiting.count, "waiting")
+                    tile(records.filter { $0.choice == "notNow" }.count, "not now")
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Lows on accepted strategies")
+                        Text("meals that went under 70, before and after").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(lowsLine).fontWeight(.semibold)
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Review")
+                        Text("after 10 accepted proposals").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(accepted.count) of 10").foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Picker("", selection: $filter) {
+                    Text("All").tag(0)
+                    Text("Waiting").tag(1)
+                    Text("Accepted").tag(2)
+                    Text("Not now").tag(3)
+                }
+                .pickerStyle(.segmented)
+            }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+
+            Section {
+                if filter == 0 || filter == 1 {
+                    ForEach(waiting, id: \.meal) { proposal in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(proposal.meal)
+                                Text("proposal waiting: shows when you pick this meal").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\u{2726} waiting").font(.caption.weight(.semibold)).foregroundStyle(Color.purple)
+                        }
+                    }
+                }
+                ForEach(latest.filter { filter == 0 || (filter == 2 && $0.accepted) || (filter == 3 && !$0.accepted) }) { record in
+                    if record.accepted, let pair = sides(record) {
+                        let verdict = JudgeVerdict.of(before: pair.before, after: pair.after)
+                        NavigationLink {
+                            JudgeMealResultView(record: record)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(record.meal)
+                                    Text(
+                                        "\(record.from) \u{2192} \(record.to ?? "?") \u{00B7} lows \(pair.before.lows) of \(pair.before.meals) \u{2192} \(pair.after.lows) of \(pair.after.meals)"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(verdict.text).font(.caption.weight(.semibold)).foregroundStyle(verdict.color)
+                            }
+                        }
+                    } else {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(record.meal)
+                                Text("you chose not now \u{00B7} " + record.date.formatted(date: .abbreviated, time: .omitted))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("Not now").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if filter == 0 {
+                    ForEach(kept, id: \.self) { name in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(meal(name)?.name ?? name)
+                                Text("judged: nothing to change").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("Keep").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if records.isEmpty, waiting.isEmpty, kept.isEmpty {
+                    Text("Nothing has been judged yet. A saved meal is judged a day after you eat it for the second time.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Proposals and Results")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: reload)
+    }
+}
+
+/// One accepted proposal: the strategy it replaced against the one it became, on the same
+/// measures, with the glucose of each meal on one chart.
+struct JudgeMealResultView: View {
+    let record: JudgeRecord
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var meal: MealPreset?
+    @State private var points: [Point] = []
+    @State private var wentBack = false
+
+    struct Point: Identifiable {
+        let id: String
+        let series: String
+        let after: Bool
+        let minute: Double
+        let glucose: Double
+    }
+
+    private var before: JudgeSide { JudgeSide(letter: record.from, uses: meal?.usesOf(record.from) ?? []) }
+    private var after: JudgeSide { JudgeSide(letter: record.to ?? "", uses: meal?.usesOf(record.to ?? "") ?? []) }
+
+    private func load() async {
+        let key = record.meal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let found = MealPresetStore.shared.all.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }
+        meal = found
+        guard let found, let to = record.to else { return }
+        let uses = found.usesOf(record.from).map { ($0, false) } + found.usesOf(to).map { ($0, true) }
+        guard let earliest = uses.map({ $0.0.date }).min() else { return }
+        let readings = await MealGlucose.load(since: earliest)
+        var made: [Point] = []
+        for (use, isAfter) in uses {
+            for reading in readings where reading.date >= use.date && reading.date <= use.date.addingTimeInterval(4 * 3600) {
+                let minute = reading.date.timeIntervalSince(use.date) / 60
+                made.append(Point(
+                    id: use.id + "-" + String(Int(minute)), series: use.id, after: isAfter, minute: minute, glucose: reading.value
+                ))
+            }
+        }
+        points = made
+    }
+
+    private func row(_ label: String, _ was: String, _ now: String, good: Bool? = nil) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(was).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
+            Text(now)
+                .fontWeight(.semibold)
+                .foregroundStyle(good == nil ? Color.primary : (good == true ? Color.green : Color.red))
+                .frame(width: 70, alignment: .trailing)
+        }
+        .font(.subheadline)
+    }
+
+    private func headline(_ verdict: JudgeVerdict) -> String {
+        let name = record.to ?? "the new strategy"
+        switch verdict {
+        case .tooEarly:
+            return "Too early: \(after.meals) finished " + (after.meals == 1 ? "meal" : "meals") + " on \(name) so far."
+        case .better:
+            return "Better so far: \(after.lows) " + (after.lows == 1 ? "low" : "lows") + " in \(after.meals) meals on \(name)."
+        case .noBetter:
+            return "No better on \(name) so far."
+        }
+    }
+
+    private func text(_ value: Int?, _ unit: String = "") -> String { value.map { "\($0)" + unit } ?? "\u{2013}" }
+
+    var body: some View {
+        let verdict = JudgeVerdict.of(before: before, after: after)
+        List {
+            Section {
+                Text(headline(verdict))
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            }
+            .listRowBackground(verdict.color.opacity(verdict == .tooEarly ? 0.12 : 0.2))
+
+            Section {
+                row("", record.from + " (before)", (record.to ?? "") + " (now)")
+                row("Meals", "\(before.meals)", "\(after.meals)")
+                row("Went under 70", "\(before.lows)", "\(after.lows)", good: after.meals == 0 ? nil : after.lows <= before.lows)
+                row("Lowest", text(before.lowest), text(after.lowest))
+                row("Average peak", text(before.averagePeak), text(after.averagePeak))
+                row("Min above 180", text(before.averageAbove), text(after.averageAbove))
+            }
+
+            if !points.isEmpty {
+                Section(footer: Text("Dashed grey: meals on \(record.from). Purple: meals on \(record.to ?? "the new strategy").")) {
+                    Chart {
+                        RectangleMark(yStart: .value("Low", 70), yEnd: .value("High", 180))
+                            .foregroundStyle(Color.green.opacity(0.10))
+                        ForEach(points) { point in
+                            LineMark(
+                                x: .value("Minutes", point.minute),
+                                y: .value("Glucose", point.glucose),
+                                series: .value("Meal", point.series)
+                            )
+                            .foregroundStyle(point.after ? Color.purple : Color.gray)
+                            .lineStyle(StrokeStyle(lineWidth: point.after ? 2.6 : 1.6, dash: point.after ? [] : [4, 4]))
+                        }
+                    }
+                    .chartXScale(domain: 0 ... 240)
+                    .chartXAxis {
+                        AxisMarks(values: [0.0, 60.0, 120.0, 180.0, 240.0]) { value in
+                            AxisGridLine()
+                            AxisValueLabel {
+                                if let minutes = value.as(Double.self) { Text(minutes == 0 ? "meal" : "+\(Int(minutes / 60)) h") }
+                            }
+                        }
+                    }
+                    .frame(height: 190)
+                }
+            }
+
+            Section(header: Text("What happened")) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(record.to ?? "A strategy") proposed" + (record.source == "ai" ? " by the judge" : " by the fixed rules"))
+                        Text(record.words).font(.caption).foregroundStyle(.secondary)
+                        Text(record.headline).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(Date(timeIntervalSince1970: record.at / 1000).formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text(record.choice == "default" ? "You made it the default" : "You used it once")
+                    Spacer()
+                    Text(record.date.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if let meal, meal.currentLetter != record.from, meal.strategy(record.from)?.deleted == false {
+                Section(footer: Text(wentBack ? "\(record.from) is the default again." : "Nothing is switched for you. This makes \(record.from) what Trio fills in for this meal.")) {
+                    Button("Go back to \(record.from)") {
+                        var changed = meal
+                        changed.makeDefaultStrategy(record.from)
+                        MealPresetStore.shared.save(changed)
+                        FoodLog.changed("strategy", meal: changed, strategy: record.from, changes: ["default back to \(record.from)"])
+                        self.meal = changed
+                        wentBack = true
+                    }
+                    .disabled(wentBack)
+                }
+            }
+        }
+        .navigationTitle(record.meal)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
     }
 }
