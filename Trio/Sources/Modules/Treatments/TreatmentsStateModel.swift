@@ -134,6 +134,9 @@ extension Treatments {
         /// What the size last filled in. Carbs or a bolus that differ from these were typed,
         /// and are left alone when the size or speed changes.
         var ateFilledCarbs: Decimal?
+        /// The size or saved meal the carbs were filled in for: picking another one starts again
+        /// from its own amount, and drops any "this time" change made to the one before.
+        var ateFilledFor: String?
         var ateFilledBolus: Decimal?
         /// A starred meal preset chosen in place of a size, and today's portion of it.
         var atePresetId: String?
@@ -625,6 +628,25 @@ extension Treatments {
             return apsManager.roundBolus(amount: result.insulinCalculated)
         }
 
+        /// Why the recommendation is zero although the sums come to a dose: the calculator's own
+        /// stops (glucose or the lowest forecast under 54, or no loop for 15 minutes). Words only.
+        var noDoseReason: String? {
+            guard insulinCalculated == 0, carbsCountedNow > 0, wholeCalc > 0 else { return nil }
+            let would = apsManager.roundBolus(amount: factoredInsulin)
+            let sums = would > 0 ? " The sums alone come to \(would) U." : ""
+            if Date().timeIntervalSince(apsManager.lastLoopDate) > 15 * 60 {
+                return "No bolus recommended: the loop has not run for 15 minutes." + sums
+            }
+            let show: (Decimal) -> String = { self.units == .mgdL ? "\(Int(truncating: $0 as NSNumber))" : $0.formattedAsMmolL }
+            if currentBG < 54 {
+                return "No bolus recommended: glucose is under \(show(54))." + sums
+            }
+            if minPredBG < 54 {
+                return "No bolus recommended: the forecast dips to \(show(minPredBG)) before this food arrives (the stop is under \(show(54))). Log the carbs and look again in 10 to 15 minutes." + sums
+            }
+            return nil
+        }
+
         /// Carbs a size stands for (Settings > Meal Sizes and Slow Meals).
         func ateSizeCarbs(_ size: String) -> Decimal {
             Decimal(MealPlanPolicy.split(size: size, speed: "normal", MealPlanConfig.current).counted)
@@ -637,19 +659,24 @@ extension Treatments {
             if let split = atePresetSplit {
                 // A preset and a size are one or the other.
                 if ateSize != nil { ateSize = nil; ateSpeed = nil }
-                if carbs == 0 || carbs == ateFilledCarbs {
+                let key = "meal:" + (atePresetId ?? "")
+                if carbs == 0 || carbs == ateFilledCarbs || (ateFilledCarbs != nil && ateFilledFor != key) {
                     carbs = min(Decimal(split.now), maxCarbs)
                     ateFilledCarbs = carbs
+                    ateFilledFor = key
                 }
             } else if fills, let size = ateSize {
-                if carbs == 0 || carbs == ateFilledCarbs {
+                let key = "size:" + size
+                if carbs == 0 || carbs == ateFilledCarbs || (ateFilledCarbs != nil && ateFilledFor != key) {
                     carbs = min(ateSizeCarbs(size), maxCarbs)
                     ateFilledCarbs = carbs
+                    ateFilledFor = key
                 }
             } else if let filled = ateFilledCarbs {
                 // size cleared: take back what it filled in, unless the carbs were changed since
                 if carbs == filled { carbs = 0 }
                 ateFilledCarbs = nil
+                ateFilledFor = nil
             }
             // Held bolus: offered switched on for a slow meal while glucose is not rising.
             if HeldBolusConfig.enabled {

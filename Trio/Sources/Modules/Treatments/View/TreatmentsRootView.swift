@@ -534,6 +534,13 @@ extension Treatments {
                 .buttonStyle(.bordered).padding(.trailing, -10)
             }
 
+            if let reason = state.noDoseReason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Text("Bolus")
                 Spacer()
