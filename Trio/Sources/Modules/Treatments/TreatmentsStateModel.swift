@@ -669,6 +669,22 @@ extension Treatments {
             }
         }
 
+        /// Moves the carbs of the size or saved meal picked, for this entry only. What was filled
+        /// in stays on record (so the entry shows as changed), and the suggested bolus follows
+        /// unless the bolus was changed by hand.
+        @MainActor func ateNudgeCarbs(by delta: Decimal) async {
+            let next = min(max(carbs + delta, 0), maxCarbs)
+            guard next != carbs else { return }
+            let followsSuggestion = amount == 0 || amount == ateFilledBolus
+            carbs = next
+            await updateForecasts()
+            insulinCalculated = await calculateInsulin()
+            if followsSuggestion, ateFilledBolus != nil {
+                amount = insulinCalculated
+                ateFilledBolus = amount
+            }
+        }
+
         /// For the record: a meal entered on the phone from an Ate size, with what was filled in
         /// and what was actually entered and given.
         private func logAteMealConfirmed(size: String, planId: String, split: MealPlanPolicy.Split?, sizeCarbs filled: Decimal? = nil) {

@@ -1380,6 +1380,7 @@ extension Treatments {
                     Text(ateSummary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    ateNudgeRow
                 }
                 .padding(.vertical, 4)
                 .onChange(of: state.ateSize) { _, _ in ateNameFocused = false }
@@ -1502,6 +1503,39 @@ extension Treatments {
             if state.ateSpeed != nil { return "pick a size too" }
             if presetsOn, !newMealMode { return "pick a saved meal, or New meal" }
             return MealPlanConfig.suggestEnabled ? "pick a size to fill in carbs and bolus" : "label only, no dose"
+        }
+
+        /// Carbs of the size or saved meal picked, moved up or down for this entry only. The
+        /// suggested bolus follows unless the bolus was changed by hand.
+        @ViewBuilder private var ateNudgeRow: some View {
+            if MealPlanConfig.suggestEnabled, state.ateSize != nil || state.atePresetId != nil, let filled = state.ateFilledCarbs {
+                let now = Int(truncating: state.carbs as NSNumber)
+                let base = Int(truncating: filled as NSNumber)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Carbs this time").font(.subheadline)
+                        Text(now == base ? "as saved" : "\(now > base ? "+" : "")\(now - base) g this time; saved amount stays \(base) g")
+                            .font(.caption)
+                            .foregroundStyle(now == base ? Color.secondary : Color.purple)
+                    }
+                    Spacer()
+                    Button { Task { await state.ateNudgeCarbs(by: -5) } } label: {
+                        Image(systemName: "minus.circle.fill").font(.title2)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(now <= 5)
+                    Text("\(now) g").font(.headline).monospacedDigit().frame(minWidth: 52)
+                    Button { Task { await state.ateNudgeCarbs(by: 5) } } label: {
+                        Image(systemName: "plus.circle.fill").font(.title2)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                if now != base {
+                    Button("Back to \(base) g") { Task { await state.ateNudgeCarbs(by: filled - state.carbs) } }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.semibold))
+                }
+            }
         }
 
         private func ateChipRow(_ options: [String], selection: Binding<String?>) -> some View {

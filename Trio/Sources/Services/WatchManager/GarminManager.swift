@@ -2589,15 +2589,36 @@ final class WatchLabelStore: ObservableObject {
     /// moves; carbs and insulin are their own entries. The record notes the move so Z-Score
     /// shows the label at its new time.
     func move(_ label: WatchLabel, to date: Date) {
-        guard abs(date.timeIntervalSince(label.date)) >= 30 else { return }
+        change(label, date: date, text: nil)
+    }
+
+    /// The label being edited in History (set by a tap on the label or on its carb row).
+    @Published var editing: WatchLabel?
+
+    /// The label for a carb entry made with it: same moment, within two seconds.
+    func label(forCarbsAt date: Date?) -> WatchLabel? {
+        guard let date else { return nil }
+        return labels.first { abs($0.date.timeIntervalSince(date)) <= 2 }
+    }
+
+    /// Changes a label's time, its text (the meal it was), or both.
+    func change(_ label: WatchLabel, date: Date, text: String?) {
+        let moved = abs(date.timeIntervalSince(label.date)) >= 30
+        let newText = text ?? label.text
+        guard moved || newText != label.text else { return }
         DispatchQueue.main.async {
             var updated = self.labels.filter { $0.id != label.id }
-            updated.append(WatchLabel(id: label.id, date: date, text: label.text, planId: label.planId))
+            updated.append(WatchLabel(id: label.id, date: moved ? date : label.date, text: newText, planId: label.planId))
             self.labels = updated
             if let data = try? JSONEncoder().encode(updated) {
                 UserDefaults.standard.set(data, forKey: self.defaultsKey)
             }
         }
+        guard moved else { return }
+        self.logMove(label, to: date)
+    }
+
+    private func logMove(_ label: WatchLabel, to date: Date) {
         var payload: [String: AlgorithmTelemetryJSONValue] = [
             "labelAt": .double(label.date.timeIntervalSince1970),
             "movedTo": .double(date.timeIntervalSince1970)
