@@ -1397,9 +1397,20 @@ extension Treatments {
             state.atePresetId = meal.id
             newMealMode = false
             mealSearch = ""
-            mealStep = 2
+            // A saved meal at its usual size goes straight to the dose (Back shows "how much").
+            // It stops at "how much" when the judge has a proposal waiting for it.
+            let straight = JudgeStore.shared.proposal(for: meal) == nil
+            mealStep = straight ? 3 : 2
             // The meal section that normally reacts to this is not on screen during step 1.
-            Task { await state.ateSelectionChanged() }
+            Task { @MainActor in
+                await state.ateSelectionChanged()
+                if straight { applyStrategyHold() }
+            }
+        }
+
+        /// A strategy that holds the bolus switches Hold on; it stays yours to switch off.
+        private func applyStrategyHold() {
+            if state.atePreset?.hold == true, state.canHoldBolus { state.holdBolus = true }
         }
 
         /// A new meal, by the name typed (or none): size and speed are chosen on step 2.
@@ -1630,8 +1641,7 @@ extension Treatments {
         private var stepNext: some View {
             Section {
                 Button {
-                    // A strategy that holds the bolus switches Hold on; it stays yours to switch off.
-                    if state.atePreset?.hold == true, state.canHoldBolus { state.holdBolus = true }
+                    applyStrategyHold()
                     mealStep = 3
                 } label: {
                     Text("Next: dose")
