@@ -39,6 +39,8 @@ extension Treatments {
         @State private var mealSearch = ""
         /// The judge's proposal being explained ("Why?").
         @State private var judgeWhy: JudgeProposal?
+        /// The meal whose strategies are open (step 2, "Strategy C").
+        @State private var strategiesFor: String?
         /// Bumped when a proposal is accepted or dismissed, so its card goes away.
         @State private var judgeTick = 0
         @State private var showSavedMeals = false
@@ -1286,6 +1288,43 @@ extension Treatments {
             .buttonStyle(.borderless)
         }
 
+        /// Step 2: which strategy doses this meal, and the way to all of them.
+        @ViewBuilder private var strategyRow: some View {
+            if let preset = state.atePreset {
+                let count = preset.liveStrategies.count
+                Section {
+                    Button { strategiesFor = preset.id } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Strategy \(preset.currentLetter)" + (state.ateStrategyOnce != nil ? " (this time only)" : ""))
+                                    .foregroundStyle(Color.primary)
+                                Text(MealStrategiesView.words(preset.asStrategy(preset.currentLetter)))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            Text(count == 1 ? "1 strategy" : "\(count) strategies").font(.subheadline).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+                .sheet(isPresented: Binding(get: { strategiesFor != nil }, set: { if !$0 { strategiesFor = nil } })) {
+                    if let id = strategiesFor {
+                        MealStrategiesView(mealId: id, usingLetter: preset.currentLetter) { letter in
+                            // Use this one for the meal being entered; nil means "the default".
+                            let stored = MealPresetStore.shared.find(id)
+                            state.reloadAtePresets()
+                            state.ateStrategyOnce = letter == stored?.currentLetter ? nil : letter
+                            strategiesFor = nil
+                            Task { await state.ateSelectionChanged() }
+                        }
+                    }
+                }
+            }
+        }
+
         // MARK: - The judge's proposal (2026-12-10)
 
         /// Puts the proposed strategy on the meal being entered. `makeDefault` also makes it what
@@ -1491,6 +1530,7 @@ extension Treatments {
             } else if mealStep == 2 {
                 judgeCard
                 mealSection
+                strategyRow
                 stepLater
                 Section { timeRow }.listRowBackground(Color.chart)
                 stepNext
@@ -3446,6 +3486,277 @@ struct JudgeWhyView: View {
             .navigationTitle("Why this strategy")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Back") { dismiss() } } }
+        }
+    }
+}
+
+// MARK: - A meal's strategies (2026-12-10)
+
+/// Every strategy a meal has, in words: which is the default, which is in use now, where each
+/// came from and how often it has been used. One can be used for this meal only, opened and
+/// changed, or a new one made.
+struct MealStrategiesView: View {
+    let mealId: String
+    /// The strategy on the meal being entered.
+    let usingLetter: String?
+    /// Use this strategy for the meal being entered (the caller works out whether it is the default).
+    let onUse: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var meal: MealPreset?
+
+    static func words(_ strategy: MealStrategy) -> String {
+        var text = "\(strategy.carbsNow) g now"
+        if strategy.portions > 0, strategy.portionGrams > 0 {
+            text += ", then \(strategy.portions) \u{00D7} \(strategy.portionGrams) g"
+            text += strategy.portions > 1
+                ? " every \(strategy.portionMinutes) minutes from \(MealStrategy.clock(strategy.laterStart))"
+                : " after \(MealStrategy.clock(strategy.laterStart))"
+        } else {
+            text += ", nothing later"
+        }
+        if strategy.hold == true { text += ", bolus held until rising" }
+        return text
+    }
+
+    private static let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE d MMM"
+        return formatter
+    }()
+
+    private func origin(_ strategy: MealStrategy) -> String {
+        switch strategy.source {
+        case "ai": return "from the judge"
+        case "rules": return "from the fixed rules"
+        case "dashboard": return "from Z-Score"
+        case "watch": return "from the watch"
+        default: return strategy.letter == "A" && strategy.from == nil ? "how it was first saved" : "yours"
+        }
+    }
+
+    private func used(_ strategy: MealStrategy, in meal: MealPreset) -> String {
+        let uses = meal.usesOf(strategy.letter)
+        guard let last = uses.map(\.date).max() else { return "not used yet" }
+        return (uses.count == 1 ? "used once" : "used \(uses.count) times") + " \u{00B7} " + Self.day.string(from: last)
+    }
+
+    private func reload() { meal = MealPresetStore.shared.find(mealId) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let meal {
+                    ForEach(meal.liveStrategies.reversed()) { strategy in
+                        let isDefault = strategy.letter == meal.currentLetter
+                        let inUse = strategy.letter == (usingLetter ?? meal.currentLetter)
+                        Section {
+                            NavigationLink {
+                                MealStrategyEditView(mealId: mealId, letter: strategy.letter, onUse: { letter in
+                                    onUse(letter)
+                                    dismiss()
+                                }, onSaved: reload)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 8) {
+                                        Text(strategy.letter).font(.headline)
+                                        if isDefault {
+                                            Text("default")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(Color.accentColor.opacity(0.22)))
+                                                .foregroundStyle(Color.accentColor)
+                                        }
+                                        Spacer()
+                                        if inUse {
+                                            Text("using now \u{2713}").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                                        }
+                                    }
+                                    Text(Self.words(strategy))
+                                    Text(origin(strategy) + " \u{00B7} " + used(strategy, in: meal))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            if !inUse {
+                                Button("Use this time") {
+                                    onUse(strategy.letter)
+                                    dismiss()
+                                }
+                            }
+                        }
+                        .listRowBackground(inUse ? Color.accentColor.opacity(0.12) : Color.chart)
+                    }
+                    Section(
+                        footer: Text("Tap a strategy to open it. How each one went (peak, lows, the chart) is on the meal's Details page.")
+                    ) {
+                        NavigationLink {
+                            MealStrategyEditView(mealId: mealId, letter: meal.currentLetter, onUse: { letter in
+                                onUse(letter)
+                                dismiss()
+                            }, onSaved: reload)
+                        } label: {
+                            Label("New strategy", systemImage: "plus")
+                        }
+                    }
+                    .listRowBackground(Color.chart)
+                } else {
+                    Text("This meal is no longer saved.")
+                }
+            }
+            .navigationTitle(meal?.name ?? "Strategies")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Back") { dismiss() } } }
+            .onAppear(perform: reload)
+        }
+    }
+}
+
+/// One strategy, opened: its numbers, the entries it would make if the meal were eaten now, and,
+/// once something is changed, the question of how to save it. A strategy that has dosed a meal
+/// is never overwritten: a change becomes a new one, so its results stay its own.
+struct MealStrategyEditView: View {
+    let mealId: String
+    let letter: String
+    let onUse: (String) -> Void
+    let onSaved: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var loaded = false
+    @State private var carbsNow = 40
+    @State private var portions = 0
+    @State private var portionGrams = 15
+    @State private var laterStart = 45
+    @State private var portionMinutes = 45
+    @State private var hold = false
+    @State private var original: MealStrategy?
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private var edited: MealStrategy? {
+        guard var copy = original else { return nil }
+        copy.carbsNow = carbsNow
+        copy.portions = portions
+        if portions > 0 {
+            copy.portionGrams = portionGrams
+            copy.laterStart = laterStart
+            copy.portionMinutes = portionMinutes
+        }
+        copy.hold = hold ? true : (original?.hold == nil ? nil : false)
+        return copy
+    }
+
+    private var changes: [String] {
+        guard let original, let edited else { return [] }
+        return original.differences(to: edited)
+    }
+
+    private var entries: [(grams: Int, at: Date)] {
+        guard portions > 0 else { return [] }
+        return (0 ..< portions).map { index in
+            (portionGrams, Date().addingTimeInterval(Double(laterStart + index * portionMinutes) * 60))
+        }
+    }
+
+    private func save(makeDefault: Bool) {
+        guard var meal = MealPresetStore.shared.find(mealId), let edited else { return }
+        var draft = meal
+        draft.carbsNow = edited.carbsNow
+        draft.portions = edited.portions
+        draft.portionGrams = edited.portionGrams
+        draft.laterStart = edited.laterStart
+        draft.portionMinutes = edited.portionMinutes
+        draft.capLater = max(meal.capLater, edited.portions * edited.portionGrams)
+        draft.hold = edited.hold
+        let made = changes
+        let saved = meal.addStrategy(edited: draft, source: "phone", makeDefault: makeDefault)
+        MealPresetStore.shared.save(meal)
+        FoodLog.changed("strategy", meal: meal, strategy: saved, changes: made)
+        onSaved()
+        if let saved { onUse(saved) }
+        dismiss()
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Stepper("Carbs now: \(carbsNow) g", value: $carbsNow, in: 5 ... 150, step: 5)
+            }
+            Section(header: Text("Entered later")) {
+                Stepper("How many entries: \(portions)", value: $portions, in: 0 ... 8)
+                if portions > 0 {
+                    Stepper("Grams each: \(portionGrams) g", value: $portionGrams, in: 5 ... 60, step: 5)
+                    Stepper("First one after: \(MealStrategy.clock(laterStart))", value: $laterStart, in: 15 ... 180, step: 15)
+                    Stepper("Then every: \(portionMinutes) min", value: $portionMinutes, in: 15 ... 120, step: 15)
+                }
+            }
+            Section {
+                Toggle("Hold bolus until rising", isOn: $hold)
+            }
+            Section(
+                header: Text("If eaten now"),
+                footer: Text("\(carbsNow + portions * (portions > 0 ? portionGrams : 0)) g in all.")
+            ) {
+                HStack {
+                    Text("\(carbsNow) g")
+                    Spacer()
+                    Text("now").foregroundStyle(.secondary)
+                }
+                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                    HStack {
+                        Text("\(entry.grams) g")
+                        Spacer()
+                        Text(Self.clock.string(from: entry.at)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if changes.isEmpty {
+                Section(
+                    footer: Text(
+                        "Nothing changed yet. A change to a strategy that has been used is saved as a new one, so this one's results stay its own."
+                    )
+                ) {}
+            } else {
+                Section(
+                    header: Text("Save as a new strategy?"),
+                    footer: Text("Either way it is saved and can be made the default later. You go back to the meal with it filled in.")
+                ) {
+                    Text("What changes: " + changes.joined(separator: "; ") + ".").font(.footnote)
+                    Button {
+                        save(makeDefault: true)
+                    } label: {
+                        Text("Use it from now on (default)").font(.headline).frame(maxWidth: .infinity)
+                    }
+                    .listRowBackground(Color.accentColor)
+                    .foregroundStyle(Color.white)
+                    Button {
+                        save(makeDefault: false)
+                    } label: {
+                        Text("Use it this time only").frame(maxWidth: .infinity)
+                    }
+                    Button("Cancel", role: .cancel) { dismiss() }
+                }
+            }
+        }
+        .navigationTitle("Strategy " + letter)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard !loaded, let meal = MealPresetStore.shared.find(mealId) else { return }
+            loaded = true
+            let found = meal.strategy(letter) ?? meal.asStrategy(letter)
+            original = found
+            carbsNow = found.carbsNow
+            portions = found.portions
+            portionGrams = max(5, found.portionGrams)
+            laterStart = max(15, found.laterStart)
+            portionMinutes = max(15, found.portionMinutes)
+            hold = found.hold ?? false
         }
     }
 }
