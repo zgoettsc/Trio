@@ -1925,7 +1925,8 @@ final class MealPlanShadow {
 ///
 ///  1. Stale carbs at bolus time: carbs on board from earlier meals count for less in the
 ///     recommendation when glucose has been falling through them.
-///  2. Falling into a meal: part of the bolus is held until glucose is rising (the held meal
+///  2. Falling into a meal: the dose step's "Hold bolus until rising" switch comes on by
+///     itself, for part of the bolus; he can flip it off or to all of it there (the held meal
 ///     bolus does the waiting and the giving).
 ///  3. Old carbs written off: after a reading under the line, or rescue carbs, carb entries
 ///     older than a few hours stop counting for the loop. They stay in History.
@@ -1972,7 +1973,7 @@ enum LowGuardConfig {
     static var fallingIOBTenths: Int { number(fallingIOBTenthsKey, fallingIOBTenthsDefault, 0 ... 50) }
     static let fallingHeldKey = "LowGuard.fallingHeldPercent"
     static let fallingHeldDefault = 50
-    static var fallingHeld: Int { number(fallingHeldKey, fallingHeldDefault, 25 ... 100) }
+    static var fallingHeld: Int { number(fallingHeldKey, fallingHeldDefault, 25 ... 75) }
 
     // Rule 3
     static let writeOffKey = "LowGuard.writeOff"

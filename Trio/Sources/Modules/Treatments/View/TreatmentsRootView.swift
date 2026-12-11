@@ -927,17 +927,8 @@ extension Treatments {
 
             return Section {
                 if state.canHoldBolus, !shouldDisplayBolusProgress {
-                    Toggle(isOn: $state.holdBolus) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Hold until glucose rises")
-                            Text(
-                                "Given when glucose is rising above \(state.holdBolusLine): at most \(state.amount.description) U, less if less is needed. Dropped after \(Int(HeldBolusConfig.expiryMinutes)) minutes or after rescue carbs."
-                            )
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        }
-                    }
-                    .listRowBackground(Color.chart)
+                    holdRow
+                        .listRowBackground(Color.chart)
                 }
                 if shouldDisplayBolusProgress {
                     bolusInProgressView
@@ -1366,6 +1357,51 @@ extension Treatments {
             judgeTick += 1
         }
 
+        /// The dose step's hold switch: on by itself for a slow meal that is not rising, or when
+        /// glucose is falling into the meal with insulin on board (then for part of the bolus).
+        /// Flipping it off gives the whole bolus; "All of it" holds everything.
+        @ViewBuilder private var holdRow: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: $state.holdBolus) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Hold bolus until rising")
+                        if let reason = state.holdReason {
+                            Text(reason)
+                                .font(.caption)
+                                .foregroundStyle(state.holdBolus ? Color.secondary : Color.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                if state.holdBolus {
+                    let part = state.holdPartPercent
+                    HStack(spacing: 8) {
+                        Button { state.holdPercent = part } label: {
+                            mealPill(part == 50 ? "Half" : "\(part)%", on: state.holdPercent < 100).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderless)
+                        Button { state.holdPercent = 100 } label: {
+                            mealPill("All of it", on: state.holdPercent >= 100).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    Text(holdWords)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        /// What the hold will do, in one line under the choice.
+        private var holdWords: String {
+            let rule = "glucose is rising above \(state.holdBolusLine). Dropped after \(Int(HeldBolusConfig.expiryMinutes)) minutes or after rescue carbs. No automatic boluses until then."
+            if let split = state.lowGuardSplit {
+                return "\(split.now.description) U now, \(split.held.description) U held: given when " + rule
+            }
+            return "Nothing now, at most \(state.amount.description) U held (less if less is needed): given when " + rule
+        }
+
         /// Step 2: the proposal for the chosen meal, if one is waiting.
         @ViewBuilder private var judgeCard: some View {
             if judgeTick >= 0, state.ateStrategyOnce == nil, let id = state.atePresetId,
@@ -1460,7 +1496,10 @@ extension Treatments {
 
         /// A strategy that holds the bolus switches Hold on; it stays yours to switch off.
         private func applyStrategyHold() {
-            if state.atePreset?.hold == true, state.canHoldBolus { state.holdBolus = true }
+            if state.atePreset?.hold == true, state.canHoldBolus {
+                state.holdBolus = true
+                state.holdPercent = 100
+            }
         }
 
         /// A new meal, by the name typed (or none): size and speed are chosen on step 2.

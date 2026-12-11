@@ -134,15 +134,28 @@ extension Treatments {
             return LowGuard.falling(fall15: Double(truncating: deltaBG as NSNumber), iob: Double(truncating: iob as NSNumber))
         }
 
-        /// What rule 2 does to the bolus about to be given: part now, part held until glucose is
-        /// rising. Nil when it does not apply, is record-only, or the whole bolus is already held.
+        /// The hold switch is on for part of the bolus: that part is held until glucose is rising
+        /// and the rest is given now. Nil when the switch is off or set to hold all of it.
         var lowGuardSplit: (now: Decimal, held: Decimal)? {
-            guard !LowGuardConfig.recordOnly, canHoldBolus, !holdBolus, HeldBolusStore.shared.current == nil,
-                  let falling = lowGuardFalling else { return nil }
+            guard holdBolus, canHoldBolus, holdPercent < 100 else { return nil }
             let total = min(amount, maxBolus)
-            let held = apsManager.roundBolus(amount: total * Decimal(falling.heldPercent) / 100)
-            guard held >= Decimal(HeldBolusConfig.leastUnits), held <= total else { return nil }
+            let held = apsManager.roundBolus(amount: total * Decimal(holdPercent) / 100)
+            guard held >= Decimal(HeldBolusConfig.leastUnits), held < total else { return nil }
             return (total - held, held)
+        }
+
+        /// The share the hold switch offers besides "all of it": the falling rule's setting.
+        var holdPartPercent: Int { LowGuardConfig.fallingHeld }
+
+        /// Under the hold switch: why it is on or off, when glucose is falling into this meal.
+        var holdReason: String? {
+            guard let falling = lowGuardFalling else { return nil }
+            let onBoard: Decimal = apsManager.roundBolus(amount: Decimal(falling.iob))
+            let fall: String = lowGuardGlucose(-falling.fall15)
+            let facts = "falling \(fall) in 15 min with \(onBoard) U on board"
+            if holdBolus { return holdBecauseFalling ? "On because you are \(facts)." : "You are also \(facts)." }
+            if LowGuardConfig.recordOnly { return "You are \(facts). Record only: left off." }
+            return holdBecauseFalling ? "You switched it off. Still \(facts)." : "You are \(facts)."
         }
 
         /// What the low guards are doing to this bolus, in words, for the dose step.
@@ -159,18 +172,14 @@ extension Treatments {
                     : "\(less) U would come off (record only)."
                 lines.append(first + second)
             }
-            if let falling = lowGuardFalling {
+            // The falling rule speaks under the hold switch. Only when that switch is not offered
+            // (Held Meal Bolus is off) does it get a line here.
+            if let falling = lowGuardFalling, !HeldBolusConfig.enabled {
                 let onBoard: Decimal = apsManager.roundBolus(amount: Decimal(falling.iob))
                 let fall: String = lowGuardGlucose(-falling.fall15)
-                let start = "Falling \(fall) in 15 min with \(onBoard) U on board: "
-                if let split = lowGuardSplit {
-                    let end = "\(split.now) U now, \(split.held) U held until you are rising above \(holdBolusLine)."
-                    lines.append(start + end)
-                } else if !live {
-                    lines.append(start + "\(falling.heldPercent)% would be held until you are rising (record only).")
-                } else if !HeldBolusConfig.enabled {
-                    lines.append(start + "part would be held, but Held Meal Bolus is switched off.")
-                }
+                lines.append(
+                    "Falling \(fall) in 15 min with \(onBoard) U on board: part would be held, but Held Meal Bolus is switched off."
+                )
             }
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
         }
@@ -182,6 +191,10 @@ extension Treatments {
 
         /// Hold the bolus until glucose is rising above its line (held meal bolus, when switched on).
         var holdBolus: Bool = false
+        /// How much of the bolus the switch holds: 100 is all of it; less gives the rest now.
+        var holdPercent: Int = 100
+        /// The switch was put on by the falling rule (and so starts on part of the bolus).
+        var holdBecauseFalling: Bool = false
         /// The switch is offered: the feature is on, there are carbs and a pump bolus to hold.
         var canHoldBolus: Bool {
             HeldBolusConfig.enabled && amount > 0 && carbs > 0 && !externalInsulin
@@ -768,7 +781,15 @@ extension Treatments {
             // Held bolus: offered switched on for a slow meal while glucose is not rising.
             if HeldBolusConfig.enabled {
                 let slow = (atePreset?.speedTag ?? ateSpeed) == "slow"
-                holdBolus = HeldBolusConfig.preselect && slow && deltaBG <= 0
+                let slowHold = HeldBolusConfig.preselect && slow && deltaBG <= 0
+                // Low guard, rule 2: falling into a meal with insulin on board puts the switch on
+                // for part of the bolus. He can flip it off, or to all of it, on the dose step.
+                let fallingNow = !LowGuardConfig.recordOnly && LowGuard.falling(
+                    fall15: Double(truncating: deltaBG as NSNumber), iob: Double(truncating: iob as NSNumber)
+                ) != nil
+                holdBolus = slowHold || fallingNow
+                holdBecauseFalling = fallingNow
+                holdPercent = slowHold ? 100 : (fallingNow ? holdPartPercent : 100)
             }
             await updateForecasts()
             insulinCalculated = await calculateInsulin()
@@ -1024,20 +1045,23 @@ extension Treatments {
                     if let falling = lowGuardFalling {
                         var more = common
                         more["fall15"] = .double(falling.fall15)
-                        more["heldPercent"] = .double(Double(falling.heldPercent))
+                        let holding = holdBolus && canHoldBolus
+                        // What he left the switch on: part, all, or off (he flipped it, the held
+                        // meal bolus is off, or the rules are record-only).
+                        more["choice"] = .string(!holding ? "off" : (lowGuardSplit != nil ? "part" : "all"))
+                        more["switchedOnByRule"] = .bool(holdBecauseFalling)
+                        more["heldPercent"] = .double(holding ? Double(holdPercent) : 0)
                         if let split = lowGuardSplit {
                             more["now"] = .double(Double(truncating: split.now as NSNumber))
                             more["held"] = .double(Double(truncating: split.held as NSNumber))
                         }
-                        // Not live when record-only, when the whole bolus is being held anyway, or
-                        // when the held meal bolus is off or already holding one.
-                        LowGuard.log(rule: "falling", live: lowGuardSplit != nil, more)
+                        LowGuard.log(rule: "falling", live: holding, more)
                     }
                 }
 
-                // Low guard, rule 2: glucose is falling into this meal with insulin on board. Part
-                // is given now and part is held until glucose is rising, by the same machinery as
-                // a held meal bolus (so no automatic boluses while it waits). Approved once, here.
+                // The hold switch is on for part of the bolus (low guard, rule 2, or his own choice):
+                // part is given now and part is held until glucose is rising, by the same machinery
+                // as a held meal bolus (so no automatic boluses while it waits). Approved once, here.
                 if isInsulinGiven, let split = lowGuardSplit {
                     do {
                         guard try await unlockmanager.unlock() else { return hideModal() }

@@ -178,7 +178,7 @@ struct LowGuardSettingsView: View {
                 header: Text("2. Falling into a meal"),
                 footer: Text(
                     heldEnabled
-                        ? "Part of the meal bolus is given now and the rest is held until glucose is rising above its line, exactly as a held meal bolus is (Held Meal Bolus has the line, the rise and the time limit). No automatic boluses while it waits. Rescue carbs or a low alert cancel the held part."
+                        ? "On the dose step, \"Hold bolus until rising\" comes on by itself with the reason under it. You can flip it off there, or hold all of it. The held part is given when glucose is rising above its line, exactly as a held meal bolus is (Held Meal Bolus has the line, the rise and the time limit). No automatic boluses while it waits; rescue carbs drop it."
                         : "Needs Held Meal Bolus switched on: it does the waiting and the giving. While that is off, this rule only writes down what it would have done."
                 )
             ) {
@@ -189,7 +189,7 @@ struct LowGuardSettingsView: View {
                         "And \(String(format: "%.1f", Double(fallingIOBTenths) / 10)) U or more on board",
                         value: $fallingIOBTenths, in: 0 ... 50, step: 5
                     )
-                    Stepper("Hold \(fallingHeld)% of the bolus", value: $fallingHeld, in: 25 ... 100, step: 25)
+                    Stepper("Starts on \(fallingHeld)% of the bolus held", value: $fallingHeld, in: 25 ... 75, step: 25)
                 }
             }
             Section(
