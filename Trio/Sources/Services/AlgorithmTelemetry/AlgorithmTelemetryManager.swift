@@ -241,7 +241,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         }
         // Glucose for the "override still on?" question after a workout.
         if let bg = sample.bg { WorkoutEndStore.shared.note(bg: Double(bg), at: sample.timestamp) }
-        for extra in RescueHoldPolicy.drainEvents() {
+        for extra in RescueHoldPolicy.drainEvents() + LowGuard.drainEvents() {
             logger.appendEvent(extra)
         }
         // Lazy push — coalesces ~3 consecutive loop samples (15 min) into one

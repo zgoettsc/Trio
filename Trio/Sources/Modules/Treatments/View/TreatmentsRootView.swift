@@ -534,6 +534,13 @@ extension Treatments {
                 .buttonStyle(.bordered).padding(.trailing, -10)
             }
 
+            if let note = state.lowGuardNote {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(Color.blue)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if let reason = state.noDoseReason {
                 Text(reason)
                     .font(.footnote)
@@ -1088,6 +1095,11 @@ extension Treatments {
             case (true, true, false):
                 // Meal flow: the button says exactly what it will do.
                 if tab == .meal, !state.externalInsulin, !bolusString.contains("Max IOB") {
+                    if let split = state.lowGuardSplit {
+                        return Text(
+                            "Log \(state.carbs.description) g, give \(split.now.description) U now, hold \(split.held.description) U"
+                        )
+                    }
                     let verb = state.holdBolus && state.canHoldBolus ? "hold" : "give"
                     return Text("Log \(state.carbs.description) g and \(verb) \(state.amount.description) U")
                 }

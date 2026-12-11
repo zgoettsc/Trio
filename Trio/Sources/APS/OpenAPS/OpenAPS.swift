@@ -200,7 +200,13 @@ final class OpenAPS {
                 throw CoreDataError.fetchError(function: #function, file: #file)
             }
 
-            var jsonArray = self.jsonConverter.convertToJSON(carbResults)
+            // Low guard, rule 3: after a low or rescue carbs, entries older than a few hours no
+            // longer count for the loop (they stay in History). Nil when the rule is off or
+            // record-only.
+            let writeOff = LowGuard.writeOffCutoff(context: self.context)
+            let counted = writeOff.map { line in carbResults.filter { ($0.date ?? .distantFuture) > line } } ?? carbResults
+
+            var jsonArray = self.jsonConverter.convertToJSON(counted)
 
             if let additionalCarbs = additionalCarbs {
                 let formattedDate = carbsDate.map { ISO8601DateFormatter().string(from: $0) } ?? ISO8601DateFormatter()

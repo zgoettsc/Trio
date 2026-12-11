@@ -100,6 +100,9 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: HeldBolusSettingsView()) {
                         SettingsMenuRow(title: "Held Meal Bolus", detail: "Hold a meal bolus until glucose rises", mark: .mine)
                     }
+                    NavigationLink(destination: LowGuardSettingsView()) {
+                        SettingsMenuRow(title: "Low Guards", detail: "Stale carbs, falling into a meal, old carbs written off", mark: .mine)
+                    }
                     NavigationLink(destination: StrategySuggestionsSettingsView()) {
                         SettingsMenuRow(title: "Strategy Suggestions", detail: "The meal judge: limits, cost, unusual meals", mark: .mine)
                     }
@@ -132,6 +135,81 @@ struct MealsRescueView: BaseView {
 }
 
 /// A meal bolus held until glucose rises: the switch and every number of its rule.
+/// Settings > Algorithm > Low Guards: three rules against lows that follow a bolus, each with
+/// its own switch and numbers, and one switch that makes all of them record-only.
+struct LowGuardSettingsView: View {
+    @AppStorage(LowGuardConfig.recordOnlyKey) private var recordOnly: Bool = false
+    @AppStorage(LowGuardConfig.staleKey) private var stale: Bool = true
+    @AppStorage(LowGuardConfig.staleMinCarbsKey) private var staleMinCarbs: Int = LowGuardConfig.staleMinCarbsDefault
+    @AppStorage(LowGuardConfig.staleFall30Key) private var staleFall30: Int = LowGuardConfig.staleFall30Default
+    @AppStorage(LowGuardConfig.staleCountedKey) private var staleCounted: Int = LowGuardConfig.staleCountedDefault
+    @AppStorage(LowGuardConfig.fallingKey) private var falling: Bool = true
+    @AppStorage(LowGuardConfig.fallingFall15Key) private var fallingFall15: Int = LowGuardConfig.fallingFall15Default
+    @AppStorage(LowGuardConfig.fallingIOBTenthsKey) private var fallingIOBTenths: Int = LowGuardConfig.fallingIOBTenthsDefault
+    @AppStorage(LowGuardConfig.fallingHeldKey) private var fallingHeld: Int = LowGuardConfig.fallingHeldDefault
+    @AppStorage(LowGuardConfig.writeOffKey) private var writeOff: Bool = true
+    @AppStorage(LowGuardConfig.writeOffHoursKey) private var writeOffHours: Int = LowGuardConfig.writeOffHoursDefault
+    @AppStorage(LowGuardConfig.writeOffBelowKey) private var writeOffBelow: Int = LowGuardConfig.writeOffBelowDefault
+    @AppStorage(HeldBolusConfig.enabledKey) private var heldEnabled: Bool = false
+
+    var body: some View {
+        Form {
+            Section(
+                footer: Text(
+                    "Three rules against lows that follow a bolus. Each only ever takes insulin off or delays it, says so on the dose step before you confirm, and is written to the record every time it acts. With Record only on, nothing is changed: the record shows what each rule would have done."
+                )
+            ) {
+                Toggle("Record only (change no dose)", isOn: $recordOnly)
+            }
+            Section(
+                header: Text("1. Stale carbs at bolus time"),
+                footer: Text(
+                    "The recommendation normally charges for every gram still on board from earlier meals. When glucose has been falling through them, they count for less. You can still type any bolus you like."
+                )
+            ) {
+                Toggle("On", isOn: $stale)
+                if stale {
+                    Stepper("At least \(staleMinCarbs) g on board from earlier", value: $staleMinCarbs, in: 5 ... 40, step: 5)
+                    Stepper("Glucose down \(staleFall30) or more in 30 min", value: $staleFall30, in: 5 ... 40, step: 5)
+                    Stepper("Earlier carbs then count at \(staleCounted)%", value: $staleCounted, in: 0 ... 100, step: 25)
+                }
+            }
+            Section(
+                header: Text("2. Falling into a meal"),
+                footer: Text(
+                    heldEnabled
+                        ? "Part of the meal bolus is given now and the rest is held until glucose is rising above its line, exactly as a held meal bolus is (Held Meal Bolus has the line, the rise and the time limit). No automatic boluses while it waits. Rescue carbs or a low alert cancel the held part."
+                        : "Needs Held Meal Bolus switched on: it does the waiting and the giving. While that is off, this rule only writes down what it would have done."
+                )
+            ) {
+                Toggle("On", isOn: $falling)
+                if falling {
+                    Stepper("Glucose down \(fallingFall15) or more in 15 min", value: $fallingFall15, in: 5 ... 40, step: 5)
+                    Stepper(
+                        "And \(String(format: "%.1f", Double(fallingIOBTenths) / 10)) U or more on board",
+                        value: $fallingIOBTenths, in: 0 ... 50, step: 5
+                    )
+                    Stepper("Hold \(fallingHeld)% of the bolus", value: $fallingHeld, in: 25 ... 100, step: 25)
+                }
+            }
+            Section(
+                header: Text("3. Old carbs written off"),
+                footer: Text(
+                    "After a reading under the line, or rescue carbs, carb entries older than this stop counting for the loop, so it does not dose for carbs that never showed up once you turn back up. The entries stay in History. It only moves forward: entries written off stay written off."
+                )
+            ) {
+                Toggle("On", isOn: $writeOff)
+                if writeOff {
+                    Stepper("A reading under \(writeOffBelow)", value: $writeOffBelow, in: 60 ... 90, step: 5)
+                    Stepper("Writes off carbs older than \(writeOffHours) h", value: $writeOffHours, in: 2 ... 5)
+                }
+            }
+        }
+        .navigationTitle("Low Guards")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct HeldBolusSettingsView: View {
     @AppStorage(HeldBolusConfig.enabledKey) private var enabled: Bool = false
     @AppStorage(HeldBolusConfig.preselectKey) private var preselect: Bool = true

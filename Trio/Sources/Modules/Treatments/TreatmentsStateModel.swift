@@ -121,6 +121,65 @@ extension Treatments {
         /// watch does; both stay editable and nothing is given until the button is pressed.
         var ateSize: String?
         var ateSpeed: String?
+        /// Low guard, rule 1: set by the calculator when earlier carbs are not showing up.
+        var lowGuardStale: LowGuard.Stale?
+        /// The recommendation before rule 1 took anything off (for the note and the record).
+        var lowGuardBefore: Decimal = 0
+        /// One Face ID for a bolus split by rule 2: the part given now does not ask again.
+        private var skipUnlockOnce = false
+
+        /// Low guard, rule 2: glucose is falling into this meal with insulin on board.
+        var lowGuardFalling: LowGuard.Falling? {
+            guard carbs > 0, amount > 0, !externalInsulin else { return nil }
+            return LowGuard.falling(fall15: Double(truncating: deltaBG as NSNumber), iob: Double(truncating: iob as NSNumber))
+        }
+
+        /// What rule 2 does to the bolus about to be given: part now, part held until glucose is
+        /// rising. Nil when it does not apply, is record-only, or the whole bolus is already held.
+        var lowGuardSplit: (now: Decimal, held: Decimal)? {
+            guard !LowGuardConfig.recordOnly, canHoldBolus, !holdBolus, HeldBolusStore.shared.current == nil,
+                  let falling = lowGuardFalling else { return nil }
+            let total = min(amount, maxBolus)
+            let held = apsManager.roundBolus(amount: total * Decimal(falling.heldPercent) / 100)
+            guard held >= Decimal(HeldBolusConfig.leastUnits), held <= total else { return nil }
+            return (total - held, held)
+        }
+
+        /// What the low guards are doing to this bolus, in words, for the dose step.
+        var lowGuardNote: String? {
+            let live = !LowGuardConfig.recordOnly
+            var lines: [String] = []
+            if let stale = lowGuardStale, carbs > 0 {
+                let less: Decimal = apsManager.roundBolus(amount: Decimal(stale.units))
+                let grams = Int(stale.staleCarbs.rounded())
+                let fall: String = lowGuardGlucose(-stale.fall30)
+                let first = "\(grams) g from earlier is not showing up (glucose down \(fall) in 30 min), so it counts at \(stale.countedPercent)%: "
+                let second: String = live
+                    ? "\(less) U less than the \(lowGuardBefore) U it would have been."
+                    : "\(less) U would come off (record only)."
+                lines.append(first + second)
+            }
+            if let falling = lowGuardFalling {
+                let onBoard: Decimal = apsManager.roundBolus(amount: Decimal(falling.iob))
+                let fall: String = lowGuardGlucose(-falling.fall15)
+                let start = "Falling \(fall) in 15 min with \(onBoard) U on board: "
+                if let split = lowGuardSplit {
+                    let end = "\(split.now) U now, \(split.held) U held until you are rising above \(holdBolusLine)."
+                    lines.append(start + end)
+                } else if !live {
+                    lines.append(start + "\(falling.heldPercent)% would be held until you are rising (record only).")
+                } else if !HeldBolusConfig.enabled {
+                    lines.append(start + "part would be held, but Held Meal Bolus is switched off.")
+                }
+            }
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }
+
+        /// A glucose difference in his units.
+        private func lowGuardGlucose(_ value: Double) -> String {
+            units == .mgdL ? "\(Int(value.rounded()))" : Decimal(value).formattedAsMmolL
+        }
+
         /// Hold the bolus until glucose is rising above its line (held meal bolus, when switched on).
         var holdBolus: Bool = false
         /// The switch is offered: the feature is on, there are carbs and a pump bolus to hold.
@@ -625,7 +684,35 @@ extension Treatments {
                 fifteenMinInsulin = result.fifteenMinutesInsulin
             }
 
-            return apsManager.roundBolus(amount: result.insulinCalculated)
+            let recommended = apsManager.roundBolus(amount: result.insulinCalculated)
+
+            // Low guard, rule 1: earlier carbs that are not showing up count for less. Left alone
+            // for a backdated entry, where the carbs on board are worked out afresh.
+            let seen: (cob: Double, fall30: Double?, ratio: Double, fraction: Double) = await MainActor.run {
+                var fall: Double?
+                if let newest = glucoseFromPersistence.first, let at = newest.date, Date().timeIntervalSince(at) < 12 * 60,
+                   let earlier = glucoseFromPersistence.first(where: { ($0.date ?? at) <= at.addingTimeInterval(-25 * 60) }),
+                   let was = earlier.date, at.timeIntervalSince(was) <= 42 * 60
+                {
+                    fall = Double(newest.glucose) - Double(earlier.glucose)
+                }
+                return (
+                    Double(cob), fall, Double(truncating: carbRatio as NSNumber), Double(truncating: fraction as NSNumber)
+                )
+            }
+            let stale = isBackdated ? nil : LowGuard.stale(
+                cob: seen.cob, newCarbs: Double(truncating: carbsCountedNow as NSNumber), fall30: seen.fall30,
+                carbRatio: seen.ratio, fraction: seen.fraction
+            )
+            await MainActor.run {
+                lowGuardStale = recommended > 0 ? stale : nil
+                lowGuardBefore = recommended
+            }
+            if let stale, recommended > 0, !LowGuardConfig.recordOnly {
+                let reduced = max(0, result.factoredInsulin - Decimal(stale.units))
+                return apsManager.roundBolus(amount: min(result.insulinCalculated, reduced))
+            }
+            return recommended
         }
 
         /// Why the recommendation is zero although the sums come to a dose: the calculator's own
@@ -913,6 +1000,64 @@ extension Treatments {
                 // exist before the loop first sees the carbs. (2026-12-06: the hold was made 45 s
                 // after the carbs, and the loop gave 3.3 U for them in the next 25 minutes.)
                 var heldHere = false
+
+                // Low guards: what rules 1 and 2 did, or would have done, to this bolus.
+                if isInsulinGiven, isCarbsPresent, !externalInsulin {
+                    let live = !LowGuardConfig.recordOnly
+                    let common: [String: AlgorithmTelemetryJSONValue] = [
+                        "bg": .double(Double(truncating: currentBG as NSNumber)),
+                        "iob": .double(Double(truncating: iob as NSNumber)),
+                        "cob": .double(Double(cob)),
+                        "carbs": .double(Double(truncating: carbs as NSNumber)),
+                        "bolus": .double(Double(truncating: amount as NSNumber))
+                    ]
+                    if let stale = lowGuardStale {
+                        var more = common
+                        more["staleCarbs"] = .double(stale.staleCarbs)
+                        more["fall30"] = .double(stale.fall30)
+                        more["countedPercent"] = .double(Double(stale.countedPercent))
+                        more["unitsOff"] = .double(stale.units)
+                        more["recommendedBefore"] = .double(Double(truncating: lowGuardBefore as NSNumber))
+                        more["recommended"] = .double(Double(truncating: insulinCalculated as NSNumber))
+                        LowGuard.log(rule: "staleCarbs", live: live, more)
+                    }
+                    if let falling = lowGuardFalling {
+                        var more = common
+                        more["fall15"] = .double(falling.fall15)
+                        more["heldPercent"] = .double(Double(falling.heldPercent))
+                        if let split = lowGuardSplit {
+                            more["now"] = .double(Double(truncating: split.now as NSNumber))
+                            more["held"] = .double(Double(truncating: split.held as NSNumber))
+                        }
+                        // Not live when record-only, when the whole bolus is being held anyway, or
+                        // when the held meal bolus is off or already holding one.
+                        LowGuard.log(rule: "falling", live: lowGuardSplit != nil, more)
+                    }
+                }
+
+                // Low guard, rule 2: glucose is falling into this meal with insulin on board. Part
+                // is given now and part is held until glucose is rising, by the same machinery as
+                // a held meal bolus (so no automatic boluses while it waits). Approved once, here.
+                if isInsulinGiven, let split = lowGuardSplit {
+                    do {
+                        guard try await unlockmanager.unlock() else { return hideModal() }
+                    } catch {
+                        await MainActor.run {
+                            self.showDeterminationFailureAlert = true
+                            self.determinationFailureMessage = parseAuthenticationError(from: error)
+                        }
+                        return
+                    }
+                    let mealName = atePreset?.name ?? (ateNewName.isEmpty ? (ateSize ?? "meal") : ateNewName)
+                    for event in HeldBolusStore.shared.hold(
+                        units: Double(truncating: split.held as NSNumber),
+                        startBG: Double(truncating: currentBG as NSNumber), meal: mealName
+                    ) {
+                        algorithmTelemetryManager.logEvent(event)
+                    }
+                    await MainActor.run { self.amount = split.now }
+                    if split.now > 0 { skipUnlockOnce = true } else { heldHere = true }
+                } else
                 if isInsulinGiven, holdBolus, canHoldBolus {
                     do {
                         guard try await unlockmanager.unlock() else { return hideModal() }
@@ -959,7 +1104,7 @@ extension Treatments {
                     // Approved above and waiting: nothing is given now.
                     hideModal()
                     return
-                } else if isInsulinGiven {
+                } else if amount > 0 {
                     await handleInsulin(isExternal: externalInsulin)
                 } else {
                     hideModal()
@@ -1089,7 +1234,10 @@ extension Treatments {
             let maxAmount = Double(min(amount, maxBolus))
 
             do {
-                let authenticated = try await unlockmanager.unlock()
+                // Already approved a moment ago when part of this bolus was put on hold (low guard, rule 2).
+                let approved = skipUnlockOnce
+                skipUnlockOnce = false
+                let authenticated = approved ? true : try await unlockmanager.unlock()
                 if authenticated {
                     // show loading animation
                     await MainActor.run {

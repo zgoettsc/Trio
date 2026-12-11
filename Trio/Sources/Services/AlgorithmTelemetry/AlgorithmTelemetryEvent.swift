@@ -59,6 +59,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
     case watchAteLabelMoved // a meal label given a new time in History
     case watchBolusCheck // "Bolus check" from the watch: what was recommended (or why not), and whether it was given
+    case lowGuard // a low guard acted or would have (2026-12-10); payload rule (staleCarbs, falling, writeOff), live (false: recorded only), and the numbers it used
     case rescueHold // the rescue hold changed state; payload state (holding, meal, high, none), live (false: recorded only)
     case overrideAutoEnded // an override with no end time was ended at night by the rule in Alerts > Overrides
     case foodChanged // a saved meal or one of its dosing strategies was added, changed, made the default or deleted; payload action, meal, strategy, changes, and `list` (every saved meal as JSON)
@@ -1916,6 +1917,194 @@ final class MealPlanShadow {
 /// A meal bolus he approved that waits for glucose to rise before it is given, so the insulin
 /// does not get ahead of a slow meal (2026-12-05: 3.5 U at 97 and flat, 48 mg/dL 77 minutes later).
 /// Off unless switched on by hand. Never more than he approved; less when less is needed.
+// MARK: - Low guards (2026-12-10)
+
+/// Three rules against the lows that follow a bolus, from the night of 2026-12-10: a 3.9 U cake
+/// bolus was recommended at 97 and falling 14 per 5 minutes, with 2.4 U on board and 35 g of
+/// pasta counted as still to come that the glucose trace said was not arriving.
+///
+///  1. Stale carbs at bolus time: carbs on board from earlier meals count for less in the
+///     recommendation when glucose has been falling through them.
+///  2. Falling into a meal: part of the bolus is held until glucose is rising (the held meal
+///     bolus does the waiting and the giving).
+///  3. Old carbs written off: after a reading under the line, or rescue carbs, carb entries
+///     older than a few hours stop counting for the loop. They stay in History.
+///
+/// Each has its own switch and its own numbers, all his to set. "Record only" leaves every
+/// dose as it was and writes down what each rule would have done. Replayed against his own
+/// record before being built (OpenDose docs/results/low_rules_replay_2026-12-10.md): an
+/// estimate, not a trial. All three only ever reduce or delay insulin.
+enum LowGuardConfig {
+    private static func flag(_ key: String, _ fallback: Bool) -> Bool {
+        (UserDefaults.standard.object(forKey: key) as? Bool) ?? fallback
+    }
+
+    private static func number(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    static let recordOnlyKey = "LowGuard.recordOnly"
+    static var recordOnly: Bool { flag(recordOnlyKey, false) }
+
+    // Rule 1
+    static let staleKey = "LowGuard.stale"
+    static var stale: Bool { flag(staleKey, true) }
+    static let staleMinCarbsKey = "LowGuard.staleMinCarbs"
+    static let staleMinCarbsDefault = 10
+    static var staleMinCarbs: Int { number(staleMinCarbsKey, staleMinCarbsDefault, 5 ... 40) }
+    static let staleFall30Key = "LowGuard.staleFall30"
+    static let staleFall30Default = 10
+    static var staleFall30: Int { number(staleFall30Key, staleFall30Default, 5 ... 40) }
+    /// How much of the earlier carbs still counts. The replay at 0% made two highs out of three
+    /// firings (204 and 194); at 50% the same lows were avoided with peaks of 180, 181 and 128.
+    static let staleCountedKey = "LowGuard.staleCountedPercent"
+    static let staleCountedDefault = 50
+    static var staleCounted: Int { number(staleCountedKey, staleCountedDefault, 0 ... 100) }
+
+    // Rule 2
+    static let fallingKey = "LowGuard.falling"
+    static var falling: Bool { flag(fallingKey, true) }
+    static let fallingFall15Key = "LowGuard.fallingFall15"
+    static let fallingFall15Default = 15
+    static var fallingFall15: Int { number(fallingFall15Key, fallingFall15Default, 5 ... 40) }
+    static let fallingIOBTenthsKey = "LowGuard.fallingIOBTenths"
+    static let fallingIOBTenthsDefault = 10
+    static var fallingIOBTenths: Int { number(fallingIOBTenthsKey, fallingIOBTenthsDefault, 0 ... 50) }
+    static let fallingHeldKey = "LowGuard.fallingHeldPercent"
+    static let fallingHeldDefault = 50
+    static var fallingHeld: Int { number(fallingHeldKey, fallingHeldDefault, 25 ... 100) }
+
+    // Rule 3
+    static let writeOffKey = "LowGuard.writeOff"
+    static var writeOff: Bool { flag(writeOffKey, true) }
+    static let writeOffHoursKey = "LowGuard.writeOffHours"
+    static let writeOffHoursDefault = 3
+    static var writeOffHours: Int { number(writeOffHoursKey, writeOffHoursDefault, 2 ... 5) }
+    static let writeOffBelowKey = "LowGuard.writeOffBelow"
+    static let writeOffBelowDefault = 70
+    static var writeOffBelow: Int { number(writeOffBelowKey, writeOffBelowDefault, 60 ... 90) }
+}
+
+enum LowGuard {
+    /// Rule 1 fired: the earlier carbs, the fall, and the insulin the recommendation leaves out.
+    struct Stale: Equatable {
+        var staleCarbs: Double
+        var fall30: Double
+        var countedPercent: Int
+        var units: Double
+    }
+
+    /// Rule 2 fired: the fall, the insulin on board, and the share of the bolus to hold.
+    struct Falling: Equatable {
+        var fall15: Double
+        var iob: Double
+        var heldPercent: Int
+    }
+
+    /// Rule 1. `cob` is what was on board before this entry; `fall30` the change in glucose over
+    /// the last half hour (nil when not known: the rule then stays out of it).
+    static func stale(cob: Double, newCarbs: Double, fall30: Double?, carbRatio: Double, fraction: Double) -> Stale? {
+        guard LowGuardConfig.stale, newCarbs > 0, carbRatio > 0, let fall30,
+              cob >= Double(LowGuardConfig.staleMinCarbs), fall30 <= -Double(LowGuardConfig.staleFall30) else { return nil }
+        let counted = LowGuardConfig.staleCounted
+        let units = cob * (1 - Double(counted) / 100) / carbRatio * (fraction > 0 ? fraction : 1)
+        guard units > 0 else { return nil }
+        return Stale(staleCarbs: cob, fall30: fall30, countedPercent: counted, units: units)
+    }
+
+    /// Rule 2. `fall15` is the change in glucose over about the last 15 minutes.
+    static func falling(fall15: Double, iob: Double) -> Falling? {
+        guard LowGuardConfig.falling, fall15 <= -Double(LowGuardConfig.fallingFall15),
+              iob >= Double(LowGuardConfig.fallingIOBTenths) / 10 else { return nil }
+        return Falling(fall15: fall15, iob: iob, heldPercent: LowGuardConfig.fallingHeld)
+    }
+
+    /// One line in the record for a rule that acted, or would have.
+    static func log(rule: String, live: Bool, _ more: [String: AlgorithmTelemetryJSONValue], at: Date = Date()) {
+        var payload: [String: AlgorithmTelemetryJSONValue] = ["rule": .string(rule), "live": .bool(live)]
+        for (k, v) in more { payload[k] = v }
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(
+            AlgorithmTelemetryEvent(kind: .lowGuard, timestamp: at, windowId: nil, payload: payload)
+        )
+    }
+
+    private static let cutoffKey = "LowGuard.writeOffCutoff"
+    private static let lock = NSLock()
+    private static var queued: [AlgorithmTelemetryEvent] = []
+
+    /// Events noted while the loop's carbs were being put together, for the telemetry manager to write.
+    static func drainEvents() -> [AlgorithmTelemetryEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        let events = queued
+        queued = []
+        return events
+    }
+
+    /// Rule 3. Call inside `context.perform`, each time the loop's carbs are put together.
+    /// A fresh reading under the line, or rescue carbs in the last 20 minutes, moves the
+    /// cut-off to "now minus the hours set"; it only ever moves forward. Returns the cut-off
+    /// when the rule is on and not record-only: carb entries at or before it are left out of
+    /// what the loop is given.
+    static func writeOffCutoff(context: NSManagedObjectContext, now: Date = Date()) -> Date? {
+        guard LowGuardConfig.writeOff else { return nil }
+        let live = !LowGuardConfig.recordOnly
+        let stored = UserDefaults.standard.object(forKey: cutoffKey) as? Date
+
+        var reason: String?
+        var glucoseNow: Double?
+        let glucoseRequest = NSFetchRequest<GlucoseStored>(entityName: "GlucoseStored")
+        glucoseRequest.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+        glucoseRequest.fetchLimit = 1
+        if let latest = (try? context.fetch(glucoseRequest))?.first, let date = latest.date,
+           now.timeIntervalSince(date) < 12 * 60
+        {
+            glucoseNow = Double(latest.glucose)
+            if Int(latest.glucose) < LowGuardConfig.writeOffBelow { reason = "glucose under the line" }
+        }
+        if reason == nil {
+            let rescueRequest = NSFetchRequest<CarbEntryStored>(entityName: "CarbEntryStored")
+            rescueRequest.predicate = NSPredicate(
+                format: "date >= %@ AND date <= %@ AND isRescueCarbs == YES",
+                now.addingTimeInterval(-20 * 60) as NSDate, now as NSDate
+            )
+            rescueRequest.fetchLimit = 1
+            if let rows = try? context.fetch(rescueRequest), !rows.isEmpty { reason = "rescue carbs" }
+        }
+
+        var cutoff = stored
+        if let reason {
+            let wanted = now.addingTimeInterval(-Double(LowGuardConfig.writeOffHours) * 3600)
+            if stored == nil || wanted > stored! {
+                // What this step writes off: meal carbs of the last 6 hours, newly behind the cut-off.
+                let from = max(stored ?? .distantPast, now.addingTimeInterval(-6 * 3600))
+                let carbRequest = NSFetchRequest<CarbEntryStored>(entityName: "CarbEntryStored")
+                carbRequest.predicate = NSPredicate(
+                    format: "date > %@ AND date <= %@ AND isFPU == NO AND isRescueCarbs == NO",
+                    from as NSDate, wanted as NSDate
+                )
+                let rows = (try? context.fetch(carbRequest)) ?? []
+                let grams = rows.reduce(0.0) { $0 + Double($1.carbs) }
+                if grams > 0 {
+                    var more: [String: AlgorithmTelemetryJSONValue] = [
+                        "reason": .string(reason), "gramsWrittenOff": .double(grams), "entries": .double(Double(rows.count)),
+                        "hours": .double(Double(LowGuardConfig.writeOffHours))
+                    ]
+                    if let glucoseNow { more["bg"] = .double(glucoseNow) }
+                    more["rule"] = .string("writeOff")
+                    more["live"] = .bool(live)
+                    lock.lock()
+                    queued.append(AlgorithmTelemetryEvent(kind: .lowGuard, timestamp: now, windowId: nil, payload: more))
+                    lock.unlock()
+                }
+                cutoff = wanted
+                UserDefaults.standard.set(wanted, forKey: cutoffKey)
+            }
+        }
+        return live ? cutoff : nil
+    }
+}
+
 enum HeldBolusConfig {
     static let enabledKey = "HeldBolus.enabled"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
