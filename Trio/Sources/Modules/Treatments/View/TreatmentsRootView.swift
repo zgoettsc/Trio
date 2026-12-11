@@ -1483,14 +1483,13 @@ extension Treatments {
             state.atePresetId = meal.id
             newMealMode = false
             mealSearch = ""
-            // A saved meal at its usual size goes straight to the dose (Back shows "how much").
-            // It stops at "how much" when the judge has a proposal waiting for it.
-            let straight = JudgeStore.shared.proposal(for: meal) == nil
-            mealStep = straight ? 3 : 2
+            // Always stops at "how much": the portion, the carbs this time, the time and the later
+            // entries are his to look at before the dose. (It used to skip to the dose for a saved
+            // meal with no proposal waiting; he called that wrong, 2026-12-11.)
+            mealStep = 2
             // The meal section that normally reacts to this is not on screen during step 1.
             Task { @MainActor in
                 await state.ateSelectionChanged()
-                if straight { applyStrategyHold() }
             }
         }
 
