@@ -597,6 +597,8 @@ struct StrategySuggestionsSettingsView: View {
     @AppStorage("Judge.otherMealH") private var otherMeal = 3
     @AppStorage("Judge.sensorGapMin") private var sensorGap = 30
     @AppStorage("Judge.earlyMinutes") private var earlyMinutes = 90
+    @AppStorage("Judge.confirm") private var confirm = true
+    @AppStorage("Judge.batch") private var batch = true
 
     var body: some View {
         Form {
@@ -628,8 +630,12 @@ struct StrategySuggestionsSettingsView: View {
                 if useAI {
                     Section(
                         header: Text("Cost"),
-                        footer: Text("When the month reaches the limit, the fixed rules take over until the next month.")
+                        footer: Text(
+                            "When the month reaches the limit, the fixed rules take over until the next month. Checking twice asks for a second, separate answer and shows a proposal only if both point the same way; it doubles the cost of a proposal, not of a \"no change\". Half-price answers are collected on a later hourly check, so a proposal takes two or three hours longer. About $0.18 for no change and $0.35 for a proposal with both on."
+                        )
                     ) {
+                        Toggle("Check each proposal twice", isOn: $confirm)
+                        Toggle("Half-price answers (slower)", isOn: $batch)
                         Stepper("Monthly limit: $\(monthlyLimit)", value: $monthlyLimit, in: 0 ... 100, step: 5)
                         HStack {
                             Text("Spent this month")
@@ -717,6 +723,8 @@ struct JudgeResultsView: View {
     @State private var filter = 0
     @State private var records: [JudgeRecord] = []
     @State private var waiting: [JudgeProposal] = []
+    /// The waiting proposal opened from this page, to be decided here.
+    @State private var opened: JudgeProposal?
     @State private var kept: [String] = []
 
     private func meal(_ name: String) -> MealPreset? {
@@ -804,13 +812,16 @@ struct JudgeResultsView: View {
             Section {
                 if filter == 0 || filter == 1 {
                     ForEach(waiting, id: \.meal) { proposal in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(proposal.meal)
-                                Text("proposal waiting: shows when you pick this meal").font(.caption).foregroundStyle(.secondary)
+                        Button { opened = proposal } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(proposal.meal).foregroundStyle(Color.primary)
+                                    Text(proposal.headline).font(.caption).foregroundStyle(.secondary)
+                                    Text("Tap to see why and decide").font(.caption.weight(.semibold)).foregroundStyle(Color.purple)
+                                }
+                                Spacer()
+                                Text("\u{2726} waiting").font(.caption.weight(.semibold)).foregroundStyle(Color.purple)
                             }
-                            Spacer()
-                            Text("\u{2726} waiting").font(.caption.weight(.semibold)).foregroundStyle(Color.purple)
                         }
                     }
                 }
@@ -868,6 +879,17 @@ struct JudgeResultsView: View {
         .navigationTitle("Proposals and Results")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: reload)
+        .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
+            if let proposal = opened {
+                JudgeWhyView(
+                    proposal: proposal,
+                    onDefault: { JudgeStore.shared.accept(proposal, makeDefault: true); reload() },
+                    onOnce: { JudgeStore.shared.accept(proposal, makeDefault: false); reload() },
+                    onNotNow: { JudgeStore.shared.handle(proposal, action: "notNow"); reload() },
+                    onceLabel: "Add it, but keep my current default"
+                )
+            }
+        }
     }
 }
 

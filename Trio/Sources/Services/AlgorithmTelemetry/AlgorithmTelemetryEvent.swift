@@ -852,8 +852,11 @@ enum JudgeConfig {
         ("Judge.startedLow", "startedLow", 80), ("Judge.startedHigh", "startedHigh", 160), ("Judge.iobBeforeTenths", "iobBeforeTenths", 10),
         ("Judge.rescueBeforeMin", "rescueBeforeMin", 90), ("Judge.workoutBeforeH", "workoutBeforeH", 3),
         ("Judge.dosedLateMin", "dosedLateMin", 30), ("Judge.otherMealH", "otherMealH", 3), ("Judge.sensorGapMin", "sensorGapMin", 30),
-        ("Judge.earlyMinutes", "earlyMinutes", 90)
+        ("Judge.earlyMinutes", "earlyMinutes", 90), ("Judge.confirm", "confirm", 1), ("Judge.batch", "batch", 1)
     ]
+
+    /// Settings that are switches (sent as true or false).
+    private static let switches: Set<String> = ["enabled", "useAI", "confirm", "batch"]
 
     static var enabled: Bool { (UserDefaults.standard.object(forKey: "Judge.enabled") as? Bool) ?? true }
 
@@ -862,7 +865,7 @@ enum JudgeConfig {
         var config: [String: Any] = [:]
         for item in keys {
             let stored = UserDefaults.standard.object(forKey: item.key)
-            if item.name == "enabled" || item.name == "useAI" {
+            if switches.contains(item.name) {
                 config[item.name] = (stored as? Bool) ?? (item.fallback == 1)
             } else if item.name == "iobBeforeTenths" {
                 config["iobBefore"] = Double((stored as? Int) ?? Int(item.fallback)) / 10
@@ -912,6 +915,37 @@ struct JudgeProposal: Codable, Equatable {
     var strategy: Strategy
     var warn: String?
     var uses: [Use]
+
+    struct Expect: Codable, Equatable {
+        var lowest: Double
+        var peak: Double
+    }
+
+    struct Score: Codable, Equatable {
+        struct Got: Codable, Equatable {
+            var lowest: Double
+            var peak: Double
+        }
+
+        var t: Double
+        var expect: Expect
+        var got: Got
+        var hit: Bool
+    }
+
+    /// What the judge expects the next time the proposed strategy is used (4 hours after the meal).
+    var expect: Expect?
+    /// A second, separate answer proposed a change in the same direction.
+    var confirmed: Bool?
+    /// Settings changed since the newest meal judged, each with which way it moves insulin.
+    var settings: [String]?
+    /// How earlier predictions for this meal turned out.
+    var scores: [Score]?
+
+    var expectWords: String? {
+        guard let expect else { return nil }
+        return "Next time it should stay at or above \(Int(expect.lowest)) and peak at or under \(Int(expect.peak))."
+    }
 
     /// The proposal's numbers, line by line against the meal's current ones.
     func changes(from current: MealPreset) -> [(label: String, text: String)] {
@@ -1025,6 +1059,31 @@ final class JudgeStore {
     }
 
     /// Accepted or "Not now": it is not offered again. A later judgement is a new proposal.
+    /// Accepts a proposal for its meal: adds it as a new strategy (the default or not), uploads
+    /// the change and records the choice. Returns the new strategy's letter.
+    @discardableResult func accept(_ proposal: JudgeProposal, meal found: MealPreset? = nil, makeDefault: Bool) -> String? {
+        let wanted = Self.key(proposal.meal)
+        guard var meal = found ?? MealPresetStore.shared.all.first(where: { Self.key($0.name) == wanted }) else { return nil }
+        var edited = meal
+        edited.carbsNow = proposal.strategy.carbsNow
+        edited.portions = proposal.strategy.portions
+        if proposal.strategy.portions > 0 {
+            edited.portionGrams = proposal.strategy.portionGrams
+            edited.laterStart = proposal.strategy.laterStart
+            edited.portionMinutes = proposal.strategy.portionMinutes
+            edited.capLater = max(edited.capLater, proposal.strategy.portions * proposal.strategy.portionGrams)
+        }
+        edited.hold = proposal.strategy.hold
+        let base = meal.strategy(meal.currentLetter) ?? meal.asStrategy(meal.currentLetter)
+        let changes = base.differences(to: edited.asStrategy(""))
+        let source = proposal.source == "ai" ? "ai" : "rules"
+        let letter = meal.addStrategy(edited: edited, source: source, makeDefault: makeDefault)
+        MealPresetStore.shared.save(meal)
+        FoodLog.changed("strategy", meal: meal, strategy: letter, changes: changes, source: source)
+        handle(proposal, action: makeDefault ? "default" : "once", letter: letter)
+        return letter
+    }
+
     func handle(_ proposal: JudgeProposal, action: String, letter: String? = nil) {
         var all = handled
         all[Self.key(proposal.meal)] = proposal.at

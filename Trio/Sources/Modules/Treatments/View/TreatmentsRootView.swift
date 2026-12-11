@@ -1339,23 +1339,8 @@ extension Treatments {
         /// Puts the proposed strategy on the meal being entered. `makeDefault` also makes it what
         /// Trio fills in from now on. Nothing is dosed here: the dose is confirmed on step 3.
         private func acceptProposal(_ proposal: JudgeProposal, makeDefault: Bool) {
-            guard let id = state.atePresetId, var meal = MealPresetStore.shared.find(id) else { return }
-            var edited = meal
-            edited.carbsNow = proposal.strategy.carbsNow
-            edited.portions = proposal.strategy.portions
-            if proposal.strategy.portions > 0 {
-                edited.portionGrams = proposal.strategy.portionGrams
-                edited.laterStart = proposal.strategy.laterStart
-                edited.portionMinutes = proposal.strategy.portionMinutes
-                edited.capLater = max(edited.capLater, proposal.strategy.portions * proposal.strategy.portionGrams)
-            }
-            edited.hold = proposal.strategy.hold
-            let base = meal.strategy(meal.currentLetter) ?? meal.asStrategy(meal.currentLetter)
-            let changes = base.differences(to: edited.asStrategy(""))
-            let letter = meal.addStrategy(edited: edited, source: proposal.source == "ai" ? "ai" : "rules", makeDefault: makeDefault)
-            MealPresetStore.shared.save(meal)
-            FoodLog.changed("strategy", meal: meal, strategy: letter, changes: changes, source: proposal.source == "ai" ? "ai" : "rules")
-            JudgeStore.shared.handle(proposal, action: makeDefault ? "default" : "once", letter: letter)
+            guard let id = state.atePresetId, let meal = MealPresetStore.shared.find(id),
+                  let letter = JudgeStore.shared.accept(proposal, meal: meal, makeDefault: makeDefault) else { return }
             state.reloadAtePresets()
             state.ateStrategyOnce = makeDefault ? nil : letter
             judgeWhy = nil
@@ -1393,6 +1378,11 @@ extension Treatments {
                         }
                         if let warn = proposal.warn, !warn.isEmpty {
                             Text(warn).font(.caption).foregroundStyle(Color.orange)
+                        }
+                        if let expect = proposal.expectWords {
+                            Text(expect + (proposal.confirmed == true ? " \u{2713} checked twice" : ""))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         Button { acceptProposal(proposal, makeDefault: true) } label: {
                             Text("Use it and make it the default")
@@ -3414,6 +3404,9 @@ struct JudgeWhyView: View {
     let onDefault: () -> Void
     let onOnce: () -> Void
     let onNotNow: () -> Void
+    /// The middle button's words: "this time only" while entering the meal, otherwise it adds
+    /// the strategy without making it the default.
+    var onceLabel = "Use it this time only"
 
     @Environment(\.dismiss) private var dismiss
 
@@ -3503,6 +3496,24 @@ struct JudgeWhyView: View {
                     if let warn = proposal.warn, !warn.isEmpty {
                         Text(warn).font(.caption).foregroundStyle(Color.orange)
                     }
+                    if let expect = proposal.expectWords {
+                        Text(expect).font(.caption)
+                    }
+                    if proposal.confirmed == true {
+                        Text("\u{2713} Two separate answers agreed").font(.caption.weight(.semibold)).foregroundStyle(Color.green)
+                    }
+                    if let settings = proposal.settings, !settings.isEmpty {
+                        Text("Your settings since these meals: " + settings.joined(separator: "; ") + ".")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let last = proposal.scores?.last {
+                        Text(
+                            "Its last prediction for this meal \(last.hit ? "held" : "missed"): lowest \(Int(last.got.lowest)) (expected \(Int(last.expect.lowest)) or above), peak \(Int(last.got.peak)) (expected \(Int(last.expect.peak)) or under)."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(last.hit ? Color.green : Color.orange)
+                    }
                 }
 
                 Section {
@@ -3518,7 +3529,7 @@ struct JudgeWhyView: View {
                         onOnce()
                         dismiss()
                     } label: {
-                        Text("Use it this time only").frame(maxWidth: .infinity)
+                        Text(onceLabel).frame(maxWidth: .infinity)
                     }
                     Button {
                         onNotNow()
