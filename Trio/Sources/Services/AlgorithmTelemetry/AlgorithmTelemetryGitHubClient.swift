@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 
 /// Minimal GitHub API client for the telemetry feature. Talks to the REST v3 API.
 ///
@@ -416,7 +417,8 @@ final class AlgorithmTelemetryGitHubClient {
 //   daily/{yyyy-MM-dd}                                   one small summary per day: every glucose
 //                                                        value by hour, carbs, insulin and alert
 //                                                        counts, so a year can be read in 365 records
-//   meta/mealDefinitions, meta/connectionTest
+//   photos/{file}                                        a small copy of each photo kept with a meal
+//   meta/mealDefinitions, meta/connectionTest, meta/photoIndex
 //
 // Record ids are built from the line itself (time plus a hash), so sending a line twice
 // overwrites the same record instead of making a duplicate.
@@ -669,6 +671,86 @@ final class AlgorithmTelemetryFirestoreUploader {
         }
     }
 
+    /// Sends a small copy of each photo kept with a meal to users/{uid}/photos/{file}, and the
+    /// list of them (id, time, meal) to meta/photoIndex, so Z-Score can show them on the meal's
+    /// page (owner, 2026-12-11). Two a pass, newest first; a photo is sent once. The full-size
+    /// photo stays on the phone. Nothing is read back.
+    private func sendMealPhotos(projectId: String, uid: String, idToken: String) async {
+        let defaults = UserDefaults.standard
+        let sentKey = "MealPhotos.sent"
+        var sent = Set(defaults.stringArray(forKey: sentKey) ?? [])
+        let records = MealPresetStore.shared.photoLog.filter { $0.photo != nil }
+        let waiting = records.filter { !sent.contains($0.photo ?? "") }
+        guard !waiting.isEmpty else { return }
+        var wrote = false
+        for record in waiting.suffix(2).reversed() {
+            guard let file = record.photo else { continue }
+            let url = MealPresetStore.photoFolder.appendingPathComponent(file)
+            guard let small = Self.smallJPEG(at: url) else {
+                // The file is gone or unreadable: stop trying it.
+                sent.insert(file)
+                continue
+            }
+            let id = file.replacingOccurrences(of: ".jpg", with: "")
+            let fields: [String: Any] = [
+                "data": ["bytesValue": small.base64EncodedString()],
+                "meal": ["stringValue": record.meal],
+                "at": ["integerValue": String(Int(record.date.timeIntervalSince1970 * 1000))],
+                "photoGrams": ["doubleValue": record.photoGrams],
+                "enteredGrams": ["doubleValue": record.enteredGrams]
+            ]
+            do {
+                try await commit(
+                    projectId: projectId, idToken: idToken,
+                    writes: [Self.write(projectId: projectId, uid: uid, collection: "photos", id: id, fields: fields)]
+                )
+                sent.insert(file)
+                wrote = true
+                defaults.removeObject(forKey: "MealPhotos.lastError")
+            } catch {
+                defaults.set(error.localizedDescription, forKey: "MealPhotos.lastError")
+                break
+            }
+        }
+        defaults.set(Array(sent), forKey: sentKey)
+        guard wrote else { return }
+        let list: [[String: Any]] = records.compactMap { record in
+            guard let file = record.photo, sent.contains(file),
+                  FileManager.default.fileExists(atPath: MealPresetStore.photoFolder.appendingPathComponent(file).path)
+            else { return nil }
+            return [
+                "id": file.replacingOccurrences(of: ".jpg", with: ""),
+                "at": Int(record.date.timeIntervalSince1970 * 1000),
+                "meal": record.meal
+            ]
+        }
+        guard let json = try? JSONSerialization.data(withJSONObject: list), let text = String(data: json, encoding: .utf8) else { return }
+        let stamp = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+        let write = Self.write(
+            projectId: projectId, uid: uid, collection: "meta", id: "photoIndex",
+            fields: ["list": ["stringValue": text], "updated": ["stringValue": stamp]]
+        )
+        try? await commit(projectId: projectId, idToken: idToken, writes: [write])
+    }
+
+    /// A photo made small enough to keep in one record: at most 1024 points on its long side,
+    /// then smaller and more compressed if that is still over 600 kB.
+    private static func smallJPEG(at url: URL) -> Data? {
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        for (side, quality) in [(CGFloat(1024), CGFloat(0.5)), (CGFloat(768), CGFloat(0.4)), (CGFloat(512), CGFloat(0.35))] {
+            let longest = max(image.size.width, image.size.height)
+            let scale = longest > side ? side / longest : 1
+            let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            if let data = drawn.jpegData(compressionQuality: quality), data.count <= 600_000 { return data }
+        }
+        return nil
+    }
+
     func syncHealth(keychain: Keychain, force: Bool) async {
         let defaults = UserDefaults.standard
         let lastTry = defaults.double(forKey: HealthShared.lastTryKey)
@@ -713,6 +795,9 @@ final class AlgorithmTelemetryFirestoreUploader {
                 try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
                 AteNames.shared.noteSent(ate)
             }
+
+            // Photos kept with meals, for Z-Score. A failure here changes nothing else.
+            await sendMealPhotos(projectId: projectId, uid: user.uid, idToken: user.idToken)
 
             // 2. Read the latest copy.
             guard let url = URL(string: "https://firestore.googleapis.com/v1/" + name) else { return }
