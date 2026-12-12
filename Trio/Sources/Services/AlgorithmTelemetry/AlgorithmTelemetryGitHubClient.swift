@@ -796,6 +796,9 @@ final class AlgorithmTelemetryFirestoreUploader {
                 AteNames.shared.noteSent(ate)
             }
 
+            // The saved meals, if they differ from what was last sent.
+            FoodLog.sendListIfChanged()
+
             // Photos kept with meals, for Z-Score. A failure here changes nothing else.
             await sendMealPhotos(projectId: projectId, uid: user.uid, idToken: user.idToken)
 

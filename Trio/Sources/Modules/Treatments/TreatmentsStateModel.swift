@@ -925,7 +925,10 @@ extension Treatments {
                 kind: .foodChanged, timestamp: date, windowId: nil,
                 payload: [
                     "action": .string("added"), "meal": .string(meal.name), "source": .string("phone"),
-                    "ateAt": .double(date.timeIntervalSince1970)
+                    "ateAt": .double(date.timeIntervalSince1970),
+                    // The saved meals with this one in them, as every other meal change sends:
+                    // without it the new meal was not on Z-Score's "My meals" until some later change.
+                    "mealId": .string(meal.id), "strategy": .string("A"), "list": .string(FoodLog.listJSON())
                 ]
             ))
         }

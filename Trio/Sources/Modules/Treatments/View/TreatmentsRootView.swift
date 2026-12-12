@@ -2116,13 +2116,10 @@ struct RescuePick: Identifiable {
 /// Every change to a saved meal goes to the record, with the whole list as it then stands,
 /// so the dashboard shows the same foods and strategies as the phone.
 enum FoodLog {
-    static func changed(
-        _ action: String,
-        meal: MealPreset,
-        strategy: String? = nil,
-        changes: [String] = [],
-        source: String = "phone"
-    ) {
+    private static let sentKey = "FoodLog.sentListSize"
+
+    /// Every saved meal as it stands, for Z-Score (the last ten uses of each).
+    static func listJSON() -> String {
         var slim = MealPresetStore.shared.presets
         for index in slim.indices {
             slim[index].useLog = slim[index].useLog.map { Array($0.suffix(10)) }
@@ -2132,7 +2129,44 @@ enum FoodLog {
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let list = (try? encoder.encode(slim)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(slim)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+    }
+
+    /// A mark of the list last sent: its length and a simple sum of its bytes.
+    private static func mark(_ list: String) -> String {
+        var sum: UInt64 = 5381
+        for byte in list.utf8 { sum = (sum &* 33) &+ UInt64(byte) }
+        return "\(list.utf8.count)-\(sum)"
+    }
+
+    static func noteSent(_ list: String) {
+        UserDefaults.standard.set(mark(list), forKey: sentKey)
+    }
+
+    /// Sends the list when it differs from the one last sent. Called on every sync, so a meal
+    /// saved by a path that did not send the list still reaches Z-Score within minutes
+    /// (2026-12-12: three meals named while dosing were missing from "My meals" because that
+    /// path recorded the name without the list).
+    static func sendListIfChanged() {
+        let list = listJSON()
+        guard list != "[]", UserDefaults.standard.string(forKey: sentKey) != mark(list) else { return }
+        noteSent(list)
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .foodChanged, timestamp: Date(), windowId: nil,
+            payload: ["action": .string("list"), "source": .string("sync"), "list": .string(list)]
+        ))
+    }
+
+    static func changed(
+        _ action: String,
+        meal: MealPreset,
+        strategy: String? = nil,
+        changes: [String] = [],
+        source: String = "phone"
+    ) {
+        let list = listJSON()
+        noteSent(list)
         TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
             kind: .foodChanged,
             timestamp: Date(),
