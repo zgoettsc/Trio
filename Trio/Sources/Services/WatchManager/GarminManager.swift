@@ -2248,6 +2248,33 @@ extension BaseGarminManager {
         )
         guard bolus else { return (true, "\(grams) g entered, no bolus") }
 
+        // Staged hold (2026-12-12): a meal bolus confirmed on the watch waits for the rise by the
+        // same rule as on the bolus screen. Only with a reading from the last ten minutes;
+        // without one it is given as before.
+        if HeldBolusConfig.enabled, HeldBolusConfig.onWatch, offer.units > 0,
+           let seen = HeldBolusStore.shared.latest(), Date().timeIntervalSince(seen.at) <= 10 * 60
+        {
+            let preset = offer.presetId.flatMap { MealPresetStore.shared.find($0) }
+            let slow = (preset?.speedTag ?? offer.speed) == "slow"
+            let why = HeldBolusConfig.armReason(bg: seen.bg, change15: seen.change15 ?? 0, iob: seen.iob ?? 0, slow: slow)
+            let telemetry = serviceResolver.resolve(AlgorithmTelemetryManager.self)
+            let meal = offer.presetName ?? offer.size
+            if (why != nil && !HeldBolusConfig.offDay()) || preset?.hold == true {
+                for event in HeldBolusStore.shared.hold(
+                    units: offer.units, startBG: seen.bg, meal: meal, staged: true, slow: slow,
+                    why: why ?? "the meal's strategy holds"
+                ) {
+                    telemetry?.logEvent(event)
+                }
+                AlertStatusStore.shared.noteActivity("Watch: \(grams) g, \(offer.units) U held until glucose rises")
+                return (true, "\(grams) g, \(offer.units) U held for the rise")
+            } else if let why {
+                telemetry?.logEvent(HeldBolusStore.shared.notHeld(
+                    units: offer.units, startBG: seen.bg, meal: meal, why: why, because: "even date (comparison)"
+                ))
+            }
+        }
+
         let outcome: (Bool, String) = await withCheckedContinuation { continuation in
             Task {
                 var answered = false
@@ -2313,7 +2340,9 @@ extension BaseGarminManager {
             logHeldBolus(held, action: "dropped", note: "loop open or switched off")
             return
         }
-        let amount = min(units, held.units, Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber))
+        let limit = held.part == "second" ? held.second : held.first
+        let amount = min(units, limit > 0 ? limit : held.units, Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber))
+        let which = held.part == "first" ? " (first part)" : (held.part == "second" ? " (second part)" : "")
         Task {
             var answered = false
             await self.apsManager.enactBolus(amount: amount, isSMB: false) { success, message in
@@ -2321,7 +2350,7 @@ extension BaseGarminManager {
                 answered = true
                 let shown = String(format: "%.2f", amount)
                 let text = success
-                    ? "Held bolus: \(shown) U given, glucose rising"
+                    ? "Held bolus\(which): \(shown) U given, glucose rising"
                     : "Held bolus NOT given: \(message)"
                 self.logHeldBolus(held, action: success ? "given" : "failed", note: success ? "" : message, units: amount)
                 AlertStatusStore.shared.noteActivity(text)
@@ -2338,7 +2367,8 @@ extension BaseGarminManager {
             kind: .heldBolus, timestamp: Date(), windowId: nil,
             payload: [
                 "id": .string(held.id), "action": .string(action), "units": .double(held.units),
-                "given": units.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null, "note": .string(note), "meal": .string(held.meal)
+                "given": units.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null, "note": .string(note), "meal": .string(held.meal),
+                "part": .string(held.part), "staged": .bool(true)
             ]
         ))
     }

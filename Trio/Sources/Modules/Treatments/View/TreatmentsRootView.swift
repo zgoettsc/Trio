@@ -1357,14 +1357,14 @@ extension Treatments {
             judgeTick += 1
         }
 
-        /// The dose step's hold switch: on by itself for a slow meal that is not rising, or when
-        /// glucose is falling into the meal with insulin on board (then for part of the bolus).
-        /// Flipping it off gives the whole bolus; "All of it" holds everything.
+        /// The dose step's hold switch (staged hold): on by itself when glucose is under the line,
+        /// for a slow meal that is not rising, or when falling with insulin on board.
+        /// Flipping it off gives the whole bolus now. Held, it goes in two parts or all at once.
         @ViewBuilder private var holdRow: some View {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(isOn: $state.holdBolus) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Hold bolus until rising")
+                        Text("Staged hold: wait for the rise")
                         if let reason = state.holdReason {
                             Text(reason)
                                 .font(.caption)
@@ -1374,14 +1374,13 @@ extension Treatments {
                     }
                 }
                 if state.holdBolus {
-                    let part = state.holdPartPercent
                     HStack(spacing: 8) {
-                        Button { state.holdPercent = part } label: {
-                            mealPill(part == 50 ? "Half" : "\(part)%", on: state.holdPercent < 100).frame(maxWidth: .infinity)
+                        Button { state.holdStaged = true } label: {
+                            mealPill("In two parts", on: state.holdStaged).frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderless)
-                        Button { state.holdPercent = 100 } label: {
-                            mealPill("All of it", on: state.holdPercent >= 100).frame(maxWidth: .infinity)
+                        Button { state.holdStaged = false } label: {
+                            mealPill("All at once", on: !state.holdStaged).frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderless)
                     }
@@ -1395,11 +1394,16 @@ extension Treatments {
 
         /// What the hold will do, in one line under the choice.
         private var holdWords: String {
-            let rule = "glucose is rising above \(state.holdBolusLine). Dropped after \(Int(HeldBolusConfig.expiryMinutes)) minutes or after rescue carbs. No automatic boluses until then."
-            if let split = state.lowGuardSplit {
-                return "\(split.now.description) U now, \(split.held.description) U held: given when " + rule
-            }
-            return "Nothing now, at most \(state.amount.description) U held (less if less is needed): given when " + rule
+            let parts = state.holdParts
+            let slow = (state.atePreset?.speedTag ?? state.ateSpeed) == "slow"
+            let expiry = Int(slow ? HeldBolusConfig.expirySlowMinutes : HeldBolusConfig.expiryMinutes)
+            let amounts = parts.second > 0
+                ? "Nothing now. Held: \(parts.first.description) U, then \(parts.second.description) U (less if less is needed). "
+                : "Nothing now. Held: at most \(parts.first.description) U (less if less is needed). "
+            let rule = HeldBolusConfig.rule(startBG: Double(truncating: state.currentBG as NSNumber), staged: parts.second > 0)
+            return amounts + rule
+                + " No automatic boluses until the first part goes or glucose is \(Int(HeldBolusConfig.smbResumeAt))."
+                + " A low or rescue carbs pause it; nothing is dropped before \(expiry) minutes."
         }
 
         /// Step 2: the proposal for the chosen meal, if one is waiting.
@@ -1498,6 +1502,7 @@ extension Treatments {
             if state.atePreset?.hold == true, state.canHoldBolus {
                 state.holdBolus = true
                 state.holdPercent = 100
+                state.holdStaged = true
             }
         }
 
@@ -2801,6 +2806,7 @@ struct MealDosingEditView: View {
         meal.starred = draft.starred
         meal.size = draft.size
         meal.speed = draft.speed
+        meal.longMeal = draft.longMeal
         let made = changes
         let letter = meal.addStrategy(edited: draft, source: "phone", makeDefault: makeDefault)
         MealPresetStore.shared.save(meal)

@@ -577,6 +577,20 @@ enum MealPlanConfig {
     static let earlyRiseKey = "MealPlan.earlyRise"
     static let earlyAfterMealKey = "MealPlan.earlyAfterMeal"
     static let earlyGapKey = "MealPlan.earlyGap"
+    /// Long meals (a preset marked "Long meal", such as a rice dish that arrives late and lasts):
+    /// later portions use these lines instead of the ordinary ones. Every number is his to set.
+    static let longReleaseAtKey = "MealPlan.longReleaseAt"
+    static let longLateFromKey = "MealPlan.longLateFrom"
+    static let longLateAtKey = "MealPlan.longLateAt"
+    static let longLateRise30Key = "MealPlan.longLateRise30"
+    static let longFallPauseKey = "MealPlan.longFallPause"
+    static let longIOBBlockTenthsKey = "MealPlan.longIOBBlockTenths"
+    static let longReleaseAtDefault = 140
+    static let longLateFromDefault = 3
+    static let longLateAtDefault = 160
+    static let longLateRise30Default = 10
+    static let longFallPauseDefault = 25
+    static let longIOBBlockTenthsDefault = 0
     static let earlyAtDefault = 140
     static let earlyRiseDefault = 25
     static let earlyAfterMealDefault = 15
@@ -616,6 +630,13 @@ enum MealPlanConfig {
         var earlyRise = MealPlanConfig.earlyRiseDefault
         var earlyAfterMeal = MealPlanConfig.earlyAfterMealDefault
         var earlyGap = MealPlanConfig.earlyGapDefault
+        var longReleaseAt = MealPlanConfig.longReleaseAtDefault
+        var longLateFrom = MealPlanConfig.longLateFromDefault
+        var longLateAt = MealPlanConfig.longLateAtDefault
+        var longLateRise30 = MealPlanConfig.longLateRise30Default
+        var longFallPause = MealPlanConfig.longFallPauseDefault
+        /// Tenths of a unit; 0 is off.
+        var longIOBBlockTenths = MealPlanConfig.longIOBBlockTenthsDefault
     }
 
     /// Both off unless switched on by hand.
@@ -656,6 +677,12 @@ enum MealPlanConfig {
         v.earlyRise = read(earlyRiseKey, earlyRiseDefault, 10, 60)
         v.earlyAfterMeal = read(earlyAfterMealKey, earlyAfterMealDefault, 5, 60)
         v.earlyGap = read(earlyGapKey, earlyGapDefault, 10, 60)
+        v.longReleaseAt = read(longReleaseAtKey, longReleaseAtDefault, 100, 200)
+        v.longLateFrom = read(longLateFromKey, longLateFromDefault, 2, 9)
+        v.longLateAt = read(longLateAtKey, longLateAtDefault, 120, 220)
+        v.longLateRise30 = read(longLateRise30Key, longLateRise30Default, 5, 40)
+        v.longFallPause = read(longFallPauseKey, longFallPauseDefault, 10, 60)
+        v.longIOBBlockTenths = read(longIOBBlockTenthsKey, longIOBBlockTenthsDefault, 0, 50)
         return v
     }
 }
@@ -678,6 +705,8 @@ struct MealPlanRecord: Codable {
     /// From a meal preset: the preset's name and its own give-up time (hours after the meal).
     var preset: String? = nil
     var expiryHours: Int? = nil
+    /// From a preset marked "Long meal": later portions use the long-meal lines.
+    var long: Bool? = nil
 }
 
 // MARK: - Meal presets: a dosing profile per named meal
@@ -709,6 +738,9 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     var defaultLetter: String?
     /// The default strategy holds the meal bolus until glucose is rising.
     var hold: Bool?
+    /// A long meal (arrives late, lasts for hours): its later portions use the long-meal lines
+    /// in Meal Sizes and Slow Meals. Belongs to the meal, not to one strategy.
+    var longMeal: Bool?
     /// The last times it was eaten, newest last.
     var useLog: [MealUse]?
     /// Tags: "small", "medium" or "large", and "fast", "normal" or "slow". Labels for the record
@@ -1566,10 +1598,20 @@ enum MealPlanPolicy {
         delta: Double,
         change15: Double?,
         lowOrRescue: Bool,
-        _ v: MealPlanConfig.Values
+        _ v: MealPlanConfig.Values,
+        long: Bool = false,
+        number: Int = 1,
+        change30: Double? = nil,
+        excessIOB: Double? = nil
     ) -> Step {
         guard state == "pending" || state == "held" else { return .wait }
         if now.timeIntervalSince(meal) >= Double(v.expiryHours) * 3600 { return .drop }
+        if long {
+            return longStep(
+                state: state, due: due, now: now, bg: bg, delta: delta, change15: change15, lowOrRescue: lowOrRescue, v,
+                number: number, change30: change30, excessIOB: excessIOB
+            )
+        }
         if state == "held" {
             // Held, not dropped: goes as soon as glucose is back up and has risen 5 or more over fifteen minutes.
             if now >= due, bg >= Double(v.heldReleaseAt), bg >= 70, let change15, change15 >= Double(v.heldRise) { return .release }
@@ -1582,6 +1624,50 @@ enum MealPlanPolicy {
         // Falling is judged over fifteen minutes, so one noisy reading does not hold a portion.
         // With no reading from fifteen minutes ago, the last five minutes decide.
         if (change15 ?? delta) < 0 { return .hold("glucose falling") }
+        return .release
+    }
+
+    /// A long meal's portion (2026-12-12). Nothing is dropped before the give-up time: a portion
+    /// that cannot go waits ("held") and goes when the same line is met again, so a low or rescue
+    /// carbs early in the meal do not lose the insulin the late food needs.
+    /// - The first portions go at `longReleaseAt` or more while glucose is not lower than 15 minutes ago.
+    /// - From portion `longLateFrom` on: `longLateAt` or more and not lower than 15 minutes ago,
+    ///   or `longReleaseAt` or more and up `longLateRise30` over 30 minutes.
+    /// - Never under 70, never while glucose has fallen `longFallPause` or more in 15 minutes,
+    ///   and (only when switched on) not while insulin on board is over what glucose needs by the block.
+    /// Rescue carbs do not block on their own: glucose has to be back over the line, which a
+    /// rescue's own rebound (median peak 126) does not reach.
+    static func longStep(
+        state: String,
+        due: Date,
+        now: Date,
+        bg: Double,
+        delta: Double,
+        change15: Double?,
+        lowOrRescue _: Bool,
+        _ v: MealPlanConfig.Values,
+        number: Int,
+        change30: Double?,
+        excessIOB: Double?
+    ) -> Step {
+        func blocked(_ why: String) -> Step { state == "held" ? .wait : .hold(why) }
+        if now < due { return .wait }
+        if bg < 70 { return blocked("glucose under 70") }
+        let trend = change15 ?? delta
+        if trend <= -Double(v.longFallPause) { return blocked("glucose falling \(v.longFallPause) or more in 15 min") }
+        if number >= v.longLateFrom {
+            let high = bg >= Double(v.longLateAt) && trend >= 0
+            let climbing = bg >= Double(v.longReleaseAt) && (change30 ?? -1) >= Double(v.longLateRise30)
+            if !high, !climbing {
+                return blocked("not \(v.longLateAt) and steady, nor \(v.longReleaseAt) and up \(v.longLateRise30) in 30 min")
+            }
+        } else {
+            if bg < Double(v.longReleaseAt) { return blocked("glucose under \(v.longReleaseAt)") }
+            if trend < 0 { return blocked("glucose lower than 15 min ago") }
+        }
+        if v.longIOBBlockTenths > 0, let excessIOB, excessIOB >= Double(v.longIOBBlockTenths) / 10 {
+            return blocked("insulin on board \(String(format: "%.1f", excessIOB)) U over what glucose needs")
+        }
         return .release
     }
 
@@ -1696,7 +1782,8 @@ final class MealPlanShadow {
             if !portions.isEmpty {
                 plans.append(MealPlanRecord(
                     id: id, meal: event.timestamp, size: size, speed: speed, portions: portions,
-                    preset: preset?.name, expiryHours: preset?.giveUpHours
+                    preset: preset?.name, expiryHours: preset?.giveUpHours,
+                    long: preset?.longMeal == true ? true : nil
                 ))
                 save()
             }
@@ -1750,9 +1837,19 @@ final class MealPlanShadow {
             .filter { abs(now.timeIntervalSince($0.at) - 900) <= 180 }
             .min { abs(now.timeIntervalSince($0.at) - 900) < abs(now.timeIntervalSince($1.at) - 900) }
         let change15: Double? = before.map { bg - $0.bg }
+        // Change over thirty minutes (27 to 33 ago), for a long meal's later portions.
+        let before30 = recent
+            .filter { abs(now.timeIntervalSince($0.at) - 1800) <= 180 }
+            .min { abs(now.timeIntervalSince($0.at) - 1800) < abs(now.timeIntervalSince($1.at) - 1800) }
+        let change30: Double? = before30.map { bg - $0.bg }
         recent.append((at: now, bg: bg))
-        recent.removeAll { now.timeIntervalSince($0.at) > 30 * 60 }
+        recent.removeAll { now.timeIntervalSince($0.at) > 36 * 60 }
         guard !plans.isEmpty else { return [] }
+        // Insulin on board over what this glucose needs to come back to target (never less than none needed).
+        var excessIOB: Double?
+        if let iob = sample.iob, let isf = sample.isf, isf > 0, let target = sample.target {
+            excessIOB = iob - max(0, (bg - target) / isf)
+        }
 
         let v = MealPlanConfig.current
         let auto = MealPlanConfig.autoEnabled
@@ -1765,11 +1862,13 @@ final class MealPlanShadow {
             // A preset's meal keeps its own give-up time.
             var v = general
             if let hours = plans[p].expiryHours { v.expiryHours = min(max(hours, 2), 12) }
+            let long = plans[p].long == true
             for i in plans[p].portions.indices {
                 let portion = plans[p].portions[i]
                 let step = MealPlanPolicy.step(
                     state: portion.state, due: portion.due, meal: meal, now: now, bg: bg, delta: delta,
-                    change15: change15, lowOrRescue: rescued, v
+                    change15: change15, lowOrRescue: rescued, v,
+                    long: long, number: i + 1, change30: change30, excessIOB: excessIOB
                 )
                 var action: String
                 var reason = ""
@@ -1794,7 +1893,7 @@ final class MealPlanShadow {
                     early = true
                 }
                 // Optional: rescue carbs cancel what is still to come instead of holding it.
-                if v.rescueCancels, rescued, action != "dropped" {
+                if v.rescueCancels, rescued, !long, action != "dropped" {
                     action = "dropped"
                     reason = "rescue carbs logged"
                 }
@@ -2106,40 +2205,150 @@ enum LowGuard {
     }
 }
 
+/// Staged meal bolus hold (2026-12-12; it replaces the single-release held meal bolus).
+/// A meal bolus he approves is not given at once. It waits in two parts:
+/// - the first part goes when glucose is rising (fast: at or over a floor and up N in 15 minutes
+///   with the last reading up; or slowly: well over where it started and not lower than 15 minutes ago);
+/// - the second part goes only if the meal then climbs to its own line within a set time.
+///   If the food never shows up that strongly, it is never given.
+/// Nothing is dropped after a low or rescue carbs: what is held pauses and goes once glucose is
+/// back over the resume line. Only the expiry (and Cancel) ends it.
+/// Every number is a setting. The keys are new ("StagedHold."), so nothing carries over from the old hold.
 enum HeldBolusConfig {
-    static let enabledKey = "HeldBolus.enabled"
-    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
-
-    /// Switched on for him on the bolus screen for a slow meal while glucose is not rising.
-    static let preselectKey = "HeldBolus.preselect"
-    static var preselect: Bool { UserDefaults.standard.object(forKey: preselectKey) as? Bool ?? true }
-
+    private static var d: UserDefaults { UserDefaults.standard }
+    private static func flag(_ key: String, _ fallback: Bool) -> Bool { d.object(forKey: key) as? Bool ?? fallback }
     private static func number(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Double {
-        let stored = UserDefaults.standard.object(forKey: key) as? Int ?? fallback
+        let stored = d.object(forKey: key) as? Int ?? fallback
         return Double(min(max(stored, range.lowerBound), range.upperBound))
     }
 
-    /// Given only above this line: the higher of the start plus `overStart`, and `floor`.
-    /// "Turned up" alone is not enough: on 2026-12-05 three rising readings (73, 79, 84, 91)
-    /// came just before the fall to 48. Every number is his to set, within these ranges.
-    static let floorKey = "HeldBolus.floor"
-    static let floorDefault = 110
+    static let enabledKey = "StagedHold.enabled"
+    /// On unless switched off.
+    static var enabled: Bool { flag(enabledKey, true) }
+
+    // When the switch comes on by itself on the bolus screen.
+    static let armUnderKey = "StagedHold.armUnder"
+    static var armUnder: Bool { flag(armUnderKey, true) }
+    static let armUnderBGKey = "StagedHold.armUnderBG"
+    static let armUnderBGDefault = 120
+    static var armUnderBG: Double { number(armUnderBGKey, armUnderBGDefault, 80 ... 200) }
+    /// A meal tagged slow while glucose is not rising (what the old hold did).
+    static let preselectKey = "StagedHold.armSlow"
+    static var preselect: Bool { flag(preselectKey, true) }
+    /// Low guard rule 2 (falling with insulin on board) also puts the switch on; its numbers are in Low Guards.
+    static let armFallingKey = "StagedHold.armFalling"
+    static var armFalling: Bool { flag(armFallingKey, true) }
+    /// A meal bolus confirmed on the watch is held by the same rule (the watch has no switch for it).
+    static let onWatchKey = "StagedHold.onWatch"
+    static var onWatch: Bool { flag(onWatchKey, true) }
+    /// The eight-week comparison: the switch comes on by itself on odd dates only.
+    static let testAlternateKey = "StagedHold.testAlternate"
+    static var testAlternate: Bool { flag(testAlternateKey, false) }
+
+    // First part.
+    static let firstPercentKey = "StagedHold.firstPercent"
+    static let firstPercentDefault = 50
+    static var firstPercent: Double { number(firstPercentKey, firstPercentDefault, 25 ... 75) }
+    static let floorKey = "StagedHold.firstFloor"
+    static let floorDefault = 120
     static var floor: Double { number(floorKey, floorDefault, 90 ... 180) }
-    static let overStartKey = "HeldBolus.overStart"
-    static let overStartDefault = 15
-    static var overStart: Double { number(overStartKey, overStartDefault, 0 ... 50) }
-    /// And rising at least this much over fifteen minutes, with the last reading up too.
-    static let rise15Key = "HeldBolus.rise15"
-    static let rise15Default = 10
-    static var rise15: Double { number(rise15Key, rise15Default, 3 ... 30) }
-    /// Dropped when it has not been given by then.
-    static let expiryMinutesKey = "HeldBolus.expiryMinutes"
+    /// Rising: up at least this much over fifteen minutes, with the last reading up too.
+    /// (2026-12-12, owner: "10 points in 15 minutes either direction is noise.")
+    static let rise15Key = "StagedHold.rise15"
+    static let rise15Default = 25
+    static var rise15: Double { number(rise15Key, rise15Default, 3 ... 40) }
+    /// The slow way in: a meal that climbs without ever rising that fast.
+    static let slowRouteKey = "StagedHold.slowRoute"
+    static var slowRoute: Bool { flag(slowRouteKey, true) }
+    static let slowOverKey = "StagedHold.slowOver"
+    static let slowOverDefault = 30
+    static var slowOver: Double { number(slowOverKey, slowOverDefault, 10 ... 60) }
+    static let slowFloorKey = "StagedHold.slowFloor"
+    static let slowFloorDefault = 130
+    static var slowFloor: Double { number(slowFloorKey, slowFloorDefault, 100 ... 180) }
+
+    /// Automatic boluses are off only while the first part waits, and come back at this glucose anyway.
+    static let smbResumeAtKey = "StagedHold.smbResumeAt"
+    static let smbResumeAtDefault = 150
+    static var smbResumeAt: Double { number(smbResumeAtKey, smbResumeAtDefault, 120 ... 250) }
+
+    // Second part.
+    /// "both": over the start by `secondOver` and at least `secondFloor`; "over" or "level": that one alone.
+    static let secondModeKey = "StagedHold.secondMode"
+    static var secondMode: String {
+        let stored = d.string(forKey: secondModeKey) ?? "both"
+        return ["both", "over", "level"].contains(stored) ? stored : "both"
+    }
+    static let secondOverKey = "StagedHold.secondOver"
+    static let secondOverDefault = 30
+    static var secondOver: Double { number(secondOverKey, secondOverDefault, 10 ... 80) }
+    static let secondFloorKey = "StagedHold.secondFloor"
+    static let secondFloorDefault = 140
+    static var secondFloor: Double { number(secondFloorKey, secondFloorDefault, 110 ... 200) }
+    /// Minutes that must pass after the first part. 0: it may go on the same reading.
+    static let secondGapKey = "StagedHold.secondGap"
+    static let secondGapDefault = 0
+    static var secondGap: Double { number(secondGapKey, secondGapDefault, 0 ... 30) }
+    /// Minutes after the bolus was approved in which the second part can still be earned.
+    /// After a low or rescue carbs this limit does not apply (nothing is dropped): the expiry does.
+    static let secondWindowKey = "StagedHold.secondWindow"
+    static let secondWindowDefault = 90
+    static var secondWindow: Double { number(secondWindowKey, secondWindowDefault, 30 ... 180) }
+
+    // After a reading under 70 or rescue carbs.
+    static let pauseMinutesKey = "StagedHold.pauseMinutes"
+    static let pauseMinutesDefault = 30
+    static var pauseMinutes: Double { number(pauseMinutesKey, pauseMinutesDefault, 0 ... 90) }
+    static let resumeAtKey = "StagedHold.resumeAt"
+    static let resumeAtDefault = 140
+    static var resumeAt: Double { number(resumeAtKey, resumeAtDefault, 100 ... 200) }
+
+    /// What is still held is dropped when it has not been given by then.
+    static let expiryMinutesKey = "StagedHold.expiryMinutes"
     static let expiryMinutesDefault = 120
     static var expiryMinutes: Double { number(expiryMinutesKey, expiryMinutesDefault, 30 ... 240) }
+    static let expirySlowMinutesKey = "StagedHold.expirySlowMinutes"
+    static let expirySlowMinutesDefault = 180
+    static var expirySlowMinutes: Double { number(expirySlowMinutesKey, expirySlowMinutesDefault, 60 ... 360) }
     /// Smaller amounts are not worth a bolus: it keeps waiting.
     static let leastUnits = 0.1
 
-    static func line(startBG: Double) -> Double { max(startBG + overStart, floor) }
+    /// The first part's floor. (The old hold's line also depended on where glucose started; this one does not.)
+    static func line(startBG _: Double) -> Double { floor }
+
+    /// Glucose the second part needs.
+    static func secondLine(startBG: Double) -> Double {
+        switch secondMode {
+        case "over": return startBG + secondOver
+        case "level": return secondFloor
+        default: return max(startBG + secondOver, secondFloor)
+        }
+    }
+
+    /// The comparison is running and today is an "off" day.
+    static func offDay(_ date: Date = Date()) -> Bool {
+        testAlternate && Calendar.current.component(.day, from: date) % 2 == 0
+    }
+
+    /// Why the switch comes on by itself for this meal, or nil. `change15` is the change in glucose
+    /// over about the last fifteen minutes. Does not look at the odd and even dates.
+    static func armReason(bg: Double, change15: Double, iob: Double, slow: Bool) -> String? {
+        guard enabled, bg > 0 else { return nil }
+        if armUnder, bg < armUnderBG { return "glucose is under \(Int(armUnderBG))" }
+        if preselect, slow, change15 <= 0 { return "it is a slow meal and glucose is not rising" }
+        if armFalling, !LowGuardConfig.recordOnly, let falling = LowGuard.falling(fall15: change15, iob: iob) {
+            return "glucose is falling \(Int(-falling.fall15)) in 15 min with \(String(format: "%.1f", falling.iob)) U on board"
+        }
+        return nil
+    }
+
+    /// The rule in a sentence, for the bolus screen and the banner.
+    static func rule(startBG: Double, staged: Bool) -> String {
+        let first = "glucose is \(Int(floor)) or more and has risen \(Int(rise15)) in 15 minutes"
+            + (slowRoute ? ", or is \(Int(max(startBG + slowOver, slowFloor))) or more and not falling" : "")
+        guard staged else { return "All of it is given when \(first)." }
+        return "The first \(Int(firstPercent))% is given when \(first). The rest only if glucose reaches \(Int(secondLine(startBG: startBG))) and is still rising within \(Int(secondWindow)) minutes."
+    }
 }
 
 final class HeldBolusStore {
@@ -2148,15 +2357,61 @@ final class HeldBolusStore {
     struct Held: Codable, Equatable {
         var id: String
         var at: Date
-        var units: Double
         var startBG: Double
         var meal: String
+        /// Units of the first part still to give (0 once it has gone or been passed over).
+        var first: Double
+        /// Units of the second part still to give.
+        var second: Double
+        var firstGivenAt: Date?
+        /// Set by a reading under 70 or rescue carbs: nothing goes before then.
+        var pausedUntil: Date?
+        /// A low or rescue carbs came after it was held: glucose must be back over the resume line.
+        var afterLow: Bool
+        /// A slow meal: the longer expiry applies.
+        var slow: Bool
+        /// Why the switch was on.
+        var why: String
+        /// Which part a release is giving: "first", "second" or "all". Empty while waiting.
+        var part: String = ""
+
+        /// Everything still held.
+        var units: Double { ((first + second) * 100).rounded() / 100 }
+
+        /// What it is waiting for, for the banner on the main screen.
+        var bannerText: String {
+            let floor = Int(HeldBolusConfig.floor)
+            let secondLine = Int(HeldBolusConfig.secondLine(startBG: startBG))
+            if let until = pausedUntil, Date() < until {
+                return "Paused after a low or rescue carbs. Nothing is dropped: it goes on once glucose is back over \(Int(HeldBolusConfig.resumeAt)) and rising."
+            }
+            if first > 0, second > 0 {
+                return "First \(String(format: "%.2f", first)) U when glucose is rising at \(floor) or more; the rest only at \(secondLine). No automatic boluses until the first part goes."
+            }
+            if first > 0 {
+                return "Given when glucose is rising at \(floor) or more. No automatic boluses until then."
+            }
+            return "Second part: only if glucose reaches \(secondLine) and is rising. Automatic boluses are back on."
+        }
     }
 
-    private static let storeKey = "HeldBolus.current"
+    private static let storeKey = "StagedHold.current"
     private let lock = NSLock()
     private var recent: [(at: Date, bg: Double)] = []
     private var lastWaitReason = ""
+    private var lastIOB: Double?
+
+    /// The newest reading the loop reported, with its change over fifteen minutes and the insulin
+    /// on board then. For the watch, which has no bolus screen to read these from.
+    func latest() -> (bg: Double, change15: Double?, iob: Double?, at: Date)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let last = recent.last else { return nil }
+        let before = recent
+            .filter { abs(last.at.timeIntervalSince($0.at) - 900) <= 180 }
+            .min { abs(last.at.timeIntervalSince($0.at) - 900) < abs(last.at.timeIntervalSince($1.at) - 900) }
+        return (last.bg, before.map { last.bg - $0.bg }, lastIOB, last.at)
+    }
 
     /// Gives the bolus: (what is held, units to give now). Set by the Garmin manager, which has the pump.
     var releaseHandler: ((Held, Double) -> Void)?
@@ -2164,11 +2419,17 @@ final class HeldBolusStore {
     var lowAlertProvider: (() -> Bool)?
 
     private(set) var current: Held?
+    /// No automatic boluses: the first part is still waiting and glucose is under the line that
+    /// brings them back. Read by the loop.
+    private(set) var holdsAutomaticBoluses = false
 
     private init() {
+        // What the old single-release hold left behind is not carried over.
+        UserDefaults.standard.removeObject(forKey: "HeldBolus.current")
         if let data = UserDefaults.standard.data(forKey: Self.storeKey) {
             current = try? JSONDecoder().decode(Held.self, from: data)
         }
+        holdsAutomaticBoluses = current.map { $0.first > 0 } ?? false
     }
 
     private func save() {
@@ -2177,6 +2438,7 @@ final class HeldBolusStore {
         } else {
             UserDefaults.standard.removeObject(forKey: Self.storeKey)
         }
+        if current == nil || (current?.first ?? 0) <= 0 { holdsAutomaticBoluses = false }
     }
 
     private func event(_ action: String, _ held: Held, at: Date, _ more: [String: AlgorithmTelemetryJSONValue] = [:])
@@ -2186,9 +2448,14 @@ final class HeldBolusStore {
             "id": .string(held.id),
             "action": .string(action),
             "units": .double(held.units),
+            "first": .double(held.first),
+            "second": .double(held.second),
             "startBG": .double(held.startBG),
             "line": .double(HeldBolusConfig.line(startBG: held.startBG)),
+            "secondLine": .double(HeldBolusConfig.secondLine(startBG: held.startBG)),
             "meal": .string(held.meal),
+            "why": .string(held.why),
+            "staged": .bool(true),
             "minutesHeld": .double((at.timeIntervalSince(held.at) / 60).rounded())
         ]
         for (k, v) in more { payload[k] = v }
@@ -2196,21 +2463,48 @@ final class HeldBolusStore {
     }
 
     /// Holds a bolus he has just approved. One at a time: a new one replaces what was held.
-    func hold(units: Double, startBG: Double, meal: String) -> [AlgorithmTelemetryEvent] {
+    /// `staged` false holds it as one part (all given on the first part's rule).
+    func hold(units: Double, startBG: Double, meal: String, staged: Bool = true, slow: Bool = false, why: String = "")
+        -> [AlgorithmTelemetryEvent]
+    {
         lock.lock()
         defer { lock.unlock() }
         var out: [AlgorithmTelemetryEvent] = []
         let now = Date()
         if let old = current { out.append(event("dropped", old, at: now, ["reason": .string("replaced by a new one")])) }
-        let held = Held(id: UUID().uuidString, at: now, units: units, startBG: startBG, meal: meal)
+        var first = units
+        var second = 0.0
+        if staged {
+            first = (units * HeldBolusConfig.firstPercent / 100 * 20).rounded() / 20
+            second = ((units - first) * 20).rounded() / 20
+            // Too small to split: one part.
+            if first < HeldBolusConfig.leastUnits || second < HeldBolusConfig.leastUnits {
+                first = units
+                second = 0
+            }
+        }
+        let held = Held(
+            id: UUID().uuidString, at: now, startBG: startBG, meal: meal, first: first, second: second,
+            firstGivenAt: nil, pausedUntil: nil, afterLow: false, slow: slow, why: why
+        )
         current = held
+        holdsAutomaticBoluses = true
         lastWaitReason = ""
         save()
-        out.append(event("held", held, at: now))
+        out.append(event("held", held, at: now, ["parts": .double(second > 0 ? 2 : 1)]))
         return out
     }
 
-    /// Cancelled by hand. Nothing is given.
+    /// For the record on a meal bolus that was not held although a reason to hold it applied:
+    /// an "off" day of the comparison, or he switched it off for this meal.
+    func notHeld(units: Double, startBG: Double, meal: String, why: String, because: String) -> AlgorithmTelemetryEvent {
+        AlgorithmTelemetryEvent(kind: .heldBolus, timestamp: Date(), windowId: nil, payload: [
+            "action": .string("notHeld"), "units": .double(units), "startBG": .double(startBG), "meal": .string(meal),
+            "why": .string(why), "reason": .string(because), "staged": .bool(true)
+        ])
+    }
+
+    /// Cancelled by hand. Nothing more is given.
     func cancel(source: String) -> AlgorithmTelemetryEvent? {
         lock.lock()
         defer { lock.unlock() }
@@ -2220,31 +2514,55 @@ final class HeldBolusStore {
         return event("cancelled", held, at: Date(), ["source": .string(source)])
     }
 
-    /// Rescue carbs end the wait: insulin held for a meal is not given after a low.
+    /// Rescue carbs pause the wait; they do not end it. The food he bolused for is often still
+    /// to come after the low (2026-12-12, owner: "So many times I go low before the rest absorbs").
     func note(event incoming: AlgorithmTelemetryEvent) -> [AlgorithmTelemetryEvent] {
         guard incoming.kind == .rescueCarbsLogged else { return [] }
         lock.lock()
         defer { lock.unlock() }
-        guard let held = current, incoming.timestamp >= held.at else { return [] }
-        current = nil
+        guard var held = current, incoming.timestamp >= held.at else { return [] }
+        let until = incoming.timestamp.addingTimeInterval(HeldBolusConfig.pauseMinutes * 60)
+        held.pausedUntil = max(held.pausedUntil ?? until, until)
+        held.afterLow = true
+        current = held
+        lastWaitReason = ""
         save()
-        return [event("dropped", held, at: incoming.timestamp, ["reason": .string("rescue carbs logged")])]
+        return [event("paused", held, at: incoming.timestamp, [
+            "reason": .string("rescue carbs logged"), "minutes": .double(HeldBolusConfig.pauseMinutes)
+        ])]
     }
 
-    /// Why it is still waiting, or nil when it may be given. Pure, so it can be replayed.
+    /// Why the first part is still waiting, or nil when it may be given. Pure, so it can be replayed.
     static func waitReason(
-        startBG: Double, bg: Double, delta: Double, change15: Double?, lowAlert: Bool
+        startBG: Double, bg: Double, delta: Double, change15: Double?, lowAlert: Bool, afterLow: Bool = false
     ) -> String? {
-        let line = HeldBolusConfig.line(startBG: startBG)
         if lowAlert { return "low alert" }
-        if bg < line { return "glucose under \(Int(line))" }
+        if afterLow, bg < HeldBolusConfig.resumeAt { return "glucose under \(Int(HeldBolusConfig.resumeAt)) after a low or rescue carbs" }
         guard let change15 else { return "no reading from 15 minutes ago" }
-        if delta <= 0 || change15 < HeldBolusConfig.rise15 { return "not rising \(Int(HeldBolusConfig.rise15)) in 15 min" }
+        if bg >= HeldBolusConfig.floor, delta > 0, change15 >= HeldBolusConfig.rise15 { return nil }
+        if HeldBolusConfig.slowRoute, bg >= max(startBG + HeldBolusConfig.slowOver, HeldBolusConfig.slowFloor), change15 >= 0 {
+            return nil
+        }
+        if bg < HeldBolusConfig.floor { return "glucose under \(Int(HeldBolusConfig.floor))" }
+        return "not rising \(Int(HeldBolusConfig.rise15)) in 15 min"
+    }
+
+    /// Why the second part is still waiting, or nil when it may be given.
+    static func secondWaitReason(
+        startBG: Double, bg: Double, delta: Double, minutesSinceFirst: Double, lowAlert: Bool, afterLow: Bool
+    ) -> String? {
+        if lowAlert { return "low alert" }
+        if afterLow, bg < HeldBolusConfig.resumeAt { return "glucose under \(Int(HeldBolusConfig.resumeAt)) after a low or rescue carbs" }
+        if minutesSinceFirst < HeldBolusConfig.secondGap { return "\(Int(HeldBolusConfig.secondGap)) minutes after the first part not yet up" }
+        let line = HeldBolusConfig.secondLine(startBG: startBG)
+        if bg < line { return "second part: glucose under \(Int(line))" }
+        if delta <= 0 { return "second part: last reading not up" }
         return nil
     }
 
     /// What is needed now by the loop's own numbers: carbs on board over the carb ratio, plus the
-    /// correction to target, less insulin on board. Never negative.
+    /// correction to target, less insulin on board. Never negative. (Rescue carbs are not in the
+    /// loop's carbs on board, so they never add to this.)
     static func needed(bg: Double, iob: Double?, cob: Double?, carbRatio: Double?, isf: Double?, target: Double?) -> Double? {
         guard let carbRatio, carbRatio > 0, let isf, isf > 0, let target, let iob else { return nil }
         return max(0, (cob ?? 0) / carbRatio + (bg - target) / isf - iob)
@@ -2265,31 +2583,79 @@ final class HeldBolusStore {
         let change15: Double? = before.map { bg - $0.bg }
         recent.append((at: now, bg: bg))
         recent.removeAll { now.timeIntervalSince($0.at) > 30 * 60 }
-        guard let held = current else { return [] }
+        lastIOB = sample.iob
+        guard var held = current else {
+            holdsAutomaticBoluses = false
+            return []
+        }
 
         if !HeldBolusConfig.enabled {
             current = nil
             save()
             return [event("dropped", held, at: now, ["reason": .string("switched off")])]
         }
-        if now.timeIntervalSince(held.at) > HeldBolusConfig.expiryMinutes * 60 {
+        let expiry = held.slow ? HeldBolusConfig.expirySlowMinutes : HeldBolusConfig.expiryMinutes
+        if now.timeIntervalSince(held.at) > expiry * 60 {
             current = nil
             save()
-            return [event("dropped", held, at: now, ["reason": .string("not given in \(Int(HeldBolusConfig.expiryMinutes)) minutes"), "bg": .double(bg)])]
+            return [event("dropped", held, at: now, ["reason": .string("not given in \(Int(expiry)) minutes"), "bg": .double(bg)])]
         }
+        // Automatic boluses: off only while the first part waits under the line that brings them back.
+        holdsAutomaticBoluses = held.first > 0 && bg < HeldBolusConfig.smbResumeAt
         // Only on a fresh reading.
         guard Date().timeIntervalSince(now) <= 10 * 60 else { return [] }
 
-        var why = Self.waitReason(
-            startBG: held.startBG, bg: bg, delta: sample.delta5m ?? 0, change15: change15, lowAlert: lowAlert
-        )
+        var out: [AlgorithmTelemetryEvent] = []
+        // A reading under 70 pauses it, as rescue carbs do.
+        if bg < 70 {
+            let until = now.addingTimeInterval(HeldBolusConfig.pauseMinutes * 60)
+            let fresh = !held.afterLow
+            held.pausedUntil = max(held.pausedUntil ?? until, until)
+            held.afterLow = true
+            current = held
+            save()
+            if fresh {
+                lastWaitReason = "glucose under 70"
+                out.append(event("paused", held, at: now, ["reason": .string("glucose under 70"), "bg": .double(bg)]))
+            }
+            return out
+        }
+        // The second part has to be earned within its time, unless a low or rescue carbs got in the way.
+        if held.first <= 0, held.second > 0, !held.afterLow,
+           now.timeIntervalSince(held.at) > HeldBolusConfig.secondWindow * 60
+        {
+            current = nil
+            save()
+            return [event("dropped", held, at: now, [
+                "reason": .string("second part not earned: glucose did not reach \(Int(HeldBolusConfig.secondLine(startBG: held.startBG))) rising within \(Int(HeldBolusConfig.secondWindow)) minutes"),
+                "bg": .double(bg)
+            ])]
+        }
+
+        var why: String?
+        if let until = held.pausedUntil, now < until {
+            why = "paused after a low or rescue carbs"
+        } else if held.first > 0 {
+            why = Self.waitReason(
+                startBG: held.startBG, bg: bg, delta: sample.delta5m ?? 0, change15: change15, lowAlert: lowAlert,
+                afterLow: held.afterLow
+            )
+        } else {
+            let since = held.firstGivenAt.map { now.timeIntervalSince($0) / 60 } ?? 999
+            why = Self.secondWaitReason(
+                startBG: held.startBG, bg: bg, delta: sample.delta5m ?? 0, minutesSinceFirst: since, lowAlert: lowAlert,
+                afterLow: held.afterLow
+            )
+        }
+        let firstPart = held.first > 0
+        let part = firstPart ? held.first : held.second
         var give = 0.0
         if why == nil {
             let need = Self.needed(
                 bg: bg, iob: sample.iob, cob: sample.cob, carbRatio: sample.carbRatio, isf: sample.isf, target: sample.target
             )
             if let need {
-                give = (min(held.units, need) * 20).rounded(.down) / 20
+                give = (min(part, need) * 20).rounded(.down) / 20
                 if give < HeldBolusConfig.leastUnits { why = "nothing needed yet" }
             } else {
                 why = "no ratio, sensitivity or insulin on board to work with"
@@ -2301,13 +2667,25 @@ final class HeldBolusStore {
             lastWaitReason = why
             return [event("waiting", held, at: now, ["reason": .string(why), "bg": .double(bg)])]
         }
-        current = nil
+        // Given. What the loop's numbers did not call for in this part is not carried forward.
+        var given = held
+        given.part = firstPart ? (held.second > 0 ? "first" : "all") : "second"
+        if firstPart {
+            held.first = 0
+            held.firstGivenAt = now
+        } else {
+            held.second = 0
+        }
+        lastWaitReason = ""
+        current = held.second > 0 ? held : nil
         save()
         let handler = releaseHandler
-        DispatchQueue.main.async { handler?(held, give) }
-        return [event("released", held, at: now, [
+        DispatchQueue.main.async { handler?(given, give) }
+        return [event("released", given, at: now, [
+            "part": .string(given.part),
             "give": .double(give),
             "bg": .double(bg),
+            "stillHeld": .double(current?.units ?? 0),
             "change15m": change15.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null,
             "iob": sample.iob.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null,
             "cob": sample.cob.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null

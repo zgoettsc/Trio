@@ -607,7 +607,9 @@ final class OpenAPS {
             // loop gives the meal's insulin itself and the held bolus then lands on top of it
             // (2026-12-06: 3.3 U automatic in 25 minutes, then 0.8 U released, 77 mg/dL an hour later).
             // Temp basals still follow glucose, within Max Basal.
-            let heldBolusHoldsSMBs = HeldBolusConfig.enabled && HeldBolusStore.shared.current != nil
+            // Staged hold (2026-12-12): only while the FIRST part waits, and not once glucose is
+            // over the line that brings automatic boluses back.
+            let heldBolusHoldsSMBs = HeldBolusConfig.enabled && HeldBolusStore.shared.holdsAutomaticBoluses
 
             // Compute tough meal state from persisted settings
             let trioSettings = self.storage.retrieve(OpenAPS.Trio.settings, as: TrioSettings.self) ?? TrioSettings()

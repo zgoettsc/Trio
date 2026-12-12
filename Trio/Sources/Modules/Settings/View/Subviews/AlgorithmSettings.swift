@@ -98,7 +98,7 @@ struct MealsRescueView: BaseView {
                         SettingsMenuRow(title: "Meal Sizes and Slow Meals", detail: "Carbs per size, carbs and a bolus offered, later portions", mark: .mine)
                     }
                     NavigationLink(destination: HeldBolusSettingsView()) {
-                        SettingsMenuRow(title: "Held Meal Bolus", detail: "Hold a meal bolus until glucose rises", mark: .mine)
+                        SettingsMenuRow(title: "Staged Hold", detail: "A meal bolus waits for the rise, in two parts", mark: .mine)
                     }
                     NavigationLink(destination: LowGuardSettingsView()) {
                         SettingsMenuRow(title: "Low Guards", detail: "Stale carbs, falling into a meal, old carbs written off", mark: .mine)
@@ -146,11 +146,10 @@ struct LowGuardSettingsView: View {
     @AppStorage(LowGuardConfig.fallingKey) private var falling: Bool = true
     @AppStorage(LowGuardConfig.fallingFall15Key) private var fallingFall15: Int = LowGuardConfig.fallingFall15Default
     @AppStorage(LowGuardConfig.fallingIOBTenthsKey) private var fallingIOBTenths: Int = LowGuardConfig.fallingIOBTenthsDefault
-    @AppStorage(LowGuardConfig.fallingHeldKey) private var fallingHeld: Int = LowGuardConfig.fallingHeldDefault
     @AppStorage(LowGuardConfig.writeOffKey) private var writeOff: Bool = true
     @AppStorage(LowGuardConfig.writeOffHoursKey) private var writeOffHours: Int = LowGuardConfig.writeOffHoursDefault
     @AppStorage(LowGuardConfig.writeOffBelowKey) private var writeOffBelow: Int = LowGuardConfig.writeOffBelowDefault
-    @AppStorage(HeldBolusConfig.enabledKey) private var heldEnabled: Bool = false
+    @AppStorage(HeldBolusConfig.enabledKey) private var heldEnabled: Bool = true
 
     var body: some View {
         Form {
@@ -178,8 +177,8 @@ struct LowGuardSettingsView: View {
                 header: Text("2. Falling into a meal"),
                 footer: Text(
                     heldEnabled
-                        ? "On the dose step, \"Hold bolus until rising\" comes on by itself with the reason under it. You can flip it off there, or hold all of it. The held part is given when glucose is rising above its line, exactly as a held meal bolus is (Held Meal Bolus has the line, the rise and the time limit). No automatic boluses while it waits; rescue carbs drop it."
-                        : "Needs Held Meal Bolus switched on: it does the waiting and the giving. While that is off, this rule only writes down what it would have done."
+                        ? "On the dose step the Staged Hold switch comes on by itself with the reason under it, and the whole bolus waits for the rise in two parts (Settings > Staged Hold has the numbers). You can flip it off there."
+                        : "Needs Staged Hold switched on: it does the waiting and the giving. While that is off, this rule only writes down what it would have done."
                 )
             ) {
                 Toggle("On", isOn: $falling)
@@ -189,7 +188,6 @@ struct LowGuardSettingsView: View {
                         "And \(String(format: "%.1f", Double(fallingIOBTenths) / 10)) U or more on board",
                         value: $fallingIOBTenths, in: 0 ... 50, step: 5
                     )
-                    Stepper("Starts on \(fallingHeld)% of the bolus held", value: $fallingHeld, in: 25 ... 75, step: 25)
                 }
             }
             Section(
@@ -211,12 +209,29 @@ struct LowGuardSettingsView: View {
 }
 
 struct HeldBolusSettingsView: View {
-    @AppStorage(HeldBolusConfig.enabledKey) private var enabled: Bool = false
-    @AppStorage(HeldBolusConfig.preselectKey) private var preselect: Bool = true
+    @AppStorage(HeldBolusConfig.enabledKey) private var enabled: Bool = true
+    @AppStorage(HeldBolusConfig.armUnderKey) private var armUnder: Bool = true
+    @AppStorage(HeldBolusConfig.armUnderBGKey) private var armUnderBG: Int = HeldBolusConfig.armUnderBGDefault
+    @AppStorage(HeldBolusConfig.preselectKey) private var armSlow: Bool = true
+    @AppStorage(HeldBolusConfig.armFallingKey) private var armFalling: Bool = true
+    @AppStorage(HeldBolusConfig.onWatchKey) private var onWatch: Bool = true
+    @AppStorage(HeldBolusConfig.testAlternateKey) private var testAlternate: Bool = false
+    @AppStorage(HeldBolusConfig.firstPercentKey) private var firstPercent: Int = HeldBolusConfig.firstPercentDefault
     @AppStorage(HeldBolusConfig.floorKey) private var floor: Int = HeldBolusConfig.floorDefault
-    @AppStorage(HeldBolusConfig.overStartKey) private var overStart: Int = HeldBolusConfig.overStartDefault
     @AppStorage(HeldBolusConfig.rise15Key) private var rise15: Int = HeldBolusConfig.rise15Default
+    @AppStorage(HeldBolusConfig.slowRouteKey) private var slowRoute: Bool = true
+    @AppStorage(HeldBolusConfig.slowOverKey) private var slowOver: Int = HeldBolusConfig.slowOverDefault
+    @AppStorage(HeldBolusConfig.slowFloorKey) private var slowFloor: Int = HeldBolusConfig.slowFloorDefault
+    @AppStorage(HeldBolusConfig.smbResumeAtKey) private var smbResumeAt: Int = HeldBolusConfig.smbResumeAtDefault
+    @AppStorage(HeldBolusConfig.secondModeKey) private var secondMode: String = "both"
+    @AppStorage(HeldBolusConfig.secondOverKey) private var secondOver: Int = HeldBolusConfig.secondOverDefault
+    @AppStorage(HeldBolusConfig.secondFloorKey) private var secondFloor: Int = HeldBolusConfig.secondFloorDefault
+    @AppStorage(HeldBolusConfig.secondGapKey) private var secondGap: Int = HeldBolusConfig.secondGapDefault
+    @AppStorage(HeldBolusConfig.secondWindowKey) private var secondWindow: Int = HeldBolusConfig.secondWindowDefault
+    @AppStorage(HeldBolusConfig.pauseMinutesKey) private var pauseMinutes: Int = HeldBolusConfig.pauseMinutesDefault
+    @AppStorage(HeldBolusConfig.resumeAtKey) private var resumeAt: Int = HeldBolusConfig.resumeAtDefault
     @AppStorage(HeldBolusConfig.expiryMinutesKey) private var expiry: Int = HeldBolusConfig.expiryMinutesDefault
+    @AppStorage(HeldBolusConfig.expirySlowMinutesKey) private var expirySlow: Int = HeldBolusConfig.expirySlowMinutesDefault
 
     private func note(_ text: String) -> some View {
         Text(text).lineLimit(nil).font(.footnote).foregroundColor(.secondary)
@@ -226,29 +241,72 @@ struct HeldBolusSettingsView: View {
         Form {
             Group {
                 Section {
-                    Toggle(isOn: $enabled) { MineLabel("Offer to hold a meal bolus until glucose rises") }
+                    Toggle(isOn: $enabled) { MineLabel("Staged hold") }
                     note(
-                        "Off: nothing changes. On: the bolus screen shows \"Hold until glucose rises\" when you enter carbs with a bolus. The carbs are entered at once; the bolus you approve is not given, and Trio gives no automatic boluses while it waits (temp basals still follow glucose). It is given later, with nobody confirming, when the rule below is met. The amount is then the lesser of what you approved and what is needed at that moment (carbs on board over your ratio, plus the correction, less insulin on board), never more than Max Bolus."
+                        "A meal bolus you approve waits for the food to show up. The carbs are entered at once. The first part of the bolus is given when glucose is rising; the second part only if the meal then climbs to its line. If the food never shows up that strongly, the second part is never given. This replaces the old single-release held meal bolus. Off: every bolus is given at once."
                     )
-                    Toggle(isOn: $preselect) { MineLabel("Switch it on for me for a slow meal while glucose is not rising") }
-                    note("Off: the switch on the bolus screen always starts off and you choose each time.")
                 }
-                Section(header: Text("When It Is Given")) {
+                Section(header: Text("When It Comes On by Itself")) {
+                    Toggle(isOn: $armUnder) { MineLabel("Glucose under a line at the bolus") }
+                    if armUnder {
+                        Stepper(value: $armUnderBG, in: 80 ... 200, step: 5) { MineLabel("Under \(armUnderBG)") }
+                    }
+                    Toggle(isOn: $armSlow) { MineLabel("A slow meal while glucose is not rising") }
+                    Toggle(isOn: $armFalling) { MineLabel("Falling with insulin on board (Low Guards, rule 2)") }
+                    Toggle(isOn: $onWatch) { MineLabel("Also for a meal bolus confirmed on the watch") }
+                    note(
+                        "On the bolus screen the switch shows why it is on and you can flip it off for that meal, or hold the bolus as one part. A meal whose strategy holds the bolus always switches it on. The watch has no switch: with the last one on, a watch bolus that meets a reason is held and the watch says so."
+                    )
+                    Toggle(isOn: $testAlternate) { MineLabel("Comparison: by itself on odd dates only") }
+                    note(
+                        "For the eight-week comparison. On even dates the switch stays off unless you flip it on, and the record notes each meal that would have been held."
+                    )
+                }
+                Section(header: Text("First Part")) {
+                    Stepper(value: $firstPercent, in: 25 ... 75, step: 5) { MineLabel("\(firstPercent)% of the bolus") }
                     Stepper(value: $floor, in: 90 ... 180, step: 5) { MineLabel("Glucose at least \(floor)") }
-                    Stepper(value: $overStart, in: 0 ... 50, step: 5) { MineLabel("And at least \(overStart) over where it started") }
-                    note("Both must hold: the higher of the two is the line. Higher numbers wait longer and are safer against a false start; lower numbers give the insulin sooner.")
-                    Stepper(value: $rise15, in: 3 ... 30) { MineLabel("Risen at least \(rise15) in 15 minutes") }
-                    note("The last reading must be up as well. On 2026-12-05 three rising readings (73 to 91) came just before a fall to 48, which is why turning up alone is not enough.")
+                    Stepper(value: $rise15, in: 3 ... 40) { MineLabel("And risen at least \(rise15) in 15 minutes") }
+                    note("The last reading must be up as well. A smaller rise gives the insulin sooner and is fooled more easily by sensor noise.")
+                    Toggle(isOn: $slowRoute) { MineLabel("Or a slow climb") }
+                    if slowRoute {
+                        Stepper(value: $slowOver, in: 10 ... 60, step: 5) { MineLabel("At least \(slowOver) over where it started") }
+                        Stepper(value: $slowFloor, in: 100 ... 180, step: 5) { MineLabel("And at least \(slowFloor)") }
+                        note("For a meal that climbs without ever rising that fast: given once glucose is over both and not lower than 15 minutes ago.")
+                    }
                 }
-                Section(header: Text("When It Is Dropped")) {
-                    Stepper(value: $expiry, in: 30 ... 240, step: 15) { MineLabel("Not given within \(expiry) minutes") }
-                    note("Also dropped after rescue carbs. Never given on a reading older than 10 minutes, with the loop open, or during a low alert. One at a time: a new one replaces what was held. The main screen shows a banner with Cancel while it waits, and the watch and phone say when it is given.")
+                Section(header: Text("Second Part")) {
+                    Picker("Glucose must be", selection: $secondMode) {
+                        Text("Both of these").tag("both")
+                        Text("Over the start only").tag("over")
+                        Text("At least the level only").tag("level")
+                    }
+                    Stepper(value: $secondOver, in: 10 ... 80, step: 5) { MineLabel("Over the start by \(secondOver)") }
+                    Stepper(value: $secondFloor, in: 110 ... 200, step: 5) { MineLabel("At least \(secondFloor)") }
+                    Stepper(value: $secondGap, in: 0 ... 30, step: 5) { MineLabel("At least \(secondGap) min after the first part") }
+                    Stepper(value: $secondWindow, in: 30 ... 180, step: 15) { MineLabel("Within \(secondWindow) min of the bolus") }
+                    note(
+                        "The last reading must be up. Lower numbers give the second part sooner and on more meals; higher numbers hold it back on more of the meals where the food shows up weakly. Not earned within the time: it is not given (unless a low or rescue carbs got in the way, see below)."
+                    )
+                }
+                Section(header: Text("Automatic Boluses")) {
+                    Stepper(value: $smbResumeAt, in: 120 ... 250, step: 10) { MineLabel("Back on at glucose \(smbResumeAt)") }
+                    note("Off only while the first part waits. They come back when the first part is given, or at this glucose, whichever is first. Temp basals always follow glucose.")
+                }
+                Section(header: Text("After a Low or Rescue Carbs")) {
+                    Stepper(value: $pauseMinutes, in: 0 ... 90, step: 5) { MineLabel("Pause for \(pauseMinutes) min") }
+                    Stepper(value: $resumeAt, in: 100 ... 200, step: 5) { MineLabel("Then glucose at least \(resumeAt)") }
+                    note("Nothing is dropped after a reading under 70 or rescue carbs: what is still held waits, then goes by the same rules once glucose is also over this line. The time limit on the second part no longer applies; the limits below do.")
+                }
+                Section(header: Text("When What Is Left Is Dropped")) {
+                    Stepper(value: $expiry, in: 30 ... 240, step: 15) { MineLabel("After \(expiry) minutes") }
+                    Stepper(value: $expirySlow, in: 60 ... 360, step: 15) { MineLabel("Slow meals: after \(expirySlow) minutes") }
+                    note("Each part is at most what the loop's numbers call for when it goes (carbs on board, correction, insulin on board), never over Max Bolus. Never given on a reading older than 10 minutes, with the loop open, or during a low alert. One at a time: a new one replaces what was held. The main screen shows a banner with Cancel while it waits, and the watch and phone say when each part is given.")
                 }
             }
             .listRowBackground(Color.chart)
         }
         .trioSettingsBackground()
-        .navigationTitle("Held Meal Bolus")
+        .navigationTitle("Staged Hold")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -395,6 +453,12 @@ struct MealPresetEditView: View {
                     note("Size and speed are tags: they say what kind of meal this is, for the record and for comparing meals. The dosing is the numbers below, whatever the tags say.")
                     note("Confirmed with carbs: \(preset.usedText).")
                 }
+                Section {
+                    Toggle(isOn: Binding(get: { preset.longMeal ?? false }, set: { preset.longMeal = $0 ? true : nil })) {
+                        MineLabel("Long meal")
+                    }
+                    note("For a meal that arrives late and lasts for hours. Its later carbs use the Long Meals lines in Meal Sizes and Slow Meals (higher glucose needed, stricter for the later portions), and a low or rescue carbs make them wait instead of ending them.")
+                }
                 Section(header: Text("At the Meal")) {
                     Stepper(value: $preset.carbsNow, in: 0 ... 150, step: 5) { MineLabel("Counted now: \(preset.carbsNow) g") }
                     note("The carbs entered at the meal. The bolus offered is the calculator's amount for these. More carbs here means more insulin up front.")
@@ -491,6 +555,12 @@ struct MealPlanSettingsView: View {
     @AppStorage(MealPlanConfig.earlyRiseKey) private var earlyRise: Int = MealPlanConfig.earlyRiseDefault
     @AppStorage(MealPlanConfig.earlyAfterMealKey) private var earlyAfterMeal: Int = MealPlanConfig.earlyAfterMealDefault
     @AppStorage(MealPlanConfig.earlyGapKey) private var earlyGap: Int = MealPlanConfig.earlyGapDefault
+    @AppStorage(MealPlanConfig.longReleaseAtKey) private var longReleaseAt: Int = MealPlanConfig.longReleaseAtDefault
+    @AppStorage(MealPlanConfig.longLateFromKey) private var longLateFrom: Int = MealPlanConfig.longLateFromDefault
+    @AppStorage(MealPlanConfig.longLateAtKey) private var longLateAt: Int = MealPlanConfig.longLateAtDefault
+    @AppStorage(MealPlanConfig.longLateRise30Key) private var longLateRise30: Int = MealPlanConfig.longLateRise30Default
+    @AppStorage(MealPlanConfig.longFallPauseKey) private var longFallPause: Int = MealPlanConfig.longFallPauseDefault
+    @AppStorage(MealPlanConfig.longIOBBlockTenthsKey) private var longIOBBlockTenths: Int = MealPlanConfig.longIOBBlockTenthsDefault
     @AppStorage(MealPlanConfig.enabledKey) private var enabled: Bool = true
     @AppStorage(MealPlanConfig.gramsSmallKey) private var gramsSmall: Int = MealPlanConfig.gramsSmallDefault
     @AppStorage(MealPlanConfig.gramsMediumKey) private var gramsMedium: Int = MealPlanConfig.gramsMediumDefault
@@ -585,6 +655,31 @@ struct MealPlanSettingsView: View {
                     Stepper(value: $expiryHours, in: 2 ... 8) { MineLabel("Give up after \(expiryHours) hours") }
                     note(
                         "A portion is released when it is due, glucose is at least the first number and is not lower than 15 minutes ago. Otherwise it is held, not dropped: it goes once glucose is at least the second number and has risen by the third number over 15 minutes. A hold has no time limit of its own; a portion still held when the give-up time is reached is dropped. Under 70, or after rescue carbs, everything still to come is held the same way."
+                    )
+                }
+                Section(header: Text("Long Meals")) {
+                    note(
+                        "For a meal marked \"Long meal\" on its own page (one that arrives late and lasts for hours). Its later portions use these lines instead of the ones above, and nothing is dropped before the meal's give-up time: after a low, rescue carbs or a fast fall a portion waits and goes when its line is met again."
+                    )
+                    Stepper(value: $longReleaseAt, in: 100 ... 200, step: 5) { MineLabel("First portions: glucose at least \(longReleaseAt)") }
+                    note("And not lower than 15 minutes ago.")
+                    Stepper(value: $longLateFrom, in: 2 ... 9) {
+                        MineLabel(longLateFrom > 8 ? "Stricter line: never" : "Stricter line from portion \(longLateFrom)")
+                    }
+                    Stepper(value: $longLateAt, in: 120 ... 220, step: 5) { MineLabel("Then: at least \(longLateAt) and not falling") }
+                    Stepper(value: $longLateRise30, in: 5 ... 40, step: 5) {
+                        MineLabel("Or at least \(longReleaseAt) and up \(longLateRise30) in 30 min")
+                    }
+                    Stepper(value: $longFallPause, in: 10 ... 60, step: 5) { MineLabel("Wait while falling \(longFallPause) or more in 15 min") }
+                    Stepper(value: $longIOBBlockTenths, in: 0 ... 50, step: 5) {
+                        MineLabel(
+                            longIOBBlockTenths == 0
+                                ? "Block on insulin on board: off"
+                                : "Wait while insulin on board is \(String(format: "%.1f", Double(longIOBBlockTenths) / 10)) U over need"
+                        )
+                    }
+                    note(
+                        "The block is off because on the past long evenings it would have stopped almost every portion on the nights that needed them (2026-12-12). Portions are still at least 30 minutes apart, never under 70, and Max IOB still limits what Trio gives."
                     )
                 }
                 Section(header: Text("Early Release (Aggressive)")) {

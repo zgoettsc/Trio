@@ -136,12 +136,18 @@ extension Treatments {
 
         /// The hold switch is on for part of the bolus: that part is held until glucose is rising
         /// and the rest is given now. Nil when the switch is off or set to hold all of it.
-        var lowGuardSplit: (now: Decimal, held: Decimal)? {
-            guard holdBolus, canHoldBolus, holdPercent < 100 else { return nil }
+        /// Staged hold (2026-12-12): the hold now takes the whole bolus and gives it in two parts
+        /// itself, so nothing is split off to give at once. Always nil; kept for the callers.
+        var lowGuardSplit: (now: Decimal, held: Decimal)? { nil }
+
+        /// The two parts the staged hold would make of this bolus (second is 0 when it is too small to split).
+        var holdParts: (first: Decimal, second: Decimal) {
             let total = min(amount, maxBolus)
-            let held = apsManager.roundBolus(amount: total * Decimal(holdPercent) / 100)
-            guard held >= Decimal(HeldBolusConfig.leastUnits), held < total else { return nil }
-            return (total - held, held)
+            guard holdStaged else { return (total, 0) }
+            let first = apsManager.roundBolus(amount: total * Decimal(HeldBolusConfig.firstPercent) / 100)
+            let second = total - first
+            let least = Decimal(HeldBolusConfig.leastUnits)
+            return first < least || second < least ? (total, 0) : (first, second)
         }
 
         /// The share the hold switch offers besides "all of it": the falling rule's setting.
@@ -149,13 +155,13 @@ extension Treatments {
 
         /// Under the hold switch: why it is on or off, when glucose is falling into this meal.
         var holdReason: String? {
-            guard let falling = lowGuardFalling else { return nil }
-            let onBoard: Decimal = apsManager.roundBolus(amount: Decimal(falling.iob))
-            let fall: String = lowGuardGlucose(-falling.fall15)
-            let facts = "falling \(fall) in 15 min with \(onBoard) U on board"
-            if holdBolus { return holdBecauseFalling ? "On because you are \(facts)." : "You are also \(facts)." }
-            if LowGuardConfig.recordOnly { return "You are \(facts). Record only: left off." }
-            return holdBecauseFalling ? "You switched it off. Still \(facts)." : "You are \(facts)."
+            guard !holdWhy.isEmpty else { return nil }
+            if holdOffDay {
+                return holdBolus
+                    ? "You switched it on. Even date: the comparison leaves it off (\(holdWhy))."
+                    : "Even date: the comparison leaves it off. It would be on because \(holdWhy)."
+            }
+            return holdBolus ? "On because \(holdWhy)." : "You switched it off. Still: \(holdWhy)."
         }
 
         /// What the low guards are doing to this bolus, in words, for the dose step.
@@ -178,7 +184,7 @@ extension Treatments {
                 let onBoard: Decimal = apsManager.roundBolus(amount: Decimal(falling.iob))
                 let fall: String = lowGuardGlucose(-falling.fall15)
                 lines.append(
-                    "Falling \(fall) in 15 min with \(onBoard) U on board: part would be held, but Held Meal Bolus is switched off."
+                    "Falling \(fall) in 15 min with \(onBoard) U on board: the bolus would be held, but Staged Hold is switched off."
                 )
             }
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
@@ -191,8 +197,14 @@ extension Treatments {
 
         /// Hold the bolus until glucose is rising above its line (held meal bolus, when switched on).
         var holdBolus: Bool = false
-        /// How much of the bolus the switch holds: 100 is all of it; less gives the rest now.
+        /// Always 100 since the staged hold (the hold takes the whole bolus). Kept for the record.
         var holdPercent: Int = 100
+        /// Held in two parts (the second only if the meal climbs), or all on the first part's rule.
+        var holdStaged: Bool = true
+        /// Why the switch came on by itself (or would have, on an "off" day of the comparison). Empty: no reason applies.
+        var holdWhy: String = ""
+        /// The comparison is running and today is an "off" day: the switch does not come on by itself.
+        var holdOffDay: Bool = false
         /// The switch was put on by the falling rule (and so starts on part of the bolus).
         var holdBecauseFalling: Bool = false
         /// The switch is offered: the feature is on, there are carbs and a pump bolus to hold.
@@ -778,18 +790,20 @@ extension Treatments {
                 ateFilledCarbs = nil
                 ateFilledFor = nil
             }
-            // Held bolus: offered switched on for a slow meal while glucose is not rising.
+            // Staged hold: the switch comes on by itself when glucose is under the line, for a slow
+            // meal that is not rising, or when falling with insulin on board. He can flip it on the dose step.
             if HeldBolusConfig.enabled {
                 let slow = (atePreset?.speedTag ?? ateSpeed) == "slow"
-                let slowHold = HeldBolusConfig.preselect && slow && deltaBG <= 0
-                // Low guard, rule 2: falling into a meal with insulin on board puts the switch on
-                // for part of the bolus. He can flip it off, or to all of it, on the dose step.
-                let fallingNow = !LowGuardConfig.recordOnly && LowGuard.falling(
-                    fall15: Double(truncating: deltaBG as NSNumber), iob: Double(truncating: iob as NSNumber)
-                ) != nil
-                holdBolus = slowHold || fallingNow
-                holdBecauseFalling = fallingNow
-                holdPercent = slowHold ? 100 : (fallingNow ? holdPartPercent : 100)
+                let why = HeldBolusConfig.armReason(
+                    bg: Double(truncating: currentBG as NSNumber), change15: Double(truncating: deltaBG as NSNumber),
+                    iob: Double(truncating: iob as NSNumber), slow: slow
+                )
+                holdWhy = why ?? ""
+                holdOffDay = HeldBolusConfig.offDay()
+                holdBolus = (why != nil && !holdOffDay) || atePreset?.hold == true
+                holdBecauseFalling = lowGuardFalling != nil && why?.contains("falling") == true
+                holdPercent = 100
+                holdStaged = true
             }
             await updateForecasts()
             insulinCalculated = await calculateInsulin()
@@ -1097,12 +1111,24 @@ extension Treatments {
                     }
                     let units = Double(truncating: min(amount, maxBolus) as NSNumber)
                     let mealName = atePreset?.name ?? (ateNewName.isEmpty ? (ateSize ?? "meal") : ateNewName)
+                    let slowMeal = (atePreset?.speedTag ?? ateSpeed) == "slow"
                     for event in HeldBolusStore.shared.hold(
-                        units: units, startBG: Double(truncating: currentBG as NSNumber), meal: mealName
+                        units: units, startBG: Double(truncating: currentBG as NSNumber), meal: mealName,
+                        staged: holdStaged, slow: slowMeal,
+                        why: holdWhy.isEmpty ? (atePreset?.hold == true ? "the meal's strategy holds" : "switched on by hand") : holdWhy
                     ) {
                         algorithmTelemetryManager.logEvent(event)
                     }
                     heldHere = true
+                } else if isInsulinGiven, isCarbsPresent, canHoldBolus, !holdWhy.isEmpty {
+                    // A reason to hold applied and it was not held: an "off" day of the comparison,
+                    // or he switched it off. Kept for the record, so both kinds of day can be compared.
+                    let mealName = atePreset?.name ?? (ateNewName.isEmpty ? (ateSize ?? "meal") : ateNewName)
+                    algorithmTelemetryManager.logEvent(HeldBolusStore.shared.notHeld(
+                        units: Double(truncating: min(amount, maxBolus) as NSNumber),
+                        startBG: Double(truncating: currentBG as NSNumber), meal: mealName, why: holdWhy,
+                        because: holdOffDay ? "even date (comparison)" : "switched off for this meal"
+                    ))
                 }
 
                 if isCarbsPresent || isFatPresent || isProteinPresent {
