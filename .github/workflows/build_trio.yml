@@ -273,12 +273,27 @@ jobs:
           FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
 
-      # Upload Build artifacts
-      - name: Upload build log, IPA and Symbol artifacts
-        if: always()
+      # Build artifacts: upload the build log only, and only when the build fails.
+      # This repository is public, and anyone signed in to GitHub can download its
+      # artifacts. The IPA contains the Garmin Firebase credentials injected above,
+      # so it is never uploaded here. TestFlight already receives the IPA.
+      - name: Remove Garmin Firebase credentials from the build log
+        if: failure()
+        env:
+          REDACT_PASSWORD: ${{ secrets.GARMIN_FIREBASE_PASSWORD }}
+          REDACT_EMAIL: ${{ secrets.GARMIN_FIREBASE_EMAIL }}
+        run: |
+          if [ -d buildlog ]; then
+            find buildlog -type f -exec perl -pi -e '
+              s/\Q$ENV{REDACT_PASSWORD}\E/[redacted]/g if length $ENV{REDACT_PASSWORD};
+              s/\Q$ENV{REDACT_EMAIL}\E/[redacted]/g if length $ENV{REDACT_EMAIL};
+            ' {} +
+          fi
+
+      - name: Upload build log
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: build-artifacts
-          path: |
-            artifacts
-            buildlog
+          name: build-log
+          path: buildlog
+          retention-days: 3
