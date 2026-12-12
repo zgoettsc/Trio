@@ -2241,6 +2241,10 @@ enum HeldBolusConfig {
     /// A meal bolus confirmed on the watch is held by the same rule (the watch has no switch for it).
     static let onWatchKey = "StagedHold.onWatch"
     static var onWatch: Bool { flag(onWatchKey, true) }
+    /// Say on the watch and the phone when a held part is given. Off unless switched on: he
+    /// approved the dose already (2026-12-12). A part that could NOT be given is always said.
+    static let noticeKey = "StagedHold.notice"
+    static var notice: Bool { flag(noticeKey, false) }
     /// The eight-week comparison: the switch comes on by itself on odd dates only.
     static let testAlternateKey = "StagedHold.testAlternate"
     static var testAlternate: Bool { flag(testAlternateKey, false) }

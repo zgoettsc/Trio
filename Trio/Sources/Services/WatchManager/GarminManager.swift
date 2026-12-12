@@ -2354,6 +2354,9 @@ extension BaseGarminManager {
                     : "Held bolus NOT given: \(message)"
                 self.logHeldBolus(held, action: success ? "given" : "failed", note: success ? "" : message, units: amount)
                 AlertStatusStore.shared.noteActivity(text)
+                // A dose he already approved is given quietly unless he asked to be told.
+                // One that failed is always said: insulin he was counting on did not go.
+                guard !success || HeldBolusConfig.notice else { return }
                 DispatchQueue.main.async {
                     _ = self.sendAlert(kind: "meal", level: 1, text: text, id: UUID().uuidString)
                     self.serviceResolver.resolve(UserNotificationsManager.self)?.postHeldBolusNotice(text)

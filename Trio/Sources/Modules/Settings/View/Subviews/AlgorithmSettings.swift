@@ -216,6 +216,7 @@ struct HeldBolusSettingsView: View {
     @AppStorage(HeldBolusConfig.armFallingKey) private var armFalling: Bool = true
     @AppStorage(HeldBolusConfig.onWatchKey) private var onWatch: Bool = true
     @AppStorage(HeldBolusConfig.testAlternateKey) private var testAlternate: Bool = false
+    @AppStorage(HeldBolusConfig.noticeKey) private var notice: Bool = false
     @AppStorage(HeldBolusConfig.firstPercentKey) private var firstPercent: Int = HeldBolusConfig.firstPercentDefault
     @AppStorage(HeldBolusConfig.floorKey) private var floor: Int = HeldBolusConfig.floorDefault
     @AppStorage(HeldBolusConfig.rise15Key) private var rise15: Int = HeldBolusConfig.rise15Default
@@ -300,7 +301,11 @@ struct HeldBolusSettingsView: View {
                 Section(header: Text("When What Is Left Is Dropped")) {
                     Stepper(value: $expiry, in: 30 ... 240, step: 15) { MineLabel("After \(expiry) minutes") }
                     Stepper(value: $expirySlow, in: 60 ... 360, step: 15) { MineLabel("Slow meals: after \(expirySlow) minutes") }
-                    note("Each part is at most what the loop's numbers call for when it goes (carbs on board, correction, insulin on board), never over Max Bolus. Never given on a reading older than 10 minutes, with the loop open, or during a low alert. One at a time: a new one replaces what was held. The main screen shows a banner with Cancel while it waits, and the watch and phone say when each part is given.")
+                    note("Each part is at most what the loop's numbers call for when it goes (carbs on board, correction, insulin on board), never over Max Bolus. Never given on a reading older than 10 minutes, with the loop open, or during a low alert. One at a time: a new one replaces what was held. The main screen shows a banner with Cancel while it waits.")
+                }
+                Section(header: Text("Telling You")) {
+                    Toggle(isOn: $notice) { MineLabel("Tell me when a held part is given") }
+                    note("Off: a dose you already approved is given quietly; it shows in History and in the activity line. A part that could not be given is always said on the watch and the phone.")
                 }
             }
             .listRowBackground(Color.chart)
