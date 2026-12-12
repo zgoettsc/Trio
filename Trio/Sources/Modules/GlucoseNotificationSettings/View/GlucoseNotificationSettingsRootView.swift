@@ -17,12 +17,12 @@ enum AlertsPage {
     var title: String {
         switch self {
         case .all: return "Trio Notifications"
-        case .lows: return "Lows"
-        case .highs: return "Highs"
+        case .lows: return "Low Glucose"
+        case .highs: return "High Glucose"
         case .checkIns: return "Check-ins"
-        case .night: return "Night Hours"
-        case .devices: return "Pod and Devices"
-        case .delivery: return "How Alerts Arrive"
+        case .night: return "Quiet Hours"
+        case .devices: return "Pod, Pump and Sensor"
+        case .delivery: return "How Alerts Reach You"
         }
     }
 }
@@ -43,6 +43,12 @@ extension GlucoseNotificationSettings {
         @State private var displayPickerLowGlucose: Bool = false
         @State private var displayPickerHighGlucose: Bool = false
         // Repeated high alerts (read by HighAlertConfig in UserNotificationsManager).
+        @ObservedObject private var watchAlertTest = WatchAlertTestStatus.shared
+        @AppStorage(WatchVibeConfig.countKey) private var vibeCount: Int = WatchVibeConfig.countDefault
+        @AppStorage(WatchVibeConfig.strengthKey) private var vibeStrength: Int = WatchVibeConfig.strengthDefault
+        @AppStorage(WatchVibeConfig.shortKey) private var vibeShort: Int = WatchVibeConfig.shortDefault
+        @AppStorage(WatchVibeConfig.mediumKey) private var vibeMedium: Int = WatchVibeConfig.mediumDefault
+        @AppStorage(WatchVibeConfig.longKey) private var vibeLong: Int = WatchVibeConfig.longDefault
         @AppStorage(HighAlertConfig.stepEnabledKey) private var highStepEnabled: Bool = true
         @AppStorage(HighAlertConfig.stepSizeKey) private var highStepSize: Int = 50
         @AppStorage(HighAlertConfig.timeEnabledKey) private var highTimeEnabled: Bool = true
@@ -61,6 +67,18 @@ extension GlucoseNotificationSettings {
         @AppStorage(PodChangePolicy.remindersEnabledKey) private var podRemindersEnabled: Bool = true
         @AppStorage(OverrideReminderConfig.enabledKey) private var overrideReminderEnabled: Bool = true
         @AppStorage(OverrideReminderConfig.hoursKey) private var overrideReminderHours: Int = 4
+        @AppStorage(OverrideReminderConfig.workoutEnabledKey) private var overrideWorkout: Bool = true
+        @AppStorage(OverrideReminderConfig.workoutWaitKey) private var overrideWorkoutWait: Int = 20
+        @AppStorage(OverrideReminderConfig.workoutFloorKey) private var overrideWorkoutFloor: Int = 90
+        @AppStorage(OverrideReminderConfig.workoutRiseKey) private var overrideWorkoutRise: Int = 10
+        @AppStorage(OverrideReminderConfig.workoutLatestKey) private var overrideWorkoutLatest: Int = 90
+        @AppStorage(OverrideNightEndConfig.enabledKey) private var overrideNightEnd: Bool = true
+        @AppStorage(OverrideNightEndConfig.hoursKey) private var overrideNightHours: Int = 4
+        @AppStorage(OverrideNightEndConfig.minutesKey) private var overrideNightMinutes: Int = 90
+        @AppStorage(OverrideNightEndConfig.floorKey) private var overrideNightFloor: Int = 100
+        @AppStorage(OverrideNightEndConfig.bandKey) private var overrideNightBand: Int = 30
+        @AppStorage(NightConfig.lowLineKey) private var nightLowLine: Int = NightConfig.lowLineDefault
+        @AppStorage(NightConfig.compressionGuardKey) private var compressionGuard: Bool = true
         @AppStorage(UnexplainedHighConfig.enabledKey) private var unexplainedHighEnabled: Bool = false
         @AppStorage(HealthLogConfig.itemsKey) private var healthLogItems: String = HealthLogConfig.defaultItems
         @AppStorage(MedStore.enabledKey) private var medRemindersEnabled: Bool = true
@@ -102,13 +120,10 @@ extension GlucoseNotificationSettings {
                     alertSections
                 } else if page == .lows || page == .highs || page == .checkIns || page == .night {
                     Section {
-                        Text("Glucose notifications are switched off. Turn them on under Alerts > How alerts arrive.")
+                        Text("Glucose notifications are switched off. Turn them on under Alerts > How Alerts Reach You.")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     }.listRowBackground(Color.chart)
-                }
-                if page == .delivery {
-                    deliveryLinksSection
                 }
             }
             .listSectionSpacing(sectionSpacing)
@@ -137,39 +152,27 @@ extension GlucoseNotificationSettings {
             if page == .all {
                 historySection
             }
-            if shows(.lows) || shows(.highs) {
-                self.lowAndHighGlucoseAlertSection
+            if shows(.lows) {
+                self.lowLimitSection
+                self.lowAlertLevelsSection
             }
             if shows(.highs) {
+                self.highLimitSection
                 self.highAlertRepeatSection
-            }
-            if shows(.lows) {
-                self.lowAlertLevelsSection
+                self.longHighSection
             }
             if shows(.checkIns) {
                 self.riseCheckSection
-                self.checkInsSection
+                self.overrideCheckSection
             }
             if shows(.night) {
                 self.nightAlertSection
             }
             if shows(.delivery) {
                 self.watchFirstSection
+                self.watchVibeSection
                 addSourceSection
             }
-        }
-
-        /// Live Activity and calendar events are two more ways an alert or a reading reaches him.
-        @ViewBuilder private var deliveryLinksSection: some View {
-            Section(
-                header: Text("Also"),
-                content: {
-                    if #available(iOS 16.2, *) {
-                        Text("Live Activity").navigationLink(to: .liveActivitySettings, from: self)
-                    }
-                    Text("Calendar Events").navigationLink(to: .calendarEventSettings, from: self)
-                }
-            ).listRowBackground(Color.chart)
         }
 
         /// Pump, CGM, carb and algorithm notices.
@@ -416,9 +419,9 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("High Alert Repeats").font(.headline)
 
-                    Toggle("Alert again on a further rise", isOn: $highStepEnabled)
+                    Toggle(isOn: $highStepEnabled) { MineLabel("Alert again on a further rise") }
                     if highStepEnabled {
-                        Picker("Step (mg/dL)", selection: $highStepSize) {
+                        Picker(selection: $highStepSize, label: MineLabel("Step (mg/dL)")) {
                             ForEach(HighAlertConfig.stepChoices, id: \.self) { step in
                                 Text("\(step)").tag(step)
                             }
@@ -426,9 +429,9 @@ extension GlucoseNotificationSettings {
                         .pickerStyle(.segmented)
                     }
 
-                    Toggle("Alert again after a set time", isOn: $highTimeEnabled)
+                    Toggle(isOn: $highTimeEnabled) { MineLabel("Alert again after a set time") }
                     if highTimeEnabled {
-                        Picker("Repeat after", selection: $highRepeatHours) {
+                        Picker(selection: $highRepeatHours, label: MineLabel("Repeat after")) {
                             ForEach(HighAlertConfig.hourChoices, id: \.self) { hours in
                                 Text(hours == 1 ? "1 hour" : "\(hours) hours").tag(hours)
                             }
@@ -461,18 +464,18 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Low Alert Levels").font(.headline)
 
-                    Toggle("Use three low alert levels", isOn: $lowLevelsEnabled)
+                    Toggle(isOn: $lowLevelsEnabled) { MineLabel("Use three low alert levels") }
                     if lowLevelsEnabled {
                         Text("After you acknowledge, alert again on a further fall of (mg/dL)")
                             .font(.footnote)
-                        Picker("Step (mg/dL)", selection: $lowStep) {
+                        Picker(selection: $lowStep, label: MineLabel("Step (mg/dL)")) {
                             ForEach(LowAlertConfig.stepChoices, id: \.self) { step in
                                 Text("\(step)").tag(step)
                             }
                         }
                         .pickerStyle(.segmented)
 
-                        Picker("Hold-off after acknowledging or a rescue", selection: $lowHoldMinutes) {
+                        Picker(selection: $lowHoldMinutes, label: MineLabel("Hold-off after acknowledging or a rescue")) {
                             ForEach(LowAlertConfig.holdChoices, id: \.self) { minutes in
                                 Text("\(minutes) min").tag(minutes)
                             }
@@ -502,9 +505,9 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Rise Check-in").font(.headline)
 
-                    Toggle("Ask \"Did you eat?\" on an unexplained rise", isOn: $riseCheckEnabled)
+                    Toggle(isOn: $riseCheckEnabled) { MineLabel("Ask \"Did you eat?\" on an unexplained rise") }
                     if riseCheckEnabled {
-                        Picker("How readily it asks", selection: $riseCheckSensitivity) {
+                        Picker(selection: $riseCheckSensitivity, label: MineLabel("How readily it asks")) {
                             Text("Less").tag(2)
                             Text("Standard").tag(0)
                             Text("More").tag(1)
@@ -529,23 +532,31 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Night Hours").font(.headline)
 
-                    Toggle("Only critical alerts at night", isOn: $nightEnabled)
+                    Toggle(isOn: $nightEnabled) { MineLabel("Only critical alerts at night") }
                     if nightEnabled {
-                        Picker("Night starts", selection: $nightStartHour) {
+                        Picker(selection: $nightStartHour, label: MineLabel("Night starts")) {
                             ForEach(0 ..< 24, id: \.self) { hour in
                                 Text(hourLabel(hour)).tag(hour)
                             }
                         }
                         .pickerStyle(.menu)
-                        Picker("Night ends", selection: $nightEndHour) {
+                        Picker(selection: $nightEndHour, label: MineLabel("Night ends")) {
                             ForEach(0 ..< 24, id: \.self) { hour in
                                 Text(hourLabel(hour)).tag(hour)
                             }
                         }
                         .pickerStyle(.menu)
 
+                        Stepper(value: $nightLowLine, in: 55 ... 80) { MineLabel("Night low line: \(nightLowLine) mg/dL") }
+                        Toggle(isOn: $compressionGuard) { MineLabel("Compression guard") }
                         Text(
-                            "At night a low alerts only below \(NightConfig.lowLine) mg/dL, and only while still falling or not recovering after 15 minutes. A high alerts only after \(NightConfig.highHours) hours above \(NightConfig.highLine). Allow Trio through your Sleep Focus so these reach you. Night rules for lows need the three low levels to be on."
+                            "Night low line: the only line for low alerts during night hours. It takes the place of the Low Glucose Alarm Limit, which is the daytime line. Compression guard: lying on the sensor makes it read a sudden drop. A single drop of \(NightConfig.compressionDrop) or more straight after a flat stretch is not alerted; the next reading decides. Never applied under \(NightConfig.compressionFloor)."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        Text(
+                            "At night a low alerts only below \(nightLowLine) mg/dL, and only while still falling or not recovering after 15 minutes. A high alerts only after \(NightConfig.highHours) hours above \(NightConfig.highLine). Allow Trio through your Sleep Focus so these reach you. Night rules for lows need the three low levels to be on."
                         )
                         .lineLimit(nil)
                         .font(.footnote)
@@ -562,10 +573,49 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Delivery and Sounds").font(.headline)
 
-                    Toggle("Send alerts to Trio Log first", isOn: $watchFirst)
-                    Toggle("Own sound per alert level", isOn: $alertSoundsEnabled)
+                    Toggle(isOn: $watchFirst) { MineLabel("Send alerts to Trio Log first") }
+                    Toggle(isOn: $alertSoundsEnabled) { MineLabel("Own sound per alert level") }
                     Text(
                         "High and low alerts go to the Trio Log watch app first. If the app is open it shows the alert and the phone stays quiet. If it does not answer within 10 seconds, the phone notification goes out as usual. Sounds: level 2 lows, level 3 lows and highs each have their own."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// How the watch app buzzes for an alert.
+        var watchVibeSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Watch Buzz").font(.headline)
+
+                    Stepper(value: $vibeCount, in: 1 ... 10) { MineLabel("Buzzes per alert: \(vibeCount)") }
+                    Stepper(value: $vibeStrength, in: 10 ... 100, step: 10) { MineLabel("Strength: \(vibeStrength)%") }
+                    Stepper(value: $vibeShort, in: 100 ... 1500, step: 100) {
+                        MineLabel("Short buzz: \(String(format: "%.1f", Double(vibeShort) / 1000)) s")
+                    }
+                    Stepper(value: $vibeMedium, in: 100 ... 1500, step: 100) {
+                        MineLabel("Medium buzz: \(String(format: "%.1f", Double(vibeMedium) / 1000)) s")
+                    }
+                    Stepper(value: $vibeLong, in: 100 ... 1500, step: 100) {
+                        MineLabel("Long buzz: \(String(format: "%.1f", Double(vibeLong) / 1000)) s")
+                    }
+                    HStack {
+                        Text("Try it on the watch")
+                        Spacer()
+                        Button("Short") { TrioApp.resolver.resolve(GarminManager.self)?.sendTestAlert(level: 1) }
+                            .buttonStyle(.bordered)
+                        Button("Medium") { TrioApp.resolver.resolve(GarminManager.self)?.sendTestAlert(level: 2) }
+                            .buttonStyle(.bordered)
+                        Button("Long") { TrioApp.resolver.resolve(GarminManager.self)?.sendTestAlert(level: 3) }
+                            .buttonStyle(.bordered)
+                    }
+                    Text(watchAlertTest.text).font(.footnote).foregroundColor(.secondary)
+                    Text(
+                        "Every alert on the Trio Log watch app buzzes the same number of times at the same strength; only the length of each buzz changes. Short: first high alert and its repeats, level 1 lows, reminders. Medium: a high that has stepped up, level 2 lows. Long: level 3 lows. Takes effect with the next alert; needs the watch app from pull request 39 or later."
                     )
                     .lineLimit(nil)
                     .font(.footnote)
@@ -581,7 +631,7 @@ extension GlucoseNotificationSettings {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Pod").font(.headline)
 
-                    Toggle("Remind me to change the pod before bed", isOn: $podRemindersEnabled)
+                    Toggle(isOn: $podRemindersEnabled) { MineLabel("Remind me to change the pod before bed") }
                     Text(
                         "If the pod's final stop (expiry plus the 8-hour grace period) falls in your night hours, you are reminded at noon, at 6 pm and an hour before night starts."
                     )
@@ -593,17 +643,81 @@ extension GlucoseNotificationSettings {
             }.listRowBackground(Color.chart)
         }
 
-        /// Questions Trio asks: an override left on, a long high with nothing logged.
-        var checkInsSection: some View {
+        /// The same question after a workout Garmin recorded, with every number adjustable.
+        @ViewBuilder var overrideWorkoutRows: some View {
+            Toggle(isOn: $overrideWorkout) { MineLabel("Ask sooner after a workout") }
+            if overrideWorkout {
+                Stepper(value: $overrideWorkoutWait, in: 0 ... 120, step: 5) {
+                    MineLabel("Not in the first \(overrideWorkoutWait) minutes after it ends")
+                }
+                Stepper(value: $overrideWorkoutFloor, in: 70 ... 150, step: 5) {
+                    MineLabel("When glucose is \(overrideWorkoutFloor) or more")
+                }
+                Stepper(value: $overrideWorkoutRise, in: 3 ... 30) {
+                    MineLabel("And up \(overrideWorkoutRise) or more in 15 minutes")
+                }
+                Stepper(value: $overrideWorkoutLatest, in: 30 ... 240, step: 15) {
+                    MineLabel("Or \(overrideWorkoutLatest) minutes after it ends, whatever glucose is doing")
+                }
+                Text(
+                    "Uses the workout your Garmin records; it reaches Trio within about five minutes of the end. The workout must have ended while the override was on. Still one prompt per override, and nothing is cancelled unless you do it."
+                )
+                .lineLimit(nil)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+            }
+        }
+
+        /// "Still on?" for an override that has no end time.
+        var overrideCheckSection: some View {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Override and Long High").font(.headline)
+                    Text("Overrides").font(.headline)
 
-                    Toggle("Ask if an override with no end time is still needed", isOn: $overrideReminderEnabled)
-                    Stepper("After \(overrideReminderHours) hours", value: $overrideReminderHours, in: 1 ... 24)
-                    Toggle("Ask about a long high with nothing logged", isOn: $unexplainedHighEnabled)
+                    Toggle(isOn: $overrideReminderEnabled) { MineLabel("Ask if an override with no end time is still needed") }
+                    Stepper(value: $overrideReminderHours, in: 1 ... 24) { MineLabel("After \(overrideReminderHours) hours") }
                     Text(
-                        "Still on: one prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. Long high: one question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. Both are questions; neither changes anything by itself."
+                        "One prompt per override, with a Turn it off button on the phone and the usual 3-second hold on the watch. A question only: nothing is cancelled unless you do it. Never asked during night hours."
+                    )
+                    .lineLimit(nil)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+
+                    overrideWorkoutRows
+
+                    Toggle(isOn: $overrideNightEnd) { MineLabel("At night, end an override left on") }
+                    if overrideNightEnd {
+                        Stepper(value: $overrideNightHours, in: 1 ... 24) { MineLabel("On for at least \(overrideNightHours) hours") }
+                        Stepper(value: $overrideNightMinutes, in: 30 ... 180, step: 15) {
+                            MineLabel("Glucose steady for \(overrideNightMinutes) minutes")
+                        }
+                        Stepper(value: $overrideNightFloor, in: 80 ... 200, step: 5) {
+                            MineLabel("And above \(overrideNightFloor) mg/dL")
+                        }
+                        Stepper(value: $overrideNightBand, in: 10 ... 60, step: 5) {
+                            MineLabel("Steady: within \(overrideNightBand) mg/dL")
+                        }
+                        Text(
+                            "During night hours only, and only an override with no end time. When all of this is true Trio turns the override off without a sound and leaves a silent note. Your normal target and settings apply from then on, so Trio will correct a high that the override was allowing."
+                        )
+                        .lineLimit(nil)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical)
+            }.listRowBackground(Color.chart)
+        }
+
+        /// A question when a long high has nothing logged that would explain it.
+        var longHighSection: some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Long High").font(.headline)
+
+                    Toggle(isOn: $unexplainedHighEnabled) { MineLabel("Ask about a long high with nothing logged") }
+                    Text(
+                        "One question when glucose has been above 200 for 90 minutes with no carbs, label or rescue logged in the last 3 hours. It changes nothing by itself."
                     )
                     .lineLimit(nil)
                     .font(.footnote)
@@ -613,7 +727,7 @@ extension GlucoseNotificationSettings {
             }.listRowBackground(Color.chart)
         }
 
-        var lowAndHighGlucoseAlertSection: some View {
+        var lowLimitSection: some View {
             Section {
                 VStack {
                     VStack {
@@ -653,6 +767,22 @@ extension GlucoseNotificationSettings {
                         .frame(maxWidth: .infinity)
                     }
 
+                    HStack(alignment: .center) {
+                        Text(
+                            "The daytime line. At or below it a level 2 low alert starts, and level 2 also starts when you are on course to reach it within 15 minutes. Default: 70 mg/dL. During night hours this line is not used: the night low line under Night Hours (\(nightLowLine) mg/dL) takes its place."
+                        )
+                            .lineLimit(nil)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }.padding(.top)
+                }.padding(.bottom)
+            }.listRowBackground(Color.chart)
+        }
+
+        var highLimitSection: some View {
+            Section {
+                VStack {
                     VStack {
                         HStack {
                             Text("High Glucose Alarm Limit")
@@ -676,6 +806,7 @@ extension GlucoseNotificationSettings {
 
                     if displayPickerHighGlucose {
                         let setting = PickerSettingsProvider.shared.settings.highGlucose
+
                         Picker(selection: $state.highGlucose, label: Text("")) {
                             ForEach(
                                 PickerSettingsProvider.shared.generatePickerValues(from: setting, units: state.units),
@@ -690,43 +821,11 @@ extension GlucoseNotificationSettings {
                     }
 
                     HStack(alignment: .center) {
-                        Text(
-                            "Sets the lower and upper limit for glucose alarms."
-                        )
-                        .lineLimit(nil)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+                        Text("Above this value a high alert starts. Default: 180 mg/dL.")
+                            .lineLimit(nil)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                         Spacer()
-                        Button(
-                            action: {
-                                hintLabel = String(localized: "Low and High Glucose Alarm Limits")
-                                selectedVerboseHint =
-                                    AnyView(VStack(alignment: .leading, spacing: 10) {
-                                        let low: Decimal = 70
-                                        let high: Decimal = 180
-                                        let labelLow = (state.units == .mgdL ? low.description : low.formattedAsMmolL) + " " +
-                                            state.units.rawValue
-                                        let labelHigh = (state.units == .mgdL ? high.description : high.formattedAsMmolL) + " " +
-                                            state.units.rawValue
-                                        Text("Low Default: " + labelLow).bold()
-                                        Text("High Default: " + labelHigh).bold()
-                                        VStack(alignment: .leading, spacing: 10) {
-                                            Text(
-                                                "These two settings determine the range outside of which you will be notified via push notifications."
-                                            )
-                                            Text(
-                                                "If your CGM readings are below the Low value or above the High value, you will receive a glucose alarm."
-                                            )
-                                        }
-                                    })
-                                shouldDisplayHint.toggle()
-                            },
-                            label: {
-                                HStack {
-                                    Image(systemName: "questionmark.circle")
-                                }
-                            }
-                        ).buttonStyle(BorderlessButtonStyle())
                     }.padding(.top)
                 }.padding(.bottom)
             }.listRowBackground(Color.chart)
@@ -796,7 +895,7 @@ struct MedicationsTodayView: View {
     private func detail(_ item: MedPlanItem, taken: Date?) -> String {
         let dose = item.dose ?? ""
         guard let taken else { return dose.isEmpty ? "tap to log" : dose }
-        let when = "taken " + MedStore.timeText(taken)
+        let when = "taken " + MedStore.timeText(taken) + " · swipe to undo"
         return dose.isEmpty ? when : dose + " · " + when
     }
 
@@ -826,6 +925,14 @@ struct MedicationsTodayView: View {
                 }
             }
         }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if taken != nil {
+                Button("Undo", role: .destructive) {
+                    HealthShared.undoDose(item.id)
+                    refresh += 1
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -835,6 +942,7 @@ struct MedicationsTodayView: View {
         let grouped = Set((plan?.groups ?? []).flatMap(\.items))
         let loose = (plan?.items ?? []).filter { !grouped.contains($0.id) }
         List {
+            Group {
             if plan == nil {
                 Text("No medications yet. Add what you take under Settings > Medications and Log, or in Z-Score.")
                     .foregroundColor(.secondary)
@@ -880,7 +988,10 @@ struct MedicationsTodayView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .id(refresh)
         .onAppear { HealthShared.sync(force: true) }
         .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
@@ -905,7 +1016,6 @@ struct MedicationsHubView: View {
     @AppStorage(MedStore.enabledKey) private var remindersEnabled: Bool = true
     @AppStorage(MedStore.statusKey) private var status: String = ""
     @State private var refresh = 0
-    @State private var newButton = ""
 
     private var todayLine: String {
         let now = Date()
@@ -925,29 +1035,13 @@ struct MedicationsHubView: View {
         return "In step with Z-Score as of " + MedStore.timeText(Date(timeIntervalSince1970: fetched)) + ". Changes made here are sent at once; changes made in Z-Score arrive when this page opens and with each loop."
     }
 
-    private func setButtons(_ list: [String]) {
-        var book = HealthShared.book()
-        book.buttons = list
-        HealthShared.saveBook(book)
-        refresh += 1
-    }
-
-    private func addButton() {
-        let name = newButton.replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = HealthLogConfig.buttons
-        guard !name.isEmpty, current.count < 12, !current.contains(where: { $0.lowercased() == name.lowercased() }) else { return }
-        setButtons(current + [name])
-        newButton = ""
-    }
-
     var body: some View {
         let version = refresh
-        let ready = HealthShared.hasRecord
         let groups = HealthShared.book().groups
         let taken = HealthShared.recordItems().filter { HealthShared.isTaken(kind: HealthShared.field($0, "kind")) }
-        let kinds = HealthShared.orderedKinds(taken)
         let buttons = HealthLogConfig.buttons
         List {
+            Group {
             Section {
                 NavigationLink {
                     MedicationsTodayView()
@@ -957,10 +1051,68 @@ struct MedicationsHubView: View {
                         Text(todayLine).font(.footnote).foregroundColor(.secondary)
                     }
                 }
-                Toggle("Medication reminders", isOn: $remindersEnabled)
+                Toggle(isOn: $remindersEnabled) { MineLabel("Medication reminders") }
             }
 
-            Section(header: Text("Schedules"), footer: Text("For one item on its own or for a group of things you take together.")) {
+            Section {
+                NavigationLink {
+                    MedSchedulesListView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Schedules")
+                        Text(groups.isEmpty ? "None yet" : groups.map(\.name).joined(separator: ", "))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                NavigationLink {
+                    MedTakenListView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("What you take")
+                        Text("\(taken.count) medications and supplements").font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                NavigationLink {
+                    MedButtonsView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Other things to log")
+                        Text(buttons.isEmpty ? "None" : buttons.joined(separator: ", "))
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+            }
+
+            Section {
+                NavigationLink("Health record") { HealthRecordListView() }
+                Text(statusLine)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        // `version` is read here so the page redraws when the shared data changes.
+        .tag(version)
+        .navigationTitle("Medications and Log")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { HealthShared.sync(force: true) }
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
+
+/// The schedules, one level below the Medications and Log page.
+struct MedSchedulesListView: View {
+    @State private var refresh = 0
+
+    var body: some View {
+        let version = refresh
+        let ready = HealthShared.hasRecord
+        let groups = HealthShared.book().groups
+        List {
+            Group {
+            Section(footer: Text("For one item on its own or for a group of things you take together.")) {
                 ForEach(groups, id: \.id) { group in
                     NavigationLink {
                         MedGroupEditorView(group: group)
@@ -976,8 +1128,29 @@ struct MedicationsHubView: View {
                     NavigationLink("New schedule") { MedGroupEditorView(group: nil) }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .tag(version)
+        .navigationTitle("Schedules")
+        .navigationBarTitleDisplayMode(.inline)
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
 
-            Section(header: Text("What you take")) {
+/// The medications and supplements he takes, one level below the Medications and Log page.
+struct MedTakenListView: View {
+    @State private var refresh = 0
+
+    var body: some View {
+        let version = refresh
+        let ready = HealthShared.hasRecord
+        let taken = HealthShared.recordItems().filter { HealthShared.isTaken(kind: HealthShared.field($0, "kind")) }
+        let kinds = HealthShared.orderedKinds(taken)
+        List {
+            Group {
+            Section {
                 ForEach(kinds, id: \.self) { kind in
                     ForEach(HealthShared.rows(taken, kind: kind)) { row in
                         NavigationLink {
@@ -998,8 +1171,44 @@ struct MedicationsHubView: View {
                     }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .trioSettingsBackground()
+        .tag(version)
+        .navigationTitle("What You Take")
+        .navigationBarTitleDisplayMode(.inline)
+        .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
+    }
+}
 
-            Section(header: Text("Other things to log on the watch")) {
+/// The other things that can be logged from the watch and Z-Score (Alcohol, Feeling ill...).
+struct MedButtonsView: View {
+    @State private var refresh = 0
+    @State private var newButton = ""
+
+    private func setButtons(_ list: [String]) {
+        var book = HealthShared.book()
+        book.buttons = list
+        HealthShared.saveBook(book)
+        refresh += 1
+    }
+
+    private func addButton() {
+        let name = newButton.replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = HealthLogConfig.buttons
+        guard !name.isEmpty, current.count < 12, !current.contains(where: { $0.lowercased() == name.lowercased() }) else { return }
+        setButtons(current + [name])
+        newButton = ""
+    }
+
+    var body: some View {
+        let version = refresh
+        let ready = HealthShared.hasRecord
+        let buttons = HealthLogConfig.buttons
+        List {
+            Group {
+            Section(footer: Text("The same list is used on the watch and in Z-Score.")) {
                 ForEach(buttons, id: \.self) { name in
                     HStack {
                         Text(name)
@@ -1023,19 +1232,13 @@ struct MedicationsHubView: View {
                     }
                 }
             }
-
-            Section {
-                NavigationLink("Health record") { HealthRecordListView() }
-                Text(statusLine)
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
             }
+            .listRowBackground(Color.chart)
         }
-        // `version` is read here so the page redraws when the shared data changes.
+        .trioSettingsBackground()
         .tag(version)
-        .navigationTitle("Medications and Log")
+        .navigationTitle("Other Things to Log")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { HealthShared.sync(force: true) }
         .onReceive(Foundation.NotificationCenter.default.publisher(for: HealthShared.changed)) { _ in refresh += 1 }
     }
 }
@@ -1139,6 +1342,7 @@ struct MedGroupEditorView: View {
     var body: some View {
         let items = MedStore.plan?.items ?? []
         Form {
+            Group {
             Section(header: Text("What it is for"), footer: Text("Tick one item for a schedule of its own, or several for a group. A group needs a name.")) {
                 if items.isEmpty {
                     Text("Add what you take first.")
@@ -1175,7 +1379,7 @@ struct MedGroupEditorView: View {
                     Stepper("Every \(every) days", value: $every, in: 2 ... 90)
                     DatePicker("Start date or last dose", selection: $anchor, displayedComponents: .date)
                 }
-                Toggle("Remind me on the watch and phone", isOn: $remind)
+                Toggle(isOn: $remind) { MineLabel("Remind me on the watch and phone") }
                 if remind {
                     DatePicker("Remind at", selection: $time, displayedComponents: .hourAndMinute)
                 }
@@ -1186,7 +1390,10 @@ struct MedGroupEditorView: View {
                     Button("Remove this schedule", role: .destructive) { remove() }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .navigationTitle(group == nil ? "New Schedule" : "Edit Schedule")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1209,6 +1416,7 @@ struct HealthRecordListView: View {
         let items = HealthShared.recordItems()
         let kinds = HealthShared.orderedKinds(items)
         List {
+            Group {
             if !ready {
                 Text("Nothing has been copied from Z-Score yet. Open Z-Score once (Log > Health record) so the record is shared; after that it can be edited here too.")
                     .foregroundColor(.secondary)
@@ -1232,7 +1440,10 @@ struct HealthRecordListView: View {
                     }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .tag(version)
         .navigationTitle("Health Record")
         .navigationBarTitleDisplayMode(.inline)
@@ -1327,6 +1538,7 @@ struct HealthRecordItemEditorView: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 Picker("Kind", selection: $kind) {
                     ForEach(kindChoices, id: \.self) { choice in
@@ -1344,11 +1556,11 @@ struct HealthRecordItemEditorView: View {
             }
 
             Section(header: Text("When")) {
-                Toggle("Start date known", isOn: $hasFrom)
+                Toggle(isOn: $hasFrom) { MineLabel("Start date known") }
                 if hasFrom {
                     DatePicker("From", selection: $from, displayedComponents: .date)
                 }
-                Toggle("Has ended", isOn: $hasTo)
+                Toggle(isOn: $hasTo) { MineLabel("Has ended") }
                 if hasTo {
                     DatePicker("Until", selection: $to, displayedComponents: .date)
                 }
@@ -1363,7 +1575,10 @@ struct HealthRecordItemEditorView: View {
                     Button("Remove from the record", role: .destructive) { remove() }
                 }
             }
+            }
+            .listRowBackground(Color.chart)
         }
+        .trioSettingsBackground()
         .navigationTitle(itemID == nil ? "New Entry" : "Edit Entry")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

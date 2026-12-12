@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 
 /// Minimal GitHub API client for the telemetry feature. Talks to the REST v3 API.
 ///
@@ -416,7 +417,8 @@ final class AlgorithmTelemetryGitHubClient {
 //   daily/{yyyy-MM-dd}                                   one small summary per day: every glucose
 //                                                        value by hour, carbs, insulin and alert
 //                                                        counts, so a year can be read in 365 records
-//   meta/mealDefinitions, meta/connectionTest
+//   photos/{file}                                        a small copy of each photo kept with a meal
+//   meta/mealDefinitions, meta/connectionTest, meta/photoIndex
 //
 // Record ids are built from the line itself (time plus a hash), so sending a line twice
 // overwrites the same record instead of making a duplicate.
@@ -517,6 +519,7 @@ final class AlgorithmTelemetryFirestoreUploader {
         // The medication plan set up in Z-Score is read back on the same occasion. Its own
         // failure never stops the upload.
         await syncHealth(keychain: keychain, force: false)
+        await fetchFoodEdits(keychain: keychain)
         do {
             more = try await run(files: files, keychain: keychain)
             UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
@@ -532,6 +535,47 @@ final class AlgorithmTelemetryFirestoreUploader {
         }
         if failed { return false }
         return more || again
+    }
+
+    /// Reads `users/{uid}/meta/foodEdits`: changes to saved meals made on Z-Score, each checked by
+    /// the server (the authenticator code, for anything that changes dosing) before it was put
+    /// there. Each is applied once, within this phone's own ranges and limits. At most once every
+    /// two minutes.
+    func fetchFoodEdits(keychain: Keychain) async {
+        let defaults = UserDefaults.standard
+        let lastTry = defaults.double(forKey: "MealPreset.editsLastTry")
+        guard Date().timeIntervalSince1970 - lastTry > 120 else { return }
+        defaults.set(Date().timeIntervalSince1970, forKey: "MealPreset.editsLastTry")
+        do {
+            let projectId = Self.projectId
+            guard !projectId.isEmpty else { return }
+            let user = try await signedIn(keychain: keychain, forcePassword: false)
+            guard let url = URL(
+                string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/users/\(user.uid)/meta/foodEdits"
+            ) else { return }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            request.setValue("Bearer \(user.idToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                defaults.set(status == 404 ? "none yet" : "could not read (\(status))", forKey: "MealPreset.editsStatus")
+                return
+            }
+            guard let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let fields = document["fields"] as? [String: Any],
+                  let holder = fields["json"] as? [String: Any],
+                  let json = holder["stringValue"] as? String
+            else { return }
+            let applied = MealPresetStore.shared.apply(dashboardEdits: json)
+            for item in applied {
+                FoodLog.changed(item.action, meal: item.meal, strategy: item.strategy, changes: item.changes, source: "dashboard")
+            }
+            defaults.set("read " + AlgorithmTelemetryCoding.dateFormatter.string(from: Date()), forKey: "MealPreset.editsStatus")
+        } catch {
+            defaults.set("could not reach the database", forKey: "MealPreset.editsStatus")
+        }
     }
 
     /// Reads `users/{uid}/meta/medPlan`, which Z-Score writes: one text field holding the plan.
@@ -582,6 +626,131 @@ final class AlgorithmTelemetryFirestoreUploader {
     /// Changes made on this phone are sent first, then the latest copy is read back. At most once
     /// every two minutes unless `force` is set (a page that shows the data was opened, or
     /// something was just changed). If the record does not exist yet, the older plan is read.
+    /// Reads the newest Garmin activities (they arrive about twenty seconds after a workout ends)
+    /// and keeps the latest end time.
+    private func noteLatestWorkout(projectId: String, uid: String, idToken: String) async {
+        guard OverrideReminderConfig.workoutEnabled,
+              let url = URL(
+                  string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/users/\(uid):runQuery"
+              )
+        else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let query: [String: Any] = [
+            "structuredQuery": [
+                "from": [["collectionId": "garmin_activities"]],
+                "orderBy": [["field": ["fieldPath": "received"], "direction": "DESCENDING"]],
+                "limit": 4
+            ]
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: query)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { return }
+        func number(_ value: Any?) -> Double? {
+            guard let value = value as? [String: Any] else { return nil }
+            if let text = value["integerValue"] as? String { return Double(text) }
+            if let double = value["doubleValue"] as? Double { return double }
+            if let number = value["doubleValue"] as? NSNumber { return number.doubleValue }
+            return nil
+        }
+        for row in rows {
+            guard let document = row["document"] as? [String: Any],
+                  let fields = document["fields"] as? [String: Any],
+                  fields["part"] == nil,
+                  let summary = ((fields["summary"] as? [String: Any])?["mapValue"] as? [String: Any])?["fields"] as? [String: Any],
+                  let start = number(summary["startTimeInSeconds"]),
+                  let duration = number(summary["durationInSeconds"])
+            else { continue }
+            let type = (summary["activityType"] as? [String: Any])?["stringValue"] as? String ?? ""
+            WorkoutEndStore.shared.noteWorkout(end: Date(timeIntervalSince1970: start + duration), type: type)
+        }
+    }
+
+    /// Sends a small copy of each photo kept with a meal to users/{uid}/photos/{file}, and the
+    /// list of them (id, time, meal) to meta/photoIndex, so Z-Score can show them on the meal's
+    /// page (owner, 2026-12-11). Two a pass, newest first; a photo is sent once. The full-size
+    /// photo stays on the phone. Nothing is read back.
+    private func sendMealPhotos(projectId: String, uid: String, idToken: String) async {
+        let defaults = UserDefaults.standard
+        let sentKey = "MealPhotos.sent"
+        var sent = Set(defaults.stringArray(forKey: sentKey) ?? [])
+        let records = MealPresetStore.shared.photoLog.filter { $0.photo != nil }
+        let waiting = records.filter { !sent.contains($0.photo ?? "") }
+        guard !waiting.isEmpty else { return }
+        var wrote = false
+        for record in waiting.suffix(2).reversed() {
+            guard let file = record.photo else { continue }
+            let url = MealPresetStore.photoFolder.appendingPathComponent(file)
+            guard let small = Self.smallJPEG(at: url) else {
+                // The file is gone or unreadable: stop trying it.
+                sent.insert(file)
+                continue
+            }
+            let id = file.replacingOccurrences(of: ".jpg", with: "")
+            let fields: [String: Any] = [
+                "data": ["bytesValue": small.base64EncodedString()],
+                "meal": ["stringValue": record.meal],
+                "at": ["integerValue": String(Int(record.date.timeIntervalSince1970 * 1000))],
+                "photoGrams": ["doubleValue": record.photoGrams],
+                "enteredGrams": ["doubleValue": record.enteredGrams]
+            ]
+            do {
+                try await commit(
+                    projectId: projectId, idToken: idToken,
+                    writes: [Self.write(projectId: projectId, uid: uid, collection: "photos", id: id, fields: fields)]
+                )
+                sent.insert(file)
+                wrote = true
+                defaults.removeObject(forKey: "MealPhotos.lastError")
+            } catch {
+                defaults.set(error.localizedDescription, forKey: "MealPhotos.lastError")
+                break
+            }
+        }
+        defaults.set(Array(sent), forKey: sentKey)
+        guard wrote else { return }
+        let list: [[String: Any]] = records.compactMap { record in
+            guard let file = record.photo, sent.contains(file),
+                  FileManager.default.fileExists(atPath: MealPresetStore.photoFolder.appendingPathComponent(file).path)
+            else { return nil }
+            return [
+                "id": file.replacingOccurrences(of: ".jpg", with: ""),
+                "at": Int(record.date.timeIntervalSince1970 * 1000),
+                "meal": record.meal
+            ]
+        }
+        guard let json = try? JSONSerialization.data(withJSONObject: list), let text = String(data: json, encoding: .utf8) else { return }
+        let stamp = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+        let write = Self.write(
+            projectId: projectId, uid: uid, collection: "meta", id: "photoIndex",
+            fields: ["list": ["stringValue": text], "updated": ["stringValue": stamp]]
+        )
+        try? await commit(projectId: projectId, idToken: idToken, writes: [write])
+    }
+
+    /// A photo made small enough to keep in one record: at most 1024 points on its long side,
+    /// then smaller and more compressed if that is still over 600 kB.
+    private static func smallJPEG(at url: URL) -> Data? {
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        for (side, quality) in [(CGFloat(1024), CGFloat(0.5)), (CGFloat(768), CGFloat(0.4)), (CGFloat(512), CGFloat(0.35))] {
+            let longest = max(image.size.width, image.size.height)
+            let scale = longest > side ? side / longest : 1
+            let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            if let data = drawn.jpegData(compressionQuality: quality), data.count <= 600_000 { return data }
+        }
+        return nil
+    }
+
     func syncHealth(keychain: Keychain, force: Bool) async {
         let defaults = UserDefaults.standard
         let lastTry = defaults.double(forKey: HealthShared.lastTryKey)
@@ -592,6 +761,10 @@ final class AlgorithmTelemetryFirestoreUploader {
             guard !projectId.isEmpty else { return }
             let user = try await signedIn(keychain: keychain, forcePassword: false)
             let name = "projects/\(projectId)/databases/(default)/documents/users/\(user.uid)/meta/health"
+
+            // The last workout Garmin recorded, for the "override still on?" question. Read only;
+            // a failure here changes nothing else.
+            await noteLatestWorkout(projectId: projectId, uid: user.uid, idToken: user.idToken)
 
             // 1. Send what was changed here. Only the changed parts are written.
             let pending = HealthShared.pendingParts()
@@ -610,6 +783,24 @@ final class AlgorithmTelemetryFirestoreUploader {
                 try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
                 HealthShared.noteSent(pending)
             }
+
+            // Names given to meals on this phone ("What I ate"), for Z-Score.
+            if let ate = AteNames.shared.pending {
+                let stamp = AlgorithmTelemetryCoding.dateFormatter.string(from: Date())
+                let document: [String: Any] = [
+                    "name": name,
+                    "fields": ["ateTrio": ["stringValue": ate], "ateTrioUpdated": ["stringValue": stamp]]
+                ]
+                let write: [String: Any] = ["update": document, "updateMask": ["fieldPaths": ["ateTrio", "ateTrioUpdated"]]]
+                try await commit(projectId: projectId, idToken: user.idToken, writes: [write])
+                AteNames.shared.noteSent(ate)
+            }
+
+            // The saved meals, if they differ from what was last sent.
+            FoodLog.sendListIfChanged()
+
+            // Photos kept with meals, for Z-Score. A failure here changes nothing else.
+            await sendMealPhotos(projectId: projectId, uid: user.uid, idToken: user.idToken)
 
             // 2. Read the latest copy.
             guard let url = URL(string: "https://firestore.googleapis.com/v1/" + name) else { return }
@@ -642,6 +833,25 @@ final class AlgorithmTelemetryFirestoreUploader {
                 (fields[key] as? [String: Any])?["stringValue"] as? String
             }
             HealthShared.apply(record: field("record"), book: field("book"), logged: field("logged"))
+            // Names given to meals on Z-Score.
+            if let dash = field("ateDash") { AteNames.shared.apply(theirs: dash) }
+            // Strategy proposals from the meal judge.
+            if let judged = field("judge") { JudgeStore.shared.apply(judged) }
+            // Rescue foods named on Z-Score that this phone does not have: added once each, off the watch.
+            if let named = field("rescueNames") {
+                await MainActor.run {
+                    guard var settings = TrioApp.resolver.resolve(SettingsManager.self),
+                          let list = RescuePreset.importing(named, into: settings.settings.rescuePresets)
+                    else { return }
+                    settings.settings.rescuePresets = list
+                }
+            }
+            // Meals named on Z-Score that this phone does not have: added once each, unstarred.
+            if let named = field("mealNames") {
+                for meal in MealPresetStore.shared.importNamed(named) {
+                    FoodLog.changed("added", meal: meal, source: "dashboard")
+                }
+            }
             defaults.removeObject(forKey: MedStore.statusKey)
         } catch {
             defaults.set(

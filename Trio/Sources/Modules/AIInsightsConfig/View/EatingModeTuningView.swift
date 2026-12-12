@@ -23,7 +23,7 @@ struct EatingModeTuningView: View {
                     "Default oref delivers each SMB at 50% of the calculated insulinReq. Boosting to 80% inside a meal window roughly doubles per-pass coverage. Trade-off: faster coverage of real meals; more aggressive correction if window pressed without actually eating."
                 )
             ) {
-                Toggle("Boost SMB ratio in meal window", isOn: $vm.boostSMBRatio)
+                Toggle(isOn: $vm.boostSMBRatio) { MineLabel("Boost SMB ratio in meal window") }
                     .onChange(of: vm.boostSMBRatio) { _, v in vm.save(\.mealWindowBoostSMBRatio, v) }
                 if vm.boostSMBRatio {
                     HStack {
@@ -51,7 +51,7 @@ struct EatingModeTuningView: View {
                     "Floor normally requires BG actually rising (delta > 0). Relaxing allows brief flat or slight-drop moments (delta > -2) during meal absorption when insulin and carbs are racing. Trade-off: catches more real meal-rise scenarios; small hypo risk if pressed without eating."
                 )
             ) {
-                Toggle("Relax rising guard", isOn: $vm.relaxRisingGuard)
+                Toggle(isOn: $vm.relaxRisingGuard) { MineLabel("Relax rising guard") }
                     .onChange(of: vm.relaxRisingGuard) { _, v in vm.save(\.mealWindowRelaxRisingGuard, v) }
             }
             .listRowBackground(Color.chart)
@@ -63,7 +63,7 @@ struct EatingModeTuningView: View {
                     "Default floor only replaces insulinReq when it would otherwise collapse to 0. Additive mode ADDS the floor to whatever insulinReq oref already computed. Significantly more aggressive — only enable after watching outcomes with items above tuned in. Bounded by IOB headroom + tough-meal cap."
                 )
             ) {
-                Toggle("Additive floor", isOn: $vm.additiveFloor)
+                Toggle(isOn: $vm.additiveFloor) { MineLabel("Additive floor") }
                     .onChange(of: vm.additiveFloor) { _, v in vm.save(\.mealWindowAdditiveFloor, v) }
             }
             .listRowBackground(Color.chart)
@@ -75,7 +75,7 @@ struct EatingModeTuningView: View {
                     "Forces oref's un-announced-meal detection on during the window, even if your profile has it off. Your button-press IS the announced meal — UAM is the right regime."
                 )
             ) {
-                Toggle("Force enableUAM in window", isOn: $vm.forceUAM)
+                Toggle(isOn: $vm.forceUAM) { MineLabel("Force enableUAM in window") }
                     .onChange(of: vm.forceUAM) { _, v in vm.save(\.mealWindowForceUAM, v) }
             }
             .listRowBackground(Color.chart)
@@ -87,7 +87,7 @@ struct EatingModeTuningView: View {
                     "When the window is active and you haven't entered carbs (or oref hasn't picked them up yet), inject a virtual COB so eventualBG doesn't mis-predict a drop. Doesn't write a real carb entry. RISK: if BG was actually about to crash, this masks the falling signal. Leave off until items above are validated."
                 )
             ) {
-                Toggle("Inject phantom COB", isOn: $vm.phantomCOB)
+                Toggle(isOn: $vm.phantomCOB) { MineLabel("Inject phantom COB") }
                     .onChange(of: vm.phantomCOB) { _, v in vm.save(\.mealWindowPhantomCOB, v) }
                 if vm.phantomCOB {
                     HStack {

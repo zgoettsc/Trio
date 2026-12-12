@@ -200,7 +200,13 @@ final class OpenAPS {
                 throw CoreDataError.fetchError(function: #function, file: #file)
             }
 
-            var jsonArray = self.jsonConverter.convertToJSON(carbResults)
+            // Low guard, rule 3: after a low or rescue carbs, entries older than a few hours no
+            // longer count for the loop (they stay in History). Nil when the rule is off or
+            // record-only.
+            let writeOff = LowGuard.writeOffCutoff(context: self.context)
+            let counted = writeOff.map { line in carbResults.filter { ($0.date ?? .distantFuture) > line } } ?? carbResults
+
+            var jsonArray = self.jsonConverter.convertToJSON(counted)
 
             if let additionalCarbs = additionalCarbs {
                 let formattedDate = carbsDate.map { ISO8601DateFormatter().string(from: $0) } ?? ISO8601DateFormatter()
@@ -588,6 +594,21 @@ final class OpenAPS {
 
             let glucose = try self.fetchGlucose()
 
+            // Rescue hold: no automatic boluses for a while after rescue carbs. Worked out
+            // every time so the record shows what it would have held; it only switches SMBs
+            // off when the setting is on. Uses the flag an override's "SMBs off" uses.
+            let rescueHold = RescueHoldPolicy.current(
+                context: self.context,
+                glucose: glucose.first.map { Int($0.glucose) }
+            )
+            let rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
+
+            // A meal bolus held until glucose rises: no automatic boluses while it waits, or the
+            // loop gives the meal's insulin itself and the held bolus then lands on top of it
+            // (2026-12-06: 3.3 U automatic in 25 minutes, then 0.8 U released, 77 mg/dL an hour later).
+            // Temp basals still follow glucose, within Max Basal.
+            let heldBolusHoldsSMBs = HeldBolusConfig.enabled && HeldBolusStore.shared.current != nil
+
             // Compute tough meal state from persisted settings
             let trioSettings = self.storage.retrieve(OpenAPS.Trio.settings, as: TrioSettings.self) ?? TrioSettings()
             var toughMealActive = false
@@ -644,7 +665,7 @@ final class OpenAPS {
                 duration: activeOverrides.first?.duration?.decimalValue ?? 0,
                 unlimited: isOverrideIndefinite,
                 overrideTarget: overrideTargetBG,
-                smbIsOff: disableSMBs,
+                smbIsOff: disableSMBs || rescueHoldsSMBs || heldBolusHoldsSMBs,
                 advancedSettings: activeOverrides.first?.advancedSettings ?? false,
                 isfAndCr: activeOverrides.first?.isfAndCr ?? false,
                 isf: activeOverrides.first?.isf ?? false,

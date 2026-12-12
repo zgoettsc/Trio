@@ -25,6 +25,16 @@ struct RescueCarbsSheet: View {
 
     private let resolver: Resolver = TrioApp.resolver
 
+    /// From the Rescue tab of the treatment page: opens on this food or this amount.
+    let initialPreset: RescuePreset?
+    let initialCarbs: Decimal?
+    @State private var appliedInitial = false
+
+    init(initialPreset: RescuePreset? = nil, initialCarbs: Decimal? = nil) {
+        self.initialPreset = initialPreset
+        self.initialCarbs = initialCarbs
+    }
+
     @State private var step: Step = .picker
     @State private var pickedPreset: RescuePreset?
     @State private var carbsText: String = ""
@@ -56,6 +66,20 @@ struct RescueCarbsSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(appState.trioBackgroundColor(for: colorScheme))
+            .onAppear {
+                guard !appliedInitial else { return }
+                appliedInitial = true
+                if let initialPreset {
+                    select(preset: initialPreset)
+                } else if let initialCarbs {
+                    pickedPreset = nil
+                    carbsText = format(initialCarbs)
+                    fatText = ""
+                    proteinText = ""
+                    entryDate = Date()
+                    step = .confirm
+                }
+            }
             .navigationTitle(step == .picker ? "Rescue" : "Confirm rescue")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -163,6 +187,36 @@ struct RescueCarbsSheet: View {
                 .listRowBackground(Color.chart)
             }
 
+            // First on the page (it sat below fat and protein, where it went unseen): a rescue
+            // forgotten earlier is logged at the time it was eaten.
+            Section(
+                header: Text("When you ate it"),
+                footer: Text("Now, unless you set an earlier time.")
+            ) {
+                DatePicker(
+                    "Time",
+                    selection: $entryDate,
+                    in: ...Date(),
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                HStack(spacing: 8) {
+                    ForEach([0, 15, 30, 60, 120], id: \.self) { minutes in
+                        Button {
+                            entryDate = Date().addingTimeInterval(-Double(minutes) * 60)
+                        } label: {
+                            Text(minutes == 0 ? "Now" : minutes < 60 ? "\(minutes) min ago" : "\(minutes / 60) h ago")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemFill)))
+                                .foregroundStyle(Color.primary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
+
             Section(
                 header: Text("Carbs (g)"),
                 footer: Text("Required. Fast carbs you're eating to treat the low.")
@@ -191,18 +245,6 @@ struct RescueCarbsSheet: View {
             }
             .listRowBackground(Color.chart)
 
-            Section(
-                header: Text("Time"),
-                footer: Text("Defaults to now. Back-date if you're logging after the fact.")
-            ) {
-                DatePicker(
-                    "When",
-                    selection: $entryDate,
-                    in: ...Date(),
-                    displayedComponents: [.date, .hourAndMinute]
-                )
-            }
-            .listRowBackground(Color.chart)
 
             Section(
                 header: Text("Tags — optional"),

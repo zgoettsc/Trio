@@ -35,6 +35,8 @@ struct SettingInputSection<VerboseHint: View>: View {
     var footerText: String?
     var isToggleDisabled: Bool = false
     var miniHintColor: Color = .secondary
+    /// A setting that exists only in this build gets the filled dot after its name.
+    var isMine: Bool = false
 
     @ObservedObject private var pickerSettingsProvider = PickerSettingsProvider.shared
     @State private var displayPicker: Bool = false
@@ -194,6 +196,9 @@ struct SettingInputSection<VerboseHint: View>: View {
         VStack {
             HStack {
                 Text(label)
+                if isMine {
+                    MineDot()
+                }
                 Spacer()
                 displayText(for: setting, decimalValue: decimalValue.wrappedValue)
                     .foregroundColor(!displayPicker.wrappedValue ? .primary : .accentColor)
@@ -237,7 +242,12 @@ struct SettingInputSection<VerboseHint: View>: View {
     private func toggleView(label: String, isOn: Binding<Bool>) -> some View {
         HStack {
             Toggle(isOn: isOn) {
-                Text(label)
+                HStack(spacing: 6) {
+                    Text(label)
+                    if isMine {
+                        MineDot()
+                    }
+                }
             }
         }.padding(.top)
     }

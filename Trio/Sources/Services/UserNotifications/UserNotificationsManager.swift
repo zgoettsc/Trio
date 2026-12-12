@@ -9,6 +9,10 @@ import UIKit
 import UserNotifications
 
 protocol UserNotificationsManager {
+    /// Tells the phone that a later portion of a slow meal was entered as carbs.
+    func postMealPortionNotice(_ text: String)
+    /// A held meal bolus was given, or could not be.
+    func postHeldBolusNotice(_ text: String)
     func getNotificationSettings(completionHandler: @escaping (UNNotificationSettings) -> Void)
     func requestNotificationPermissions(completion: @escaping (Bool) -> Void)
     @MainActor func applySnooze(for duration: TimeInterval) async
@@ -755,18 +759,27 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     /// override, on the watch first and then the phone. The phone notification has a "Turn it off"
     /// button and the watch asks for its usual 3-second hold; nothing is cancelled unless he does it.
     private func remindOverrideStillOnIfNeeded(now: Date) async {
+        // Never a prompt at night. Instead an override that is clearly no longer needed is ended.
+        if NightConfig.current.isNight(now) {
+            if OverrideNightEndConfig.enabled { await endLongOverrideAtNight(now: now) }
+            return
+        }
         guard OverrideReminderConfig.enabled, let garmin = serviceResolver?.resolve(GarminManager.self),
               let running = await garmin.openEndedOverride()
         else { return }
         let hours = OverrideReminderConfig.hours
-        guard now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
+        // Two reasons to ask: it has run for the hours set, or a workout recorded while it was
+        // on is over and glucose has turned upward. Either way one prompt per override.
+        let afterWorkout = WorkoutEndStore.shared.question(now: now, overrideStarted: running.started)
+        guard afterWorkout != nil || now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
         let stamp = running.started.timeIntervalSince1970
         guard abs(UserDefaults.standard.double(forKey: OverrideReminderConfig.lastStartKey) - stamp) > 1 else { return }
         UserDefaults.standard.set(stamp, forKey: OverrideReminderConfig.lastStartKey)
 
         let content = UNMutableNotificationContent()
         content.title = "\(running.name) still on?"
-        content.body = "This override has run for \(hours) hours and has no end time. Turn it off if you no longer need it."
+        content.body = afterWorkout
+            ?? "This override has run for \(hours) hours and has no end time. Turn it off if you no longer need it."
         content.sound = .default
         content.categoryIdentifier = NotificationCategoryIdentifier.trioOverrideReminder.rawValue
         var trigger: UNNotificationTrigger?
@@ -788,9 +801,80 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         )
         logAlertTelemetry(kind: .glucoseAlertSent, payload: [
             "type": .string("overrideStillOn"),
+            "why": .string(afterWorkout != nil ? "workoutEnded" : "hours"),
             "name": .string(running.name),
             "hours": .double(Double(hours))
         ])
+    }
+
+    /// At night an override with no end time is ended, without a sound, once it has run for the
+    /// hours set and glucose has been above the floor and inside the band for the minutes set.
+    private func endLongOverrideAtNight(now: Date) async {
+        guard let garmin = serviceResolver?.resolve(GarminManager.self),
+              let running = await garmin.openEndedOverride()
+        else { return }
+        let hours = OverrideNightEndConfig.hours
+        guard now.timeIntervalSince(running.started) >= Double(hours) * 3600 else { return }
+
+        let minutes = OverrideNightEndConfig.minutes
+        let context = backgroundContext
+        let values: [Int] = await context.perform {
+            let request = GlucoseStored.fetchRequest()
+            request.predicate = NSPredicate(format: "date >= %@", now.addingTimeInterval(-Double(minutes) * 60) as NSDate)
+            let rows = (try? context.fetch(request)) ?? []
+            return rows.map { Int($0.glucose) }
+        }
+        // A reading every 5 minutes; up to three may be missing.
+        guard values.count >= max(minutes / 5 - 3, 6), let lowest = values.min(), let highest = values.max(),
+              lowest > OverrideNightEndConfig.floor, highest - lowest <= OverrideNightEndConfig.band
+        else { return }
+
+        guard let storage = serviceResolver?.resolve(OverrideStorage.self),
+              let activeID = (try? await storage.fetchLatestActiveOverride()) ?? nil
+        else { return }
+        let taskContext = CoreDataStack.shared.newTaskContext()
+        let ended: Bool = await taskContext.perform {
+            guard let active = try? taskContext.existingObject(with: activeID) as? OverrideStored,
+                  active.enabled, active.indefinite
+            else { return false }
+            active.enabled = false
+            do {
+                try taskContext.save()
+                return true
+            } catch {
+                return false
+            }
+        }
+        guard ended else { return }
+        Foundation.NotificationCenter.default.post(name: .didUpdateOverrideConfiguration, object: nil)
+
+        let ranHours = Int(now.timeIntervalSince(running.started) / 3600)
+        let detail =
+            "It had run \(ranHours) hours with no end time, and glucose was steady between \(lowest) and \(highest) for \(minutes) minutes."
+        AlertHistoryStore.shared.add(AlertHistoryEntry(date: now, title: "\(running.name) ended by Trio", detail: detail))
+        AlertStatusStore.shared.noteActivity("\(running.name) override ended by Trio overnight")
+        serviceResolver?.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .overrideAutoEnded,
+            timestamp: now,
+            windowId: nil,
+            payload: [
+                "name": .string(running.name),
+                "hours": .double(now.timeIntervalSince(running.started) / 3600),
+                "low": .int(lowest),
+                "high": .int(highest),
+                "minutes": .int(minutes)
+            ]
+        ))
+
+        // Something to read in the morning; no sound and no lit screen.
+        let content = UNMutableNotificationContent()
+        content.title = "\(running.name) ended by Trio"
+        content.body = detail
+        content.interruptionLevel = .passive
+        let request = UNNotificationRequest(identifier: "Trio.overrideNightEnd", content: content, trigger: nil)
+        notificationCenter.add(request) { error in
+            if let error { warning(.service, "Unable to post the override notice", error: error) }
+        }
     }
 
     /// Off unless switched on. When glucose has stayed above the line for the minutes set and no
@@ -916,7 +1000,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
             if low.acknowledged {
                 line = low.quietUntil > now
                     ? "Low: acknowledged, quiet until \(formatter.string(from: low.quietUntil))"
-                    : "Low: acknowledged"
+                    : "Low: acknowledged, watching"
             } else {
                 line = low.level <= 1 ? "Low level 1: heads up" : "Low level \(low.level): waiting for you"
             }
@@ -927,6 +1011,18 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 : "High"
         }
         AlertStatusStore.shared.setAlert(line: line, kind: kind)
+
+        // The line names a time. Redraw it when that time passes, instead of leaving
+        // "quiet until 4:52" on the screen until the next reading comes in.
+        let ends = [low.active && low.acknowledged ? low.quietUntil : nil, high.active ? high.quietUntil : nil]
+            .compactMap { $0 }
+            .filter { $0 > now }
+            .min()
+        if let ends, ends.timeIntervalSince(now) < 12 * 3600 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + ends.timeIntervalSince(now) + 1) { [weak self] in
+                self?.publishAlertStatus()
+            }
+        }
     }
 
     /// Rescue carbs logged anywhere, or Trio opened, both count as "I know about this low".
@@ -1030,8 +1126,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 
     /// Decides whether to ask "did you eat?" for this reading. Asks at most once per 90
     /// minutes, never at night or during a low, and not when something already explains the
-    /// rise: carbs or a watch label ("ate" or "didn't eat") in the last 2 hours, or rescue
-    /// carbs in the last hour.
+    /// rise: carbs, rescue carbs or a watch label ("ate" or "didn't eat") in the last 2 hours.
+    /// Rescue carbs count for the full 2 hours: a slow rescue food is still raising glucose
+    /// well past the first hour, and asking then is asking about carbs already logged.
     private func riseCheckDue(readings: LowReadings, night: Bool, now: Date) async -> RisePrompt? {
         let config = RiseCheckConfig.current
         guard config.enabled, !night, !lowAlertState.active else { return nil }
@@ -1051,10 +1148,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                 return RiseCarbEntry(date: date, isRescue: row.isRescueCarbs)
             }
         }
-        if entries.contains(where: { !$0.isRescue }) { return nil }
-        if entries.contains(where: { $0.isRescue && now.timeIntervalSince($0.date) < 3600 }) { return nil }
+        if !entries.isEmpty { return nil }
 
-        return RisePrompt(lowMinutesAgo: readings.lastLowMinutesAgo, rescueLogged: !entries.isEmpty)
+        return RisePrompt(lowMinutesAgo: readings.lastLowMinutesAgo, rescueLogged: false)
     }
 
     private func postRiseCheck(_ prompt: RisePrompt, glucoseLine: String, value: Int) {
@@ -1094,10 +1190,38 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         removeGlucoseNotifications()
     }
 
+    func postHeldBolusNotice(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Held meal bolus"
+        content.body = text
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "Trio.heldBolus", content: content, trigger: nil)
+        notificationCenter.add(request) { error in
+            if let error { warning(.service, "Unable to post the held bolus notice", error: error) }
+        }
+    }
+
+    func postMealPortionNotice(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Meal carbs entered"
+        content.body = text + ". Cancel what is left in Trio: Settings, Meals and Rescue, Meal Sizes and Slow Meals."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "Trio.mealPortion", content: content, trigger: nil)
+        notificationCenter.add(request) { error in
+            if let error { warning(.service, "Unable to post the meal portion notice", error: error) }
+        }
+    }
+
     func watchSawAlert(id: String) {
         DispatchQueue.main.async {
             guard !id.isEmpty, id == self.pendingWatchAlertID else { return }
             self.pendingWatchAlertID = nil
+            // Shown on the watch: a low alert is then repeated less (see LowAlertPolicy.repeats).
+            if self.lowAlertState.active, self.lowAlertState.seen != true {
+                var low = self.lowAlertState
+                low.seen = true
+                self.lowAlertState = low
+            }
             self.notificationCenter
                 .removePendingNotificationRequests(withIdentifiers: [self.pendingWatchAlertIdentifier])
             self.logAlertTelemetry(kind: .glucoseAlertSent, payload: [
@@ -1234,17 +1358,20 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
         var alertIdentifier = identifier.rawValue
         alertIdentifier = identifier == .pumpNotification ? alertIdentifier + content
             .title : (identifier == .alertMessageNotification ? alertIdentifier + content.body : alertIdentifier)
+        if alertPermissionsChecker.notificationsDisabled {
+            router.alertMessage.send(messageCont)
+            return
+        }
+        // Checked before anything is removed: a reading that posts nothing (an ordinary in-range
+        // reading with "only alarm limits") must not wipe a high or low alert off the phone's
+        // notification list. Before, an alert vanished at the first reading back in range.
+        guard router.allowNotify(messageCont, settingsManager.settings) else { return }
         if deleteOld {
             DispatchQueue.main.async {
                 self.notificationCenter.removeDeliveredNotifications(withIdentifiers: [alertIdentifier])
                 self.notificationCenter.removePendingNotificationRequests(withIdentifiers: [alertIdentifier])
             }
         }
-        if alertPermissionsChecker.notificationsDisabled {
-            router.alertMessage.send(messageCont)
-            return
-        }
-        guard router.allowNotify(messageCont, settingsManager.settings) else { return }
 
         let request = UNNotificationRequest(identifier: alertIdentifier, content: content, trigger: trigger)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -1554,8 +1681,30 @@ struct NightConfig {
     static let startHourKey = "AlertNight.startHour"
     static let endHourKey = "AlertNight.endHour"
 
+    static let lowLineKey = "AlertNight.lowLine"
+    static let compressionGuardKey = "AlertNight.compressionGuard"
+    static let lowLineDefault = 65
+
     /// At night a low alerts only below this, and only if still falling or not recovering.
-    static let lowLine = 65
+    /// Separate from the low glucose alarm limit, which is the daytime line.
+    static var lowLine: Int {
+        min(max((UserDefaults.standard.object(forKey: lowLineKey) as? Int) ?? lowLineDefault, 55), 80)
+    }
+
+    /// Compression guard: a sensor that is lain on reads a sudden drop from a flat line. At
+    /// night one such reading is not alerted; the next reading decides. Never applied under
+    /// `compressionFloor`.
+    static var compressionGuard: Bool { (UserDefaults.standard.object(forKey: compressionGuardKey) as? Bool) ?? true }
+    static let compressionDrop = 20
+    static let compressionFlat = 6
+    static let compressionFloor = 55
+
+    /// A drop of `compressionDrop` or more in one reading, straight after two readings within
+    /// `compressionFlat` of each other.
+    static func looksLikeCompression(_ r: LowReadings) -> Bool {
+        guard compressionGuard, r.g0 >= compressionFloor, let g1 = r.g1, let g2 = r.g2 else { return false }
+        return g1 - r.g0 >= compressionDrop && abs(g1 - g2) <= compressionFlat
+    }
     /// At night a high alerts only after this long above `highLine`.
     static let highLine = 250
     static let highHours = 3
@@ -1895,6 +2044,11 @@ struct LowAlertState: Codable, Equatable {
     var currentLevel: Int?
     /// The hold-off was started by logging rescue carbs, so they are given time to work.
     var carbsHold: Bool?
+    /// Glucose and time of the last low alert sent, and whether the watch showed it. They decide
+    /// whether an alert not yet acknowledged is repeated.
+    var alertValue: Int?
+    var alertAt: Date?
+    var seen: Bool?
 }
 
 enum LowAlertReason: String {
@@ -1914,6 +2068,8 @@ struct LowAlertDecision {
     let reason: LowAlertReason
     /// For `.carbsOnBoard`: when those carbs were logged.
     var carbsAt: Date?
+    /// For `.stillFalling`: rescue carbs were logged for this low and it kept falling anyway.
+    var afterCarbs = false
 
     var title: String {
         switch reason {
@@ -1928,7 +2084,7 @@ struct LowAlertDecision {
         case .repeatUnacknowledged:
             return level >= 3 ? "Level 3: dropping fast, eat now" : "Level 2: low, eat"
         case .stillFalling:
-            return "Level \(level): still falling"
+            return afterCarbs ? "Level \(level): still falling after carbs" : "Level \(level): still falling"
         case .notRecovering:
             return "Level \(level): still low, not rising"
         case .carbsOnBoard:
@@ -1949,7 +2105,9 @@ struct LowAlertDecision {
         case .repeatUnacknowledged:
             return "Not acknowledged yet."
         case .stillFalling:
-            return "Down \(config.step) or more since you acknowledged."
+            return afterCarbs
+                ? "Lower than when you logged rescue carbs. Consider more."
+                : "Down \(config.step) or more since you acknowledged."
         case .notRecovering:
             return "Still low after the hold-off and not rising."
         case .carbsOnBoard:
@@ -2028,13 +2186,50 @@ enum LowAlertPolicy {
 
     /// Decides whether this reading warrants a low alert, and updates `state`.
     ///
-    /// - Before acknowledging: each level alerts when first reached; levels 2 and 3 repeat on
-    ///   every new reading until acknowledged; level 1 alerts once.
+    /// - Before acknowledging: each level alerts when first reached; levels 2 and 3 repeat as
+    ///   `repeats` allows until acknowledged; level 1 alerts once.
     /// - After acknowledging: quiet, except for a further fall of `config.step` below the
     ///   acknowledged value (or below the low limit, whichever is lower), and a check at the end
     ///   of the hold-off for "still low and not rising".
     /// - At night: only below `NightConfig.lowLine`, and only while still falling or not recovering.
     static func evaluate(
+        state: inout LowAlertState,
+        config: LowAlertConfig,
+        readings r: LowReadings,
+        lowLine: Int,
+        night: Bool,
+        token: String,
+        now: Date
+    ) -> LowAlertDecision? {
+        let decision = decide(
+            state: &state, config: config, readings: r, lowLine: lowLine, night: night, token: token, now: now
+        )
+        if decision != nil {
+            state.alertValue = r.g0
+            state.alertAt = now
+            state.seen = false
+        }
+        return decision
+    }
+
+    /// A fall of this much since the last alert is news worth repeating.
+    static let repeatFall = 5
+    /// Under the low limit, an alert the watch has shown is repeated after this long without recovery.
+    static let repeatSeenAfter: TimeInterval = 15 * 60
+
+    /// Whether an alert not yet acknowledged is said again on this reading.
+    /// At or above the low limit: only after a further fall (2026-12-05: repeated at 73 and flat,
+    /// five minutes after the first). Under it: every reading until a device has shown it; once
+    /// shown, only after a further fall or `repeatSeenAfter` without recovery.
+    static func repeats(state: LowAlertState, g0: Int, lowLine: Int, now: Date) -> Bool {
+        let fell = state.alertValue.map { g0 <= $0 - repeatFall } ?? true
+        if fell { return true }
+        if g0 >= lowLine { return false }
+        guard state.seen ?? false else { return true }
+        return state.alertAt.map { now.timeIntervalSince($0) >= repeatSeenAfter } ?? true
+    }
+
+    private static func decide(
         state: inout LowAlertState,
         config: LowAlertConfig,
         readings r: LowReadings,
@@ -2074,7 +2269,10 @@ enum LowAlertPolicy {
         var allowed = true
         if night {
             allowed = false
-            if r.g0 < NightConfig.lowLine {
+            if r.g0 < NightConfig.lowLine, NightConfig.looksLikeCompression(r) {
+                // One sudden drop from a flat line: wait for the next reading.
+                allowed = false
+            } else if r.g0 < NightConfig.lowLine {
                 if let g1 = r.g1, r.g0 < g1 {
                     allowed = true // still falling
                 } else if let since = state.nightLowSince,
@@ -2112,6 +2310,7 @@ enum LowAlertPolicy {
                 if let g1 = r.g1, r.g0 >= g1 + risingBy, r.g0 >= urgentLine {
                     return nil
                 }
+                guard repeats(state: state, g0: r.g0, lowLine: lowLine, now: now) else { return nil }
                 state.lastAlertToken = token
                 // Worded for what this reading shows, not for the worst moment of the low.
                 return LowAlertDecision(level: current.level, reason: .repeatUnacknowledged)
@@ -2130,7 +2329,9 @@ enum LowAlertPolicy {
             state.acknowledged = false
             state.level = max(state.level, current.level, 2)
             state.lastAlertToken = token
-            return LowAlertDecision(level: state.level, reason: .stillFalling)
+            var decision = LowAlertDecision(level: state.level, reason: .stillFalling)
+            decision.afterCarbs = state.carbsHold ?? false
+            return decision
         }
 
         var notRising = true
@@ -2701,7 +2902,7 @@ enum MedStore {
         // A dose undone on the dashboard cancels a log made here before the undo.
         let undoneAt = plan?.undone?[day]?[item] ?? 0
         let here = localTaken[day]?[item].flatMap { $0 > undoneAt ? $0 : nil }
-        let there = plan?.taken?[day]?[item]
+        let there = plan?.taken?[day]?[item].flatMap { $0 > undoneAt ? $0 : nil }
         guard let stamp = [here, there].compactMap({ $0 }).min() else { return nil }
         return Date(timeIntervalSince1970: stamp)
     }
@@ -2717,6 +2918,14 @@ enum MedStore {
         all[day] = today
         let oldest = dayKey(date.addingTimeInterval(-4 * 86400))
         all = all.filter { $0.key >= oldest }
+        UserDefaults.standard.set(all, forKey: takenKey)
+    }
+
+    /// Removes this phone's log of a dose on the day of `date`.
+    static func unlog(item: String, on date: Date) {
+        var all = localTaken
+        let day = dayKey(date)
+        all[day]?[item] = nil
         UserDefaults.standard.set(all, forKey: takenKey)
     }
 
@@ -2771,12 +2980,18 @@ enum MedStore {
     /// answered (asked again once, then left alone).
     static func nextPrompt(now: Date) -> (group: MedPlanGroup, remaining: [MedPlanItem], again: Bool)? {
         guard remindersEnabled, let plan else { return nil }
+        // Every schedule is noted the first time it is seen, due or not. (2026-12-02: noting it
+        // only once it was due made the 7:05 am reminder look "new today" and skip itself.)
+        noteSchedules(plan.groups, now: now)
         let due = plan.groups.filter { $0.remind && isDue($0, on: now) }.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
         for group in due {
             let left = remaining(group, now: now)
             guard !left.isEmpty else { continue }
             let at = dueTime(group, now: now)
             guard now >= at else { continue }
+            // A schedule made or moved after its time today starts tomorrow. (2026-12-01: a
+            // 7:05 am group created in the evening reminded at 8:18 pm.)
+            guard !startsTomorrow(group, now: now) else { continue }
             let saved = state(group.id, now: now)
             let asked = saved["promptedAt"] ?? 0
             if asked < at.timeIntervalSince1970 {
@@ -2787,6 +3002,43 @@ enum MedStore {
             }
         }
         return nil
+    }
+
+    private static let firstSeenTimeKey = "MedPlan.firstSeenTime"
+    private static let firstSeenAtKey = "MedPlan.firstSeenAt"
+
+    /// Remembers when each schedule, at its current time, was first seen on this phone.
+    private static func noteSchedules(_ groups: [MedPlanGroup], now: Date) {
+        let defaults = UserDefaults.standard
+        // The very first time (nothing stored yet), the schedules already there are old ones,
+        // not ones just made: they count as seen long ago, so today's reminders still come.
+        let firstRun = defaults.dictionary(forKey: firstSeenTimeKey) == nil
+        var times = (defaults.dictionary(forKey: firstSeenTimeKey) as? [String: String]) ?? [:]
+        var seen = (defaults.dictionary(forKey: firstSeenAtKey) as? [String: Double]) ?? [:]
+        var changed = firstRun
+        for group in groups {
+            let time = "\(group.hour):\(group.minute)"
+            if times[group.id] != time {
+                times[group.id] = time
+                seen[group.id] = firstRun ? 0 : now.timeIntervalSince1970
+                changed = true
+            }
+        }
+        if changed {
+            defaults.set(times, forKey: firstSeenTimeKey)
+            defaults.set(seen, forKey: firstSeenAtKey)
+        }
+    }
+
+    /// True when the schedule was first seen today after its time had already passed: it was
+    /// made or moved too late for today, so it starts tomorrow.
+    private static func startsTomorrow(_ group: MedPlanGroup, now: Date) -> Bool {
+        let seen = (UserDefaults.standard.dictionary(forKey: firstSeenAtKey) as? [String: Double]) ?? [:]
+        guard let first = seen[group.id],
+              let scheduled = Calendar.current.date(bySettingHour: group.hour, minute: group.minute, second: 0, of: now)
+        else { return false }
+        let firstSeen = Date(timeIntervalSince1970: first)
+        return Calendar.current.isDate(firstSeen, inSameDayAs: now) && firstSeen > scheduled
     }
 
     static func notePrompted(_ group: String, now: Date, again: Bool) {
@@ -2861,6 +3113,9 @@ enum MedStore {
 struct MedBookDoc: Codable {
     var groups: [MedPlanGroup]
     var buttons: [String]?
+    /// Doses undone, by day and item, with when (seconds). Z-Score keeps its own undos here;
+    /// it has to survive a save from Trio.
+    var undone: [String: [String: Double]]?
 }
 
 /// One line of the Health record, for lists.
@@ -3054,7 +3309,7 @@ enum HealthShared {
         {
             return doc
         }
-        return MedBookDoc(groups: MedStore.plan?.groups ?? [], buttons: nil)
+        return MedBookDoc(groups: MedStore.plan?.groups ?? [], buttons: nil, undone: nil)
     }
 
     static func saveBook(_ book: MedBookDoc) {
@@ -3083,8 +3338,39 @@ enum HealthShared {
     // MARK: The plan the reminders use
 
     private struct LoggedDoc: Codable {
-        let taken: [String: [String: Double]]?
-        let undone: [String: [String: Double]]?
+        var taken: [String: [String: Double]]?
+        var undone: [String: [String: Double]]?
+    }
+
+    /// Undoes a dose logged today, here and in Z-Score: the undo is written where Z-Score keeps
+    /// its own undos, and the local log of the dose is removed.
+    static func undoDose(_ item: String, now: Date = Date()) {
+        guard hasRecord else { return }
+        let day = MedStore.dayKey(now)
+        let stamp = now.timeIntervalSince1970.rounded(.up)
+        MedStore.unlog(item: item, on: now)
+
+        var logged = LoggedDoc(taken: nil, undone: nil)
+        if let text = UserDefaults.standard.string(forKey: key("logged")), let data = text.data(using: .utf8),
+           let saved = try? JSONDecoder().decode(LoggedDoc.self, from: data)
+        {
+            logged = saved
+        }
+        var taken = logged.taken ?? [:]
+        taken[day]?[item] = nil
+        logged.taken = taken
+        var undone = logged.undone ?? [:]
+        undone[day, default: [:]][item] = stamp
+        logged.undone = undone
+        if let data = try? JSONEncoder().encode(logged), let text = String(data: data, encoding: .utf8) {
+            store("logged", text)
+        }
+
+        var doc = book()
+        var bookUndone = doc.undone ?? [:]
+        bookUndone[day, default: [:]][item] = stamp
+        doc.undone = bookUndone
+        saveBook(doc)
     }
 
     /// Builds the plan from the shared parts: what he takes now, the groups that still have
@@ -3147,6 +3433,102 @@ enum OverrideReminderConfig {
 
     static var enabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
     static var hours: Int { min(max((UserDefaults.standard.object(forKey: hoursKey) as? Int) ?? 4, 1), 24) }
+
+    // After a workout: the same question, asked once the workout Garmin recorded is over and
+    // glucose has turned upward (8 and 9 Dec 2026: "Running" stayed on about 90 minutes past the
+    // run both mornings). Every number is his to set.
+    static let workoutEnabledKey = "OverrideReminder.workout"
+    static let workoutWaitKey = "OverrideReminder.workoutWait"
+    static let workoutFloorKey = "OverrideReminder.workoutFloor"
+    static let workoutRiseKey = "OverrideReminder.workoutRise"
+    static let workoutLatestKey = "OverrideReminder.workoutLatest"
+
+    private static func int(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    static var workoutEnabled: Bool { (UserDefaults.standard.object(forKey: workoutEnabledKey) as? Bool) ?? true }
+    /// Never asked sooner than this many minutes after the workout ended.
+    static var workoutWait: Int { int(workoutWaitKey, 20, 0 ... 120) }
+    /// Glucose must be at least this...
+    static var workoutFloor: Int { int(workoutFloorKey, 90, 70 ... 150) }
+    /// ...and have risen this much in fifteen minutes.
+    static var workoutRise: Int { int(workoutRiseKey, 10, 3 ... 30) }
+    /// Asked anyway this many minutes after the workout, whatever glucose is doing.
+    static var workoutLatest: Int { int(workoutLatestKey, 90, 30 ... 240) }
+}
+
+/// What the "still on?" question needs to know about workouts: when the last one Garmin recorded
+/// ended (read from the shared database with each sync) and the last glucose readings.
+final class WorkoutEndStore {
+    static let shared = WorkoutEndStore()
+    private static let endKey = "WorkoutEnd.lastEnd"
+    private static let typeKey = "WorkoutEnd.lastType"
+    private let lock = NSLock()
+    private var recent: [(at: Date, bg: Double)] = []
+
+    var lastEnd: Date? {
+        let value = UserDefaults.standard.double(forKey: Self.endKey)
+        return value > 0 ? Date(timeIntervalSince1970: value) : nil
+    }
+
+    /// Keeps the newest workout end seen.
+    func noteWorkout(end: Date, type: String) {
+        guard end > (lastEnd ?? .distantPast), end <= Date().addingTimeInterval(300) else { return }
+        UserDefaults.standard.set(end.timeIntervalSince1970, forKey: Self.endKey)
+        UserDefaults.standard.set(type, forKey: Self.typeKey)
+    }
+
+    func note(bg: Double, at: Date) {
+        lock.lock()
+        defer { lock.unlock() }
+        recent.append((at, bg))
+        recent.removeAll { at.timeIntervalSince($0.at) > 1800 }
+    }
+
+    /// The text of the question when it is time to ask about an override started at
+    /// `overrideStarted`, or nil. The workout must have ended while the override was on.
+    func question(now: Date, overrideStarted: Date) -> String? {
+        guard OverrideReminderConfig.workoutEnabled, let end = lastEnd, end > overrideStarted else { return nil }
+        let minutes = now.timeIntervalSince(end) / 60
+        guard minutes >= Double(OverrideReminderConfig.workoutWait), minutes <= 240 else { return nil }
+        lock.lock()
+        let readings = recent
+        lock.unlock()
+        if let latest = readings.last, now.timeIntervalSince(latest.at) <= 420,
+           let before = readings
+           .filter({ abs(latest.at.timeIntervalSince($0.at) - 900) <= 180 })
+           .min(by: { abs(latest.at.timeIntervalSince($0.at) - 900) < abs(latest.at.timeIntervalSince($1.at) - 900) }),
+           latest.bg >= Double(OverrideReminderConfig.workoutFloor),
+           latest.bg - before.bg >= Double(OverrideReminderConfig.workoutRise)
+        {
+            return "Your workout ended \(Int(minutes.rounded())) minutes ago and glucose is rising (\(Int(latest.bg)), up \(Int(latest.bg - before.bg)) in 15 minutes). Turn it off if you no longer need it."
+        }
+        if minutes >= Double(OverrideReminderConfig.workoutLatest) {
+            return "Your workout ended \(Int(minutes.rounded())) minutes ago. Turn it off if you no longer need it."
+        }
+        return nil
+    }
+}
+
+/// At night an override with no end time is ended once it has run long enough and glucose is
+/// steady above the floor. On unless switched off.
+enum OverrideNightEndConfig {
+    static let enabledKey = "OverrideNightEnd.enabled"
+    static let hoursKey = "OverrideNightEnd.hours"
+    static let minutesKey = "OverrideNightEnd.minutes"
+    static let floorKey = "OverrideNightEnd.floor"
+    static let bandKey = "OverrideNightEnd.band"
+
+    private static func int(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max((UserDefaults.standard.object(forKey: key) as? Int) ?? fallback, range.lowerBound), range.upperBound)
+    }
+
+    static var enabled: Bool { (UserDefaults.standard.object(forKey: enabledKey) as? Bool) ?? true }
+    static var hours: Int { int(hoursKey, 4, 1 ... 24) }
+    static var minutes: Int { int(minutesKey, 90, 30 ... 180) }
+    static var floor: Int { int(floorKey, 100, 80 ... 200) }
+    static var band: Int { int(bandKey, 30, 10 ... 60) }
 }
 
 /// A question, not an alarm, when a long high has nothing logged that would explain it. Off by default.

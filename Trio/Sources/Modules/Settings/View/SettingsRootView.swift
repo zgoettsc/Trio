@@ -191,16 +191,34 @@ extension Settings {
                         closedLoopDisabled = !state.hasCgmAndPump()
                     }
 
-                    Section(
-                        header: Text("Trio Configuration"),
-                        content: {
-                            ForEach(SettingItems.trioConfig) { item in
-                                SettingsMenuRow(title: item.title, detail: SettingItems.detail(for: item.view))
+                    ForEach(SettingItems.menuGroups) { group in
+                        Section(
+                            header: Text(group.title),
+                            content: {
+                                ForEach(group.items) { item in
+                                    SettingsMenuRow(
+                                        title: item.title,
+                                        detail: SettingItems.detail(for: item.view),
+                                        mark: SettingItems.mark(for: item.view)
+                                    )
                                     .navigationLink(to: item.view, from: self)
+                                }
                             }
+                        )
+                        .listRowBackground(Color.chart)
+                    }
+
+                    Section {
+                        HStack(spacing: 6) {
+                            MineDot()
+                            Text("only in your build")
+                            MineDot(filled: false).padding(.leading, 10)
+                            Text("some inside")
                         }
-                    )
-                    .listRowBackground(Color.chart)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    }
+                    .listRowBackground(Color.clear)
 
                 } else {
                     Section(
