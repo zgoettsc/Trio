@@ -3777,6 +3777,8 @@ struct MealStrategyEditView: View {
     @State private var laterStart = 45
     @State private var portionMinutes = 45
     @State private var hold = false
+    /// Belongs to the meal, not to this strategy: saved as soon as it is flipped.
+    @State private var longMeal = false
     @State private var original: MealStrategy?
 
     private static let clock: DateFormatter = {
@@ -3846,6 +3848,18 @@ struct MealStrategyEditView: View {
                 Toggle("Hold bolus until rising", isOn: $hold)
             }
             Section(
+                footer: Text(
+                    "For a meal that arrives late and lasts for hours. The later entries then need higher glucose (the Long Meals lines in Settings > Meal Sizes and Slow Meals), and a low or rescue carbs make them wait instead of ending them. It applies to every strategy of this meal and is saved as soon as you flip it."
+                )
+            ) {
+                Toggle("Long meal", isOn: $longMeal)
+                    .onChange(of: longMeal) { _, new in
+                        guard loaded, var meal = MealPresetStore.shared.find(mealId), (meal.longMeal ?? false) != new else { return }
+                        meal.longMeal = new ? true : nil
+                        MealPresetStore.shared.save(meal)
+                    }
+            }
+            Section(
                 header: Text("If eaten now"),
                 footer: Text("\(carbsNow + portions * (portions > 0 ? portionGrams : 0)) g in all.")
             ) {
@@ -3903,6 +3917,7 @@ struct MealStrategyEditView: View {
             laterStart = max(15, found.laterStart)
             portionMinutes = max(15, found.portionMinutes)
             hold = found.hold ?? false
+            longMeal = meal.longMeal ?? false
         }
     }
 }
