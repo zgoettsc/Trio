@@ -197,6 +197,139 @@ extension Treatments {
 
         /// Hold the bolus until glucose is rising above its line (held meal bolus, when switched on).
         var holdBolus: Bool = false
+
+        // MARK: Unified meal plan (2026-12-13)
+
+        /// The unified system is on (Settings > Meals and dosing).
+        var planOn: Bool { PlanConfig.enabled }
+        /// The meal flow has filled in or changed the plan for this entry.
+        var planActive = false
+        /// Carbs in all, as typed. Nothing is added to them.
+        var planTotal: Decimal = 0
+        /// Share of the carbs entered now (the slider).
+        var planShare: Double = 1
+        var planLong = false
+        /// Later portions: how many, minutes to the first, minutes apart.
+        var planCount = 0
+        var planFirst = 45
+        var planGap = 45
+        /// The Now bolus waits for the rise; and why. Touched: he flipped the switch himself.
+        var planWait = false
+        var planWaitWhy = ""
+        var planWaitTouched = false
+        /// What the plan numbers were last filled in for (a saved meal, or a new one).
+        var planFilledFor: String?
+
+        /// The later carbs as they will be entered: the carbs in all less what is entered now.
+        var planLater: [(grams: Double, minutes: Int)] {
+            guard planOn, planActive else { return [] }
+            let later = Double(truncating: planTotal as NSNumber) - Double(truncating: carbs as NSNumber)
+            guard later >= 1, PlanConfig.switches(at: Date()).later else { return [] }
+            return PlanEngine.portions(
+                later: later, count: max(1, planCount), firstAfterMinutes: Double(planFirst), gapMinutes: Double(planGap),
+                from: date, long: planLong, PlanConfig.settings
+            ).map { (grams: $0.grams, minutes: Int(($0.due.timeIntervalSince(date) / 60).rounded())) }
+        }
+
+        /// Fills the plan from the saved meal picked (its own carbs now and later), or starts a new meal at all now.
+        @MainActor func planFill() {
+            guard planOn else { return }
+            let s = PlanConfig.settings
+            if let preset = atePreset, let split = atePresetSplit {
+                let key = "meal:\(preset.id):\(atePortion ?? "usual"):\(ateStrategyOnce ?? "")"
+                guard planFilledFor != key else { return }
+                planFilledFor = key
+                planTotal = Decimal(split.counted.rounded())
+                planShare = split.counted > 0 ? min(1, split.now / split.counted) : 1
+                planCount = split.later.count
+                planFirst = split.later.first?.minutes ?? Int(s.defaultGapMinutes)
+                planGap = split.later.count > 1 ? split.later[1].minutes - split.later[0].minutes : max(15, preset.portionMinutes)
+                planLong = preset.longMeal ?? false
+            } else {
+                let key = "new:\(atePhotoGrams.map { String(Int($0.rounded())) } ?? "")"
+                guard planFilledFor != key else { return }
+                planFilledFor = key
+                // A photo's grams are used as they are.
+                planTotal = atePhotoGrams.map { Decimal(Int($0.rounded())) } ?? carbs
+                planShare = 1
+                planCount = 0
+                planFirst = Int(s.defaultGapMinutes)
+                planGap = Int(s.defaultGapMinutes)
+                planLong = false
+                carbs = min(planTotal, maxCarbs)
+                ateFilledCarbs = carbs
+            }
+            planActive = true
+            planWaitTouched = false
+        }
+
+        /// Whether the Now bolus waits, by the rules; left alone once he has flipped the switch.
+        @MainActor func planEvaluateWait() {
+            guard planOn, !planWaitTouched else { return }
+            let s = PlanConfig.settings
+            let bg = Double(truncating: currentBG as NSNumber)
+            let change15 = Double(truncating: deltaBG as NSNumber)
+            let trend: PlanTrend? = bg > 0
+                ? PlanTrend(bg: bg, prev: nil, ago15: bg - change15, ago30: nil, prevAgo15: nil, risingBy: s.risingBy, fallingBy: s.fallingBy)
+                : nil
+            let why = PlanEngine.waitReason(
+                trend: trend, fresh: bg > 0, paused: PlanStore.shared.paused, mealSaysWait: atePreset?.hold == true,
+                on: PlanConfig.switches(at: Date()).wait, s
+            )
+            planWait = why != nil
+            planWaitWhy = why ?? ""
+        }
+
+        /// The carbs in all, the slider or the Long tick changed: what is entered now follows, then the forecast and the bolus.
+        @MainActor func planApply() async {
+            planActive = true
+            let followsSuggestion = amount == 0 || amount == ateFilledBolus
+            let now = (Double(truncating: planTotal as NSNumber) * planShare).rounded()
+            carbs = min(Decimal(Int(now)), maxCarbs)
+            ateFilledCarbs = carbs
+            planEvaluateWait()
+            await updateForecasts()
+            insulinCalculated = await calculateInsulin()
+            if followsSuggestion {
+                amount = insulinCalculated
+                ateFilledBolus = amount
+            }
+        }
+
+        @MainActor func planSetTotal(_ total: Decimal) async {
+            planTotal = min(max(total, 0), 300)
+            await planApply()
+        }
+
+        @MainActor func planSetShare(_ share: Double) async {
+            planShare = min(max(share, 0), 1)
+            if planShare < 1, planCount == 0 {
+                let s = PlanConfig.settings
+                planCount = s.defaultPortions
+                planFirst = Int(s.defaultGapMinutes)
+                planGap = Int(s.defaultGapMinutes)
+            }
+            await planApply()
+        }
+
+        @MainActor func planSetLong(_ on: Bool) async {
+            planLong = on
+            if on {
+                let s = PlanConfig.settings
+                planShare = s.longNowShare
+                planCount = s.longPortions
+                planFirst = Int(s.longFirstMinutes)
+                planGap = Int(s.defaultGapMinutes)
+            }
+            await planApply()
+        }
+
+        /// The size word kept on the record for a new meal typed in grams.
+        func planSizeTag(_ grams: Double) -> String {
+            let v = MealPlanConfig.current
+            let all: [(String, Double)] = [("small", Double(v.gramsSmall)), ("medium", Double(v.gramsMedium)), ("large", Double(v.gramsLarge))]
+            return all.min { abs($0.1 - grams) < abs($1.1 - grams) }?.0 ?? "medium"
+        }
         /// Always 100 since the staged hold (the hold takes the whole bolus). Kept for the record.
         var holdPercent: Int = 100
         /// Held in two parts (the second only if the meal climbs), or all on the first part's rule.
@@ -209,7 +342,8 @@ extension Treatments {
         var holdBecauseFalling: Bool = false
         /// The switch is offered: the feature is on, there are carbs and a pump bolus to hold.
         var canHoldBolus: Bool {
-            HeldBolusConfig.enabled && amount > 0 && carbs > 0 && !externalInsulin
+            // The unified meal plan has its own "waits for the rise" (planWait below).
+            !PlanConfig.enabled && HeldBolusConfig.enabled && amount > 0 && carbs > 0 && !externalInsulin
         }
         /// Glucose it has to be above, rising, before the held bolus is given.
         var holdBolusLine: Int {
@@ -653,6 +787,8 @@ extension Treatments {
         var slowMealSplit: MealPlanPolicy.Split? {
             // A preset has its own later carbs; the carbs field then holds only what counts now.
             guard atePresetId == nil else { return nil }
+            // Unified meal plan: the carbs field always holds what is entered now; later carbs are the plan's.
+            guard !PlanConfig.enabled else { return nil }
             guard MealPlanConfig.autoEnabled, ateSize != nil, ateSpeed == "slow", carbs > 0 else { return nil }
             let split = MealPlanPolicy.split(
                 counted: Double(truncating: min(carbs, maxCarbs) as NSNumber), speed: "slow", MealPlanConfig.current
@@ -709,7 +845,9 @@ extension Treatments {
                 fifteenMinInsulin = result.fifteenMinutesInsulin
             }
 
-            let recommended = apsManager.roundBolus(amount: result.insulinCalculated)
+            // Unified meal plan: insulin still waiting for an earlier meal is not offered a second time.
+            let waiting = Decimal(PlanStore.shared.waitingUnits)
+            let recommended = apsManager.roundBolus(amount: max(0, result.insulinCalculated - waiting))
 
             // Low guard, rule 1: earlier carbs that are not showing up count for less. Left alone
             // for a backdated entry, where the carbs on board are worked out afresh.
@@ -735,7 +873,7 @@ extension Treatments {
             }
             if let stale, recommended > 0, !LowGuardConfig.recordOnly {
                 let reduced = max(0, result.factoredInsulin - Decimal(stale.units))
-                return apsManager.roundBolus(amount: min(result.insulinCalculated, reduced))
+                return apsManager.roundBolus(amount: max(0, min(result.insulinCalculated, reduced) - waiting))
             }
             return recommended
         }
@@ -777,14 +915,14 @@ extension Treatments {
                     ateFilledCarbs = carbs
                     ateFilledFor = key
                 }
-            } else if fills, let size = ateSize {
+            } else if fills, !PlanConfig.enabled, let size = ateSize {
                 let key = "size:" + size
                 if carbs == 0 || carbs == ateFilledCarbs || (ateFilledCarbs != nil && ateFilledFor != key) {
                     carbs = min(ateSizeCarbs(size), maxCarbs)
                     ateFilledCarbs = carbs
                     ateFilledFor = key
                 }
-            } else if let filled = ateFilledCarbs {
+            } else if !PlanConfig.enabled, let filled = ateFilledCarbs {
                 // size cleared: take back what it filled in, unless the carbs were changed since
                 if carbs == filled { carbs = 0 }
                 ateFilledCarbs = nil
@@ -792,7 +930,12 @@ extension Treatments {
             }
             // Staged hold: the switch comes on by itself when glucose is under the line, for a slow
             // meal that is not rising, or when falling with insulin on board. He can flip it on the dose step.
-            if HeldBolusConfig.enabled {
+            // Unified meal plan: the plan's numbers come from the meal picked; the bolus waits by its own rule.
+            if PlanConfig.enabled {
+                planFill()
+                planEvaluateWait()
+            }
+            if HeldBolusConfig.enabled, !PlanConfig.enabled {
                 let slow = (atePreset?.speedTag ?? ateSpeed) == "slow"
                 let why = HeldBolusConfig.armReason(
                     bg: Double(truncating: currentBG as NSNumber), change15: Double(truncating: deltaBG as NSNumber),
@@ -807,7 +950,7 @@ extension Treatments {
             }
             await updateForecasts()
             insulinCalculated = await calculateInsulin()
-            if fills, ateSize != nil || atePresetId != nil, ateFilledCarbs != nil {
+            if PlanConfig.enabled ? (planActive && carbs > 0) : (fills && (ateSize != nil || atePresetId != nil) && ateFilledCarbs != nil) {
                 if amount == 0 || amount == ateFilledBolus {
                     amount = insulinCalculated
                     ateFilledBolus = amount
@@ -919,7 +1062,10 @@ extension Treatments {
             meal.speed = ateSpeed ?? "normal"
             let split = slowMealSplit
             meal.carbsNow = Int((split?.now ?? Double(truncating: carbs as NSNumber)).rounded())
-            if let later = split?.later, let first = later.first {
+            // Unified meal plan: the meal is saved with the split and schedule it was logged with.
+            let planned = PlanConfig.enabled ? planLater : []
+            if PlanConfig.enabled { meal.longMeal = planLong ? true : nil; meal.speed = planned.isEmpty ? "normal" : "slow" }
+            if let later = PlanConfig.enabled ? (planned.isEmpty ? nil : planned) : split?.later, let first = later.first {
                 meal.portions = later.count
                 meal.portionGrams = Int(first.grams.rounded())
                 meal.laterStart = first.minutes
@@ -978,13 +1124,14 @@ extension Treatments {
                     garminManager.logPresetLabel(
                         preset: preset, portion: portion, date: date, source: "phone", id: "", planId: planId
                     )
-                    let live = MealPlanConfig.autoEnabled && !split.later.isEmpty
+                    // Unified meal plan: its own list holds the later carbs (made below); the older plan stays out of it.
+                    let live = !PlanConfig.enabled && MealPlanConfig.autoEnabled && !split.later.isEmpty
                     if live { MealPlanShadow.shared.markLive(planId) }
                     if carbs > 0 {
                         MealPresetStore.shared.noteUse(preset.id, use: MealUse(
                             date: date, strategy: preset.currentLetter, portion: portion,
                             carbsNow: Double(truncating: carbs as NSNumber),
-                            carbsLater: split.later.reduce(0.0) { $0 + $1.grams },
+                            carbsLater: PlanConfig.enabled ? planLater.reduce(0.0) { $0 + $1.grams } : split.later.reduce(0.0) { $0 + $1.grams },
                             units: Double(truncating: amount as NSNumber), source: "phone",
                             photo: atePhotoFile, photoGrams: atePhotoGrams,
                             enteredGrams: Double(truncating: carbs as NSNumber)
@@ -994,13 +1141,14 @@ extension Treatments {
                         size: preset.name + (portion == "usual" ? "" : " (\(portion))"), planId: planId,
                         split: live ? split : nil, sizeCarbs: Decimal(split.now)
                     )
-                } else if let size = ateSize {
+                } else if let size = ateSize ?? (PlanConfig.enabled && planActive && carbs > 0 ? planSizeTag(Double(truncating: planTotal as NSNumber)) : nil) {
+                    // Unified meal plan: a new meal typed in grams keeps a size word for the record only.
                     // A slow meal with stage 3 on: the plan is made from the typed carbs and its
                     // later portions are real (the carbs entry below holds only the share counted now).
                     let split = slowMealSplit
                     let planId = UUID().uuidString
                     garminManager.logMealLabel(
-                        size: size, speed: ateSpeed ?? "normal", date: date, source: "phone", id: "",
+                        size: size, speed: ateSpeed ?? (PlanConfig.enabled && !planLater.isEmpty ? "slow" : "normal"), date: date, source: "phone", id: "",
                         planId: planId, carbs: split != nil ? Double(truncating: carbs as NSNumber) : nil
                     )
                     if split != nil { MealPlanShadow.shared.markLive(planId) }
@@ -1008,7 +1156,9 @@ extension Treatments {
                 }
                 saveNewMealIfNamed()
                 if let photoGrams = atePhotoGrams, carbs > 0 {
-                    let total = Double(truncating: carbs as NSNumber) + (atePresetSplit?.later.reduce(0.0) { $0 + $1.grams } ?? 0)
+                    let total = PlanConfig.enabled
+                        ? Double(truncating: carbs as NSNumber) + planLater.reduce(0.0) { $0 + $1.grams }
+                        : Double(truncating: carbs as NSNumber) + (atePresetSplit?.later.reduce(0.0) { $0 + $1.grams } ?? 0)
                     let mealName = atePreset?.name ?? (ateNewName.isEmpty ? "New meal" : ateNewName)
                     var log = MealPresetStore.shared.photoLog
                     log.append(MealPhotoRecord(
@@ -1025,7 +1175,7 @@ extension Treatments {
                 }
 
                 // Activate tough meal mode if toggled on
-                if useToughMeal {
+                if useToughMeal, !PlanConfig.enabled {
                     settings.settings.toughMealActivationDate = Date()
                     settings.settings.toughMealStartingBG = currentBG
                     settings.settings.toughMealIOBAtDose = iob
@@ -1084,6 +1234,54 @@ extension Treatments {
                             more["held"] = .double(Double(truncating: split.held as NSNumber))
                         }
                         LowGuard.log(rule: "falling", live: holding, more)
+                    }
+                }
+
+                // Unified meal plan: the plan is made BEFORE the carbs are saved. A bolus that waits is
+                // approved here, once, and automatic boluses are off from this moment (PlanStore.add),
+                // so the loop cannot dose for these carbs before the list is first stepped.
+                if PlanConfig.enabled, planActive, isCarbsPresent || !planLater.isEmpty {
+                    let waits = isInsulinGiven && planWait && !externalInsulin
+                    if waits {
+                        do {
+                            guard try await unlockmanager.unlock() else { return hideModal() }
+                        } catch {
+                            await MainActor.run {
+                                self.showDeterminationFailureAlert = true
+                                self.determinationFailureMessage = parseAuthenticationError(from: error)
+                            }
+                            return
+                        }
+                        heldHere = true
+                    }
+                    let planSettings = PlanConfig.settings
+                    let later = planLater
+                    if waits || !later.isEmpty {
+                        let mealName = atePreset?.name ?? (ateNewName.isEmpty ? "Meal" : ateNewName)
+                        let units = isInsulinGiven && !externalInsulin ? Double(truncating: min(amount, maxBolus) as NSNumber) : 0
+                        let loggedAt = Date()
+                        let plan = PlanEngine.makePlan(
+                            id: UUID().uuidString, name: mealName, loggedAt: loggedAt, mealAt: date,
+                            typedCarbs: Double(truncating: planTotal as NSNumber), nowCarbs: Double(truncating: carbs as NSNumber),
+                            long: planLong, startBG: currentBG > 0 ? Double(truncating: currentBG as NSNumber) : nil,
+                            bolusUnits: units, waits: waits, waitWhy: planWaitWhy.isEmpty ? "switched on by hand" : planWaitWhy,
+                            waitedForFall: planWaitWhy.contains("falling"),
+                            portions: later.map { PlanPortion(grams: $0.grams, due: date.addingTimeInterval(Double($0.minutes) * 60)) },
+                            gapMinutes: Double(planGap), switches: PlanConfig.switches(at: loggedAt), planSettings
+                        )
+                        PlanStore.shared.add(plan, planSettings)
+                        algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
+                            kind: .plan, timestamp: loggedAt, windowId: nil,
+                            payload: [
+                                "action": .string("logged"), "plan": .string(plan.id), "meal": .string(mealName),
+                                "typedCarbs": .double(plan.typedCarbs), "nowCarbs": .double(plan.nowCarbs),
+                                "laterCarbs": .double(plan.laterPlanned), "portions": .double(Double(plan.portions.count)),
+                                "long": .bool(plan.long), "bolus": .double(units), "waits": .bool(waits),
+                                "why": .string(waits ? plan.waitWhy : ""), "touched": .bool(planWaitTouched),
+                                "bg": .double(Double(truncating: currentBG as NSNumber)),
+                                "ateAt": .double(date.timeIntervalSince1970), "arm": .string(plan.switches.arm), "source": .string("phone")
+                            ]
+                        ))
                     }
                 }
 

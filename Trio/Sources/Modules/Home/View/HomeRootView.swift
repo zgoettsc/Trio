@@ -1202,8 +1202,12 @@ extension Home {
                     // The "why am I high / low" banner is no longer shown here (owner, 2026-12-02).
                     // In its place: later meal carbs still to come, with a cancel button.
                     VStack(spacing: 6) {
-                        HeldBolusBanner(resolver: resolver)
-                        MealPendingBanner(resolver: resolver)
+                        if PlanConfig.enabled {
+                            PlanCards(resolver: resolver)
+                        } else {
+                            HeldBolusBanner(resolver: resolver)
+                            MealPendingBanner(resolver: resolver)
+                        }
                     }
                     .zIndex(1)
                 }
@@ -1625,6 +1629,192 @@ struct HeldBolusBanner: View {
                     }
                     Button("Keep it", role: .cancel) {}
                 }
+            }
+        }
+    }
+}
+
+/// Unified meal plan (2026-12-13): one card per running meal. Each line names the one condition
+/// it is waiting for. The buttons are his: give the waiting bolus now, enter the next portion,
+/// add a round or extend after the end notice, or cancel the meal.
+struct PlanCards: View {
+    let resolver: Resolver
+    @State private var round = 0
+    @State private var asking: String?
+    @State private var askingKind = ""
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f
+    }()
+
+    private func record(_ action: String, _ plan: MealPlan, _ more: [String: AlgorithmTelemetryJSONValue] = [:]) {
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "action": .string(action), "plan": .string(plan.id), "meal": .string(plan.name), "source": .string("phone")
+        ]
+        for (k, v) in more { payload[k] = v }
+        resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(
+            AlgorithmTelemetryEvent(kind: .plan, timestamp: Date(), windowId: nil, payload: payload)
+        )
+    }
+
+    /// Gives what is waiting (or what failed) now. He approved the amount when he logged the meal.
+    private func give(_ plan: MealPlan) {
+        let failed = plan.failedUnits ?? 0
+        let units = PlanStore.shared.mutate { st -> Double in
+            var u = PlanEngine.giveNow(&st, plan: plan.id)
+            if let k = st.plans.firstIndex(where: { $0.id == plan.id }), failed > 0 {
+                st.plans[k].failedUnits = nil
+                st.plans[k].givenUnits += failed
+                u += failed
+            }
+            return u
+        }
+        guard units > 0, let aps = resolver.resolve(APSManager.self) else { return }
+        record("giveNow", plan, ["units": .double(units)])
+        Task {
+            var outcome: (Bool, String)?
+            await aps.enactBolus(amount: units, isSMB: false) { success, message in
+                if outcome == nil { outcome = (success, message) }
+            }
+            if outcome?.0 != true {
+                PlanStore.shared.noteFailed(plan: plan.id, units: units)
+                let text = String(format: "%@: %.2f U NOT given. %@", plan.name, units, outcome?.1 ?? "No answer from the pump.")
+                record("bolusFailed", plan, ["units": .double(units), "note": .string(outcome?.1 ?? "no answer")])
+                PlanStore.shared.noticeHandler?(plan.id, text, true)
+            }
+            await MainActor.run { round += 1 }
+        }
+    }
+
+    /// Enters the next later portion now.
+    private func enter(_ plan: MealPlan) {
+        let now = Date()
+        guard let grams = PlanStore.shared.mutate({ PlanEngine.enterNext(&$0, plan: plan.id, at: now) }),
+              let storage = resolver.resolve(CarbsStorage.self) else { return }
+        Task {
+            let entry = CarbsEntry(
+                id: UUID().uuidString, createdAt: now, actualDate: now, carbs: Decimal(grams), fat: nil, protein: nil,
+                note: "\(plan.name): later carbs (entered by hand)", enteredBy: CarbsEntry.local, isFPU: false, fpuID: nil,
+                isRescueCarbs: false, rescuePresetName: nil, tagIDs: nil
+            )
+            do {
+                try await storage.storeCarbs([entry], areFetchedFromRemote: false)
+                record("carbsEntered", plan, ["grams": .double(grams), "how": .string("by hand")])
+            } catch {
+                PlanStore.shared.noteCarbsNotSaved(plan: plan.id, grams: grams, kind: "scheduled")
+            }
+            await MainActor.run { round += 1 }
+        }
+    }
+
+    private func button(_ title: String, strong: Bool = false, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption).fontWeight(.semibold)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Color.white.opacity(strong ? 0.35 : 0.2))
+                .foregroundColor(.white)
+                .cornerRadius(14)
+        }
+    }
+
+    @ViewBuilder private func card(_ plan: MealPlan, state: PlanState, settings: PlanSettings, closedLoop: Bool) -> some View {
+        let lines = PlanEngine.lines(plan, state: state, bg: nil, settings)
+        let failed = plan.failedUnits ?? 0
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("\(plan.name), \(Self.clock.string(from: plan.mealAt))")
+                    .font(.subheadline).fontWeight(.semibold).foregroundColor(.white)
+                Spacer()
+                Text("\(Int(plan.typedCarbs.rounded())) g").font(.caption).foregroundColor(.white.opacity(0.85))
+            }
+            if failed > 0 {
+                Text(String(format: "The pod did not confirm %.2f U. Not retried.", failed))
+                    .font(.caption).fontWeight(.semibold).foregroundColor(.white)
+            }
+            if state.pause != nil, let line = PlanEngine.pauseLine(state, settings) {
+                Text(line).font(.caption).foregroundColor(.white.opacity(0.95))
+            } else if let now = lines.now {
+                Text("Now: " + now).font(.caption).foregroundColor(.white.opacity(0.95))
+                if plan.firstReleaseAt == nil {
+                    Text("Automatic boluses off until it goes or glucose is \(Int(settings.smbBackAt)).")
+                        .font(.caption2).foregroundColor(.white.opacity(0.8))
+                }
+            }
+            if plan.endNotice {
+                Text("Ended, still high. Not all covered.").font(.caption).fontWeight(.semibold).foregroundColor(.white)
+            } else if let next = lines.next {
+                Text("Next: " + next).font(.caption).foregroundColor(.white.opacity(0.95))
+            }
+            if !closedLoop {
+                Text("Loop open: nothing is sent by itself.").font(.caption2).foregroundColor(.white.opacity(0.8))
+            }
+            Text(lines.end).font(.caption2).foregroundColor(.white.opacity(0.8))
+            HStack(spacing: 8) {
+                if plan.waitingUnits > 0 || failed > 0 {
+                    button(String(format: "Give %.2f U now", plan.waitingUnits + failed), strong: true) { askingKind = "give"; asking = plan.id }
+                }
+                if plan.endNotice {
+                    button("Add \(settings.roundPortions) x \(Int(settings.roundGrams)) g", strong: true) {
+                        PlanStore.shared.mutate { PlanEngine.addRound(&$0, plan: plan.id, at: Date(), settings) }
+                        record("roundAdded", plan); round += 1
+                    }
+                    button("Extend") {
+                        PlanStore.shared.mutate { PlanEngine.extend(&$0, plan: plan.id, at: Date(), settings) }
+                        record("extended", plan); round += 1
+                    }
+                    button("Leave it") {
+                        PlanStore.shared.mutate { PlanEngine.finish(&$0, plan: plan.id, at: Date()) }
+                        record("left", plan); round += 1
+                    }
+                } else {
+                    if let n = plan.nextPortion, !closedLoop || Date() >= plan.portions[n].due {
+                        button("Enter \(Int(plan.portions[n].grams)) g") { enter(plan) }
+                    }
+                    button("Cancel meal") { askingKind = "cancel"; asking = plan.id }
+                }
+                Spacer()
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background((failed > 0 ? Color.red : (state.pause != nil ? Color.orange : Color.insulin)).opacity(0.9))
+        .cornerRadius(12)
+        .padding(.horizontal, 12)
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let version = round
+            let state = PlanStore.shared.snapshot
+            let settings = PlanConfig.settings
+            let closedLoop = resolver.resolve(SettingsManager.self)?.settings.closedLoop ?? true
+            let running = state.plans.filter { $0.finishedAt == nil }.sorted { $0.loggedAt < $1.loggedAt }
+            VStack(spacing: 6) {
+                ForEach(running) { plan in
+                    card(plan, state: state, settings: settings, closedLoop: closedLoop)
+                }
+            }
+            .tag(version)
+            .confirmationDialog(
+                askingKind == "give" ? "Give the waiting bolus now?" : "Cancel this meal's waiting bolus and later carbs?",
+                isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                titleVisibility: .visible
+            ) {
+                if let id = asking, let plan = running.first(where: { $0.id == id }) {
+                    if askingKind == "give" {
+                        Button("Give it now") { give(plan) }
+                    } else {
+                        Button("Cancel the meal: give and enter nothing more", role: .destructive) {
+                            PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: plan.id, at: Date()) }
+                            record("cancelled", plan); round += 1
+                        }
+                    }
+                }
+                Button("Keep it", role: .cancel) {}
             }
         }
     }

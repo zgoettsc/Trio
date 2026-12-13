@@ -55,12 +55,28 @@ struct MealsRescueView: BaseView {
     @ObservedObject var state: Settings.StateModel
     /// The photo carb settings page is opened from here directly, so its model is kept here.
     @StateObject private var photoState = AIInsightsConfig.StateModel()
+    /// Unified meal plan on: the pages it replaces are not listed.
+    @AppStorage(PlanConfig.enabledKey) private var planEnabled: Bool = false
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(AppState.self) var appState
 
     var body: some View {
         Form {
+            Section(
+                header: Text("Unified dosing"),
+                content: {
+                    NavigationLink(destination: PlanSettingsView(resolver: resolver)) {
+                        SettingsMenuRow(
+                            title: "Meals and Dosing",
+                            detail: planEnabled ? "On: one plan per meal, every number here" : "Off: the earlier systems are running",
+                            mark: .mine
+                        )
+                    }
+                }
+            )
+            .listRowBackground(Color.chart)
+
             Section(
                 header: Text("Bolusing for Food"),
                 content: {
@@ -84,8 +100,10 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: MealPresetsSettingsView()) {
                         SettingsMenuRow(title: "Meal Presets", detail: "A dosing profile per named meal, starred onto the watch", mark: .mine)
                     }
-                    NavigationLink(destination: RescueHoldSettingsView()) {
-                        SettingsMenuRow(title: "Rescue Hold", detail: "No automatic boluses for a while after rescue carbs", mark: .mine)
+                    if !planEnabled {
+                        NavigationLink(destination: RescueHoldSettingsView()) {
+                            SettingsMenuRow(title: "Rescue Hold", detail: "No automatic boluses for a while after rescue carbs", mark: .mine)
+                        }
                     }
                 }
             )
@@ -97,8 +115,10 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: MealPlanSettingsView(resolver: resolver, part: .meals)) {
                         SettingsMenuRow(title: "Meal Sizes and Slow Meals", detail: "Carbs per size, carbs and a bolus offered, later portions", mark: .mine)
                     }
-                    NavigationLink(destination: HeldBolusSettingsView()) {
-                        SettingsMenuRow(title: "Staged Hold", detail: "A meal bolus waits for the rise, in two parts", mark: .mine)
+                    if !planEnabled {
+                        NavigationLink(destination: HeldBolusSettingsView()) {
+                            SettingsMenuRow(title: "Staged Hold", detail: "A meal bolus waits for the rise, in two parts", mark: .mine)
+                        }
                     }
                     NavigationLink(destination: LowGuardSettingsView()) {
                         SettingsMenuRow(title: "Low Guards", detail: "Stale carbs, falling into a meal, old carbs written off", mark: .mine)
@@ -109,11 +129,13 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: MealPlanSettingsView(resolver: resolver, part: .watch)) {
                         SettingsMenuRow(title: "Bolus on the Watch", detail: "How to confirm on the watch, bolus check", mark: .mine)
                     }
-                    NavigationLink(destination: EatingModeTuningView()) {
-                        SettingsMenuRow(title: "Eating Mode Tuning", detail: "Meal detection", mark: .mine)
-                    }
-                    NavigationLink(destination: MealClassifierRulesView()) {
-                        SettingsMenuRow(title: "Classification Rules", detail: "Meal detection", mark: .mine)
+                    if !planEnabled {
+                        NavigationLink(destination: EatingModeTuningView()) {
+                            SettingsMenuRow(title: "Eating Mode Tuning", detail: "Meal detection", mark: .mine)
+                        }
+                        NavigationLink(destination: MealClassifierRulesView()) {
+                            SettingsMenuRow(title: "Classification Rules", detail: "Meal detection", mark: .mine)
+                        }
                     }
                     SettingsMenuRow(title: "Physio Testing", detail: "Absorption tests and their results", mark: .mine)
                         .navigationLink(to: .physioTesting, from: self)
@@ -131,6 +153,192 @@ struct MealsRescueView: BaseView {
         }
         .navigationTitle("Meals and Rescue")
         .navigationBarTitleDisplayMode(.automatic)
+    }
+}
+
+/// Settings > Meals and Rescue > Meals and Dosing: the unified meal plan (2026-12-13).
+/// One page: the master switch, and every number of every rule. The rows are built from
+/// PlanConfig's tables, so a number added there appears here.
+struct PlanSettingsView: View {
+    let resolver: Resolver
+    @AppStorage(PlanConfig.enabledKey) private var enabled: Bool = false
+    @AppStorage(PlanConfig.compareBlockDaysKey) private var blockDays: Int = 0
+    /// Bumped after every change so the rows re-read their values.
+    @State private var version = 0
+    @State private var askReset = false
+
+    private static let switchFor: [String: String] = [
+        "Waits for the rise": "wait", "Later carbs": "later", "Sooner": "sooner",
+        "After the scheduled portions": "after", "At the end time": "end", "Pause after a low or rescue": "pause"
+    ]
+
+    private func show(_ value: Double, _ n: PlanNumber) -> String {
+        let text: String
+        if n.key == "longNowShare" { text = "\(Int((value * 100).rounded()))%" }
+        else if value == value.rounded() { text = "\(Int(value))" }
+        else { text = String(format: "%.1f", value) }
+        return n.unit.isEmpty ? text : "\(text) \(n.unit)"
+    }
+
+    /// Switching the unified plan on or off: nothing from the other side is left waiting.
+    private func switched(_ on: Bool) {
+        let telemetry = resolver.resolve(AlgorithmTelemetryManager.self)
+        if on {
+            // The earlier engines stop being stepped: cancel what they still hold, so no bolus or
+            // carbs are left on a list nobody reads.
+            if let event = HeldBolusStore.shared.cancel(source: "unified plan switched on") { telemetry?.logEvent(event) }
+            if let event = MealPlanShadow.shared.cancelPending(source: "unified plan switched on") { telemetry?.logEvent(event) }
+            // Tough Meal and Eating Mode are removed: clear any stored start, and phantom carbs.
+            if let manager = resolver.resolve(SettingsManager.self) {
+                var s = manager.settings
+                s.toughMealActivationDate = nil
+                s.mealWindowActivationDate = nil
+                s.mealWindowPhantomCOB = false
+                manager.settings = s
+            }
+        } else {
+            // The unified list stops being stepped: end its plans, so nothing waits unseen.
+            let now = Date()
+            PlanStore.shared.mutate { st in
+                for k in st.plans.indices where st.plans[k].finishedAt == nil {
+                    st.plans[k].waitingUnits = 0
+                    st.plans[k].finishedAt = now
+                }
+                st.pause = nil
+                st.smbOff = false
+                st.smbOffWhy = ""
+            }
+        }
+        telemetry?.logEvent(AlgorithmTelemetryEvent(
+            kind: .plan, timestamp: Date(), windowId: nil,
+            payload: ["action": .string(on ? "switchedOn" : "switchedOff"), "plan": .string(""), "meal": .string("")]
+        ))
+    }
+
+    @ViewBuilder private func group(_ name: String, _ settings: PlanSettings) -> some View {
+        Section(header: Text(name)) {
+            if let sw = Self.switchFor[name] {
+                Picker(
+                    "This rule",
+                    selection: Binding<String>(
+                        get: { PlanConfig.mode(sw) },
+                        set: { PlanConfig.setMode(sw, $0); version += 1 }
+                    )
+                ) {
+                    Text("On").tag("on")
+                    Text("Off").tag("off")
+                    Text("Compare").tag("compare")
+                }
+                .pickerStyle(.segmented)
+            }
+            ForEach(PlanConfig.numbers.filter { $0.group == name }, id: \.key) { n in
+                Stepper(
+                    value: Binding<Double>(
+                        get: { PlanConfig.settings[keyPath: n.path] },
+                        set: { PlanConfig.set(n.key, to: ($0 / n.step).rounded() * n.step); version += 1 }
+                    ),
+                    in: n.range,
+                    step: n.step
+                ) {
+                    HStack {
+                        Text(n.label)
+                        Spacer()
+                        Text(show(settings[keyPath: n.path], n)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ForEach(PlanConfig.counts.filter { $0.group == name }, id: \.key) { c in
+                Stepper(
+                    value: Binding<Int>(
+                        get: { PlanConfig.settings[keyPath: c.path] },
+                        set: { PlanConfig.setCount(c.key, to: $0); version += 1 }
+                    ),
+                    in: c.range
+                ) {
+                    HStack {
+                        Text(c.label)
+                        Spacer()
+                        Text("\(settings[keyPath: c.path])").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ForEach(PlanConfig.flags.filter { $0.group == name }, id: \.key) { f in
+                Toggle(
+                    f.label,
+                    isOn: Binding<Bool>(
+                        get: { PlanConfig.settings[keyPath: f.path] },
+                        set: { PlanConfig.setFlag(f.key, to: $0); version += 1 }
+                    )
+                )
+            }
+            if name == "At the end time" {
+                Text("Night hours are the ones set for alerts (Notifications > Night).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .listRowBackground(Color.chart)
+    }
+
+    var body: some View {
+        let settings = PlanConfig.settings
+        Form {
+            Section(
+                footer: Text(
+                    "One plan per meal: carbs now and later on a slider, a bolus that is given at once or waits for the rise, later carbs the loop doses for, one pause after a low or rescue. On: it replaces Staged Hold, later entries, Rescue Hold, Eating Mode, Tough Meal, Reduced and Super Bolus, and fat and protein entry. Off: those run as before. Switching either way ends whatever the other side still had waiting; nothing is given by the switch itself."
+                )
+            ) {
+                Toggle(
+                    "Unified meal plan",
+                    isOn: Binding<Bool>(
+                        get: { enabled },
+                        set: { value in
+                            enabled = value
+                            switched(value)
+                            version += 1
+                        }
+                    )
+                )
+            }
+            .listRowBackground(Color.chart)
+
+            ForEach(PlanConfig.groups, id: \.self) { name in
+                group(name, settings)
+            }
+
+            Section(
+                header: Text("Compare"),
+                footer: Text(
+                    "A rule set to Compare is on for some meals and off for others; which is fixed when the meal is logged and written on its record. Blocks of 0 days means odd dates on, even dates off."
+                )
+            ) {
+                Stepper("Blocks of \(blockDays) days", value: $blockDays, in: 0 ... 28)
+                if blockDays > 0 {
+                    Button("Start the blocks today") {
+                        PlanConfig.store.set(Date(), forKey: PlanConfig.compareFromKey)
+                        version += 1
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
+
+            Section {
+                Button("Put every number back to its starting value", role: .destructive) { askReset = true }
+            }
+            .listRowBackground(Color.chart)
+        }
+        .id(version)
+        .scrollContentBackground(.hidden)
+        .navigationTitle("Meals and Dosing")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Put every number back?", isPresented: $askReset, titleVisibility: .visible) {
+            Button("Put them back", role: .destructive) {
+                PlanConfig.store.removeObject(forKey: PlanConfig.numbersKey)
+                PlanConfig.store.removeObject(forKey: PlanConfig.countsKey)
+                for f in PlanConfig.flags { PlanConfig.store.removeObject(forKey: "Plan.flag.\(f.key)") }
+                version += 1
+            }
+            Button("Keep them", role: .cancel) {}
+        }
     }
 }
 

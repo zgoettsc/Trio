@@ -660,6 +660,15 @@ final class OpenAPS {
                 toughMealMinutesRemaining = mealWindowMinutesRemaining
             }
 
+            // Unified meal plan (2026-12-13): Tough Meal and Eating Mode are removed. Their flags are
+            // always sent as off, whatever start time is still stored, so no boost acts unseen.
+            if PlanConfig.enabled {
+                toughMealActive = false
+                toughMealMinutesRemaining = 0
+                mealWindowActive = false
+                mealWindowMinutesRemaining = 0
+            }
+
             // Prepare Trio's custom oref variables
             let trioCustomOrefVariablesData = TrioCustomOrefVariables(
                 average_total_data: currentTDD > 0 ? averageTDDLastTenDays : 0,
@@ -696,13 +705,13 @@ final class OpenAPS {
                 mealWindowSMBRatioValue: trioSettings.mealWindowSMBRatioValue,
                 mealWindowRelaxRisingGuard: trioSettings.mealWindowRelaxRisingGuard,
                 mealWindowAdditiveFloor: trioSettings.mealWindowAdditiveFloor,
-                mealWindowForceUAM: trioSettings.mealWindowForceUAM,
-                mealWindowPhantomCOB: trioSettings.mealWindowPhantomCOB,
+                mealWindowForceUAM: PlanConfig.enabled ? false : trioSettings.mealWindowForceUAM,
+                mealWindowPhantomCOB: PlanConfig.enabled ? false : trioSettings.mealWindowPhantomCOB,
                 mealWindowPhantomCOBGrams: trioSettings.mealWindowPhantomCOBGrams,
                 mealWindowSMBMinutesMultiplier: trioSettings.mealWindowSMBMinutesMultiplier,
                 mealWindowToughMealCapPercent: trioSettings.mealWindowToughMealCapPercent,
                 mealWindowCOBDecayMultiplier: trioSettings.mealWindowCOBDecayMultiplier,
-                mealWindowAutoPhantomCOBLevel: trioSettings.mealWindowAutoPhantomCOBEnabled
+                mealWindowAutoPhantomCOBLevel: !PlanConfig.enabled && trioSettings.mealWindowAutoPhantomCOBEnabled
                     ? trioSettings.mealWindowAutoPhantomCOBInjectedGrams
                     : 0
             )

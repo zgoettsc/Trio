@@ -36,6 +36,9 @@ extension Treatments {
         @State private var tab: TreatmentTab = .meal
         /// The Meal flow's step: 1 what, 2 how much, 3 the dose. One question per screen.
         @State private var mealStep = 1
+        /// The slider's value while it is being dragged (the forecast is redone when it is let go).
+        @State private var planShareDraft: Double?
+        @State private var planScheduleOpen = false
         @State private var mealSearch = ""
         /// The judge's proposal being explained ("Why?").
         @State private var judgeWhy: JudgeProposal?
@@ -392,7 +395,7 @@ extension Treatments {
 
         @ViewBuilder private var doseBanners: some View {
             // Tough Meal auto-suggestion banner
-            if state.toughMeals, state.toughMealAutoSuggested, !state.useToughMeal {
+            if state.toughMeals, !state.planOn, state.toughMealAutoSuggested, !state.useToughMeal {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
@@ -453,7 +456,8 @@ extension Treatments {
                 .padding(.vertical, 4)
             }
 
-            if state.fattyMeals || state.sweetMeals || state.toughMeals {
+            // Unified meal plan: Reduced Bolus, Super Bolus and Tough Meal are removed.
+            if !state.planOn, state.fattyMeals || state.sweetMeals || state.toughMeals {
                 HStack(spacing: 10) {
                     if state.fattyMeals {
                         Toggle(isOn: $state.useFattyMealCorrectionFactor) {
@@ -623,7 +627,7 @@ extension Treatments {
                             Section {
                             carbsTextField()
 
-                            if state.useFPUconversion {
+                            if state.useFPUconversion, !state.planOn {
                                 proteinAndFat()
 
                                 if showFatProteinOrderBanner {
@@ -928,6 +932,12 @@ extension Treatments {
             return Section {
                 if state.canHoldBolus, !shouldDisplayBolusProgress {
                     holdRow
+                        .listRowBackground(Color.chart)
+                }
+                if state.planOn, state.planActive, tab == .meal, state.amount > 0, state.carbs > 0, !state.externalInsulin,
+                   !shouldDisplayBolusProgress
+                {
+                    planWaitRow
                         .listRowBackground(Color.chart)
                 }
                 if shouldDisplayBolusProgress {
@@ -1525,6 +1535,7 @@ extension Treatments {
             state.ateSize = nil
             state.ateSpeed = nil
             state.atePresetId = meal.id
+            state.planFilledFor = nil
             newMealMode = false
             mealSearch = ""
             // Always stops at "how much": the portion, the carbs this time, the time and the later
@@ -1551,6 +1562,7 @@ extension Treatments {
             state.ateStrategyOnce = nil
             state.atePresetId = nil
             state.ateNewName = String(name.prefix(MealPreset.nameLimit))
+            state.planFilledFor = nil
             newMealMode = true
             mealSearch = ""
             mealStep = 2
@@ -1581,6 +1593,189 @@ extension Treatments {
         }
 
         /// The top of the page: where you are in the Meal flow, or the way back to it.
+        // MARK: - Unified meal plan: step 2 and the wait switch (2026-12-13)
+
+        private func planQuick(_ label: String, _ delta: Decimal) -> some View {
+            Button {
+                Task { await state.planSetTotal(state.planTotal + delta) }
+            } label: {
+                Text(label)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Color(.tertiarySystemFill))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.borderless)
+        }
+
+        private func planSize(_ name: String, _ grams: Int) -> some View {
+            Button {
+                Task { await state.planSetTotal(Decimal(grams)) }
+            } label: {
+                VStack(spacing: 1) {
+                    Text(name).font(.subheadline.weight(.semibold))
+                    Text("\(grams) g").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color(.tertiarySystemFill))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.borderless)
+        }
+
+        /// Step 2 of the unified meal plan: carbs in all, the Now and Later slider, the Long tick, the later schedule.
+        @ViewBuilder private var planEntrySection: some View {
+            let sizes = MealPlanConfig.current
+            let total = Double(truncating: state.planTotal as NSNumber)
+            let share = planShareDraft ?? state.planShare
+            let nowGrams = planShareDraft == nil ? Int(truncating: state.carbs as NSNumber) : Int((total * share).rounded())
+            let laterGrams = max(0, Int(total.rounded()) - nowGrams)
+            Section(header: Text("Carbs in all")) {
+                VStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        planQuick("\u{2212}10", -10)
+                        planQuick("\u{2212}5", -5)
+                        HStack(spacing: 4) {
+                            TextField(
+                                "0",
+                                value: Binding<Decimal>(
+                                    get: { state.planTotal },
+                                    set: { value in Task { await state.planSetTotal(value) } }
+                                ),
+                                format: .number
+                            )
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.center)
+                            .font(.title2.weight(.bold))
+                            .focused($ateNameFocused)
+                            Text("g").foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange, lineWidth: 1))
+                        planQuick("+5", 5)
+                        planQuick("+10", 10)
+                    }
+                    HStack(spacing: 8) {
+                        planSize("Small", sizes.gramsSmall)
+                        planSize("Medium", sizes.gramsMedium)
+                        planSize("Large", sizes.gramsLarge)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .listRowBackground(Color.chart)
+
+            Section(header: Text("Now and later"), footer: Text("What you type is what is entered: nothing is added.")) {
+                VStack(spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Now").font(.caption).foregroundStyle(.secondary)
+                            Text("\(nowGrams) g").font(.title3.weight(.bold))
+                                + Text("  \(Int((share * 100).rounded()))%").font(.subheadline).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("Later").font(.caption).foregroundStyle(.secondary)
+                            Text("\(laterGrams) g").font(.title3.weight(.bold))
+                        }
+                    }
+                    Slider(
+                        value: Binding<Double>(get: { planShareDraft ?? state.planShare }, set: { planShareDraft = $0 }),
+                        in: 0 ... 1,
+                        step: 0.05,
+                        onEditingChanged: { editing in
+                            guard !editing, let value = planShareDraft else { return }
+                            Task {
+                                await state.planSetShare(value)
+                                planShareDraft = nil
+                            }
+                        }
+                    )
+                    HStack {
+                        Text("All later: slowest").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("All now: fastest").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+                Toggle(isOn: Binding<Bool>(get: { state.planLong }, set: { value in Task { await state.planSetLong(value) } })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Long meal")
+                        Text(planLongWords).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
+
+            let later = state.planLater
+            if !later.isEmpty {
+                Section(header: Text("Later schedule"), footer: Text(planScheduleWords)) {
+                    ForEach(Array(later.enumerated()), id: \.offset) { _, entry in
+                        HStack {
+                            Text("\(Int(entry.grams.rounded())) g")
+                            Spacer()
+                            Text(laterClock(entry.minutes)).foregroundStyle(.secondary)
+                        }
+                    }
+                    DisclosureGroup("Change the schedule", isExpanded: $planScheduleOpen) {
+                        Stepper("Portions: \(max(1, state.planCount))", value: $state.planCount, in: 1 ... 10)
+                        Stepper("First after: \(state.planFirst) min", value: $state.planFirst, in: 0 ... 240, step: 15)
+                        Stepper("Then every: \(state.planGap) min", value: $state.planGap, in: 15 ... 120, step: 5)
+                    }
+                }
+                .listRowBackground(Color.chart)
+            }
+        }
+
+        private var planLongWords: String {
+            let s = PlanConfig.settings
+            return "Like Indian or pasta. Later carbs wait under \(Int(s.longLine)), none early in the first \(Int(s.longSoonerNotBeforeMinutes)) minutes, ends after \(Self.planHours(s.longHours)) h."
+        }
+
+        private static func planHours(_ value: Double) -> String {
+            value == value.rounded() ? "\(Int(value))" : String(format: "%.1f", value)
+        }
+
+        private var planScheduleWords: String {
+            let s = PlanConfig.settings
+            let line = Int(state.planLong ? s.longLine : s.laterLine)
+            let hours = Self.planHours(state.planLong ? s.longHours : s.planHours)
+            return "Each goes in at its time if glucose is \(line) or more and not falling. Early if rising fast or stuck at \(Int(s.stuckLevel)). After these, more go in only at \(Int(s.afterLevel)) or more. Ends after \(hours) h."
+        }
+
+        /// Step 3 of the unified meal plan: give the Now bolus at once, or let it wait for the rise.
+        @ViewBuilder private var planWaitRow: some View {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker(
+                    "Now bolus",
+                    selection: Binding<Bool>(
+                        get: { state.planWait },
+                        set: { value in
+                            state.planWait = value
+                            state.planWaitTouched = true
+                        }
+                    )
+                ) {
+                    Text("Give now").tag(false)
+                    Text("Wait for the rise").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text(planWaitWords)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
+        private var planWaitWords: String {
+            let s = PlanConfig.settings
+            guard state.planWait else {
+                return state.planWaitWhy.isEmpty ? "Given now." : "Given now (you switched it; it would wait because \(state.planWaitWhy))."
+            }
+            let why = state.planWaitWhy.isEmpty ? "you switched it on" : state.planWaitWhy
+            return "Waits for the rise: \(why). Goes at \(Int(s.goRisingAt)) rising, or after \(Int(s.clockMinutes)) minutes if \(Int(s.clockLevel)) or more. Less if less is called for; the rest keeps waiting. No automatic boluses until it goes or glucose is \(Int(s.smbBackAt)). A low or rescue pauses it; nothing is dropped."
+        }
+
         @ViewBuilder private var stepHeader: some View {
             Section {
                 HStack(spacing: 10) {
@@ -1625,13 +1820,22 @@ extension Treatments {
             if mealStep == 1 {
                 stepWhat
             } else if mealStep == 2 {
-                judgeCard
-                mealSection
-                strategyRow
-                newMealDosingRow
-                stepLater
-                Section { timeRow }.listRowBackground(Color.chart)
-                stepNext
+                if state.planOn {
+                    // Unified meal plan: carbs in all, the Now and Later slider, the Long tick, the schedule.
+                    judgeCard
+                    mealSection
+                    planEntrySection
+                    Section { timeRow }.listRowBackground(Color.chart)
+                    stepNext
+                } else {
+                    judgeCard
+                    mealSection
+                    strategyRow
+                    newMealDosingRow
+                    stepLater
+                    Section { timeRow }.listRowBackground(Color.chart)
+                    stepNext
+                }
             } else {
                 stepSummary
             }
@@ -1736,7 +1940,8 @@ extension Treatments {
 
         /// The carbs that will be entered later for this meal, each with its clock time.
         private var laterEntries: [(grams: Double, minutes: Int)] {
-            (state.atePresetSplit ?? state.slowMealSplit)?.later ?? []
+            if state.planOn { return state.planLater }
+            return (state.atePresetSplit ?? state.slowMealSplit)?.later ?? []
         }
 
         private static let clockFormatter: DateFormatter = {
@@ -1764,7 +1969,8 @@ extension Treatments {
 
         /// Nothing to dose yet: no saved meal, no size, no carbs.
         private var stepNothingChosen: Bool {
-            state.carbs == 0 && state.atePresetId == nil && state.ateSize == nil
+            if state.planOn, state.planTotal > 0 { return false }
+            return state.carbs == 0 && state.atePresetId == nil && state.ateSize == nil
         }
 
         /// Step 2: the later carb entries, listed.
@@ -1804,7 +2010,7 @@ extension Treatments {
                 .listRowBackground(stepNothingChosen ? Color(.systemGray) : Color(.systemBlue))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 // A new meal can be set up ahead of time: saved with these numbers, nothing logged.
-                if presetsOn, state.atePresetId == nil, newMealMode {
+                if presetsOn, state.atePresetId == nil, newMealMode, !state.planOn {
                     let ready = state.carbs > 0 && !state.ateNewName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button {
                         guard let name = state.saveNewMealForLater() else { return }
@@ -1821,7 +2027,7 @@ extension Treatments {
                     .disabled(!ready)
                 }
             } footer: {
-                if presetsOn, state.atePresetId == nil, newMealMode {
+                if presetsOn, state.atePresetId == nil, newMealMode, !state.planOn {
                     Text("\u{201C}Save for later\u{201D} keeps the meal with these numbers: no carbs, no insulin, nothing in History. It needs a name and a size.")
                 }
             }
@@ -1858,7 +2064,9 @@ extension Treatments {
                 VStack(alignment: .leading, spacing: 10) {
                     if let preset = state.atePreset {
                         chosenMealLine(preset)
-                        ateChipRow(["smaller", "usual", "bigger"], selection: $state.atePortion)
+                        if !state.planOn {
+                            ateChipRow(["smaller", "usual", "bigger"], selection: $state.atePortion)
+                        }
                     } else if !presetsOn || newMealMode {
                         Button {
                             openPhoto()
@@ -1893,8 +2101,10 @@ extension Treatments {
                             }
                             .buttonStyle(.borderless)
                         }
-                        ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
-                        ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                        if !state.planOn {
+                            ateChipRow(["small", "medium", "large"], selection: $state.ateSize)
+                            ateChipRow(["fast", "normal", "slow"], selection: $state.ateSpeed)
+                        }
                         if presetsOn {
                             HStack {
                                 TextField("Name it to save it (optional)", text: $state.ateNewName)
@@ -1911,10 +2121,12 @@ extension Treatments {
                             }
                         }
                     }
-                    Text(ateSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ateNudgeRow
+                    if !state.planOn {
+                        Text(ateSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ateNudgeRow
+                    }
                 }
                 .padding(.vertical, 4)
                 .onChange(of: state.ateSize) { _, _ in ateNameFocused = false }

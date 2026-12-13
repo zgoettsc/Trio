@@ -102,6 +102,10 @@ import Foundation
         actualFat: Decimal?,
         actualProtein: Decimal?
     ) async throws -> String {
+        // Unified meal plan (2026-12-13): Eating Mode is removed; the shortcut starts nothing.
+        guard !PlanConfig.enabled else {
+            return "Eating Mode has been removed. Log the meal in Trio instead."
+        }
         var s = settingsManager.settings
         let now = Date()
         let windowId = UUID().uuidString

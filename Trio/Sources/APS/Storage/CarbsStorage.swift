@@ -330,6 +330,9 @@ final class BaseCarbsStorage: CarbsStorage, Injectable {
     }
 
     private func saveCarbEquivalents(entries: [CarbsEntry], areFetchedFromRemote: Bool) async {
+        // Unified meal plan (2026-12-13): fat and protein are no longer turned into later carbs,
+        // from any route (meal screen, Rescue sheet, History, shortcuts, remote).
+        guard !PlanConfig.enabled else { return }
         guard let lastEntry = entries.last else { return }
 
         if let fat = lastEntry.fat, let protein = lastEntry.protein, fat > 0 || protein > 0 {

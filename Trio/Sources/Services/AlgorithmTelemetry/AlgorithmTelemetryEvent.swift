@@ -2799,7 +2799,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (95 rule tests). Keep the two copies identical.
+// OpenDose engine/ (103 rule tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2830,6 +2830,7 @@ public struct PlanSettings: Codable, Equatable {
     public var maxPortion = 20.0
     public var minGapMinutes = 30.0
     public var laterLimit = 120.0
+    public var longLaterLimit = 120.0
     public var planHours = 5.0
     public var longHours = 8.0
     public var defaultPortions = 3
@@ -2854,6 +2855,7 @@ public struct PlanSettings: Codable, Equatable {
     public var roundGrams = 15.0
     public var roundHours = 2.0
     public var nightAuto = true
+    public var roundOutsideLimit = true
     // pause
     public var lowBG = 70.0
     public var pauseMinMinutes = 30.0
@@ -2995,6 +2997,9 @@ public struct PlanTrend: Equatable {
 public enum PlanEngine {
     static func minutes(_ a: Date, _ b: Date) -> Double { b.timeIntervalSince(a) / 60 }
 
+    /// Most later carbs for this meal: Long meals have their own limit.
+    public static func limit(_ p: MealPlan, _ s: PlanSettings) -> Double { p.long ? s.longLaterLimit : s.laterLimit }
+
     static func value(_ readings: [PlanReading], minutesBefore m: Double, of ref: Date, tolerance: Double = 4) -> Double? {
         var best: (Double, Double)?
         for r in readings {
@@ -3038,8 +3043,8 @@ public enum PlanEngine {
     }
 
     /// Portions for the Later carbs: never more than maxPortion each; more carbs become more portions.
-    public static func portions(later: Double, count: Int, firstAfterMinutes: Double, gapMinutes: Double, from mealAt: Date, _ s: PlanSettings) -> [PlanPortion] {
-        let total = min(max(0, later.rounded()), s.laterLimit)
+    public static func portions(later: Double, count: Int, firstAfterMinutes: Double, gapMinutes: Double, from mealAt: Date, long: Bool = false, _ s: PlanSettings) -> [PlanPortion] {
+        let total = min(max(0, later.rounded()), long ? s.longLaterLimit : s.laterLimit)
         guard total >= 1 else { return [] }
         let n = max(max(1, count), Int((total / s.maxPortion).rounded(.up)))
         let each = (total / Double(n)).rounded(.down)
@@ -3090,7 +3095,8 @@ public enum PlanEngine {
         guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
         var p = state.plans[k]
         let step = s.roundHours * 60 / Double(max(1, s.roundPortions))
-        for j in 0 ..< s.roundPortions where p.laterPlanned + p.extraGrams + s.roundGrams <= s.laterLimit {
+        // The one end-of-plan round may sit outside the limit on later carbs (a setting).
+        for j in 0 ..< s.roundPortions where s.roundOutsideLimit || p.laterPlanned + p.extraGrams + s.roundGrams <= limit(p, s) {
             var q = PlanPortion(grams: s.roundGrams, due: now.addingTimeInterval(Double(j) * step * 60)); q.round = true
             p.portions.append(q)
         }
@@ -3103,6 +3109,30 @@ public enum PlanEngine {
         guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
         state.plans[k].endAt = max(state.plans[k].endAt, now).addingTimeInterval(s.roundHours * 3600)
         state.plans[k].endNotice = false; state.plans[k].finishedAt = nil; state.plans[k].roundAdded = true
+    }
+
+    /// His "Enter now" button: the next portion is marked entered. Returns its grams (the app stores the carbs).
+    public static func enterNext(_ state: inout PlanState, plan id: String, at now: Date) -> Double? {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }), let n = state.plans[k].nextPortion else { return nil }
+        state.plans[k].portions[n].enteredAt = now
+        state.plans[k].lastEntryAt = now
+        state.lastPortionAt = now
+        return state.plans[k].portions[n].grams
+    }
+
+    /// "Leave it" after the end-of-plan notice, or leftovers let go: the plan is finished.
+    public static func finish(_ state: inout PlanState, plan id: String, at now: Date) {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
+        state.plans[k].endNotice = false
+        state.plans[k].waitingUnits = 0
+        state.plans[k].finishedAt = now
+    }
+
+    /// One line for the card while a pause is on.
+    public static func pauseLine(_ state: PlanState, _ s: PlanSettings, tz: TimeZone = .current) -> String? {
+        guard let p = state.pause else { return nil }
+        if p.alertOnly { return "Paused by a low alert since \(clock(p.start, tz)). Resumes \(Int(s.alertClearMinutes)) minutes after it clears. Nothing dropped." }
+        return "Paused after \(p.why == "rescue" ? "rescue carbs" : "a low") \(clock(p.lastTrigger, tz)). Resumes at \(Int(s.resumeHigh)), or \(clock(p.lastTrigger.addingTimeInterval(s.resumeAfterMinutes * 60), tz)) at \(Int(s.resumeLevel)). Nothing dropped."
     }
 
     public static func makeLong(_ state: inout PlanState, plan id: String, _ s: PlanSettings) {
@@ -3283,7 +3313,7 @@ public enum PlanEngine {
                     out.append(.log(plan: p.id, what: "dueLoopOpen", detail: "\(Int(p.portions[n].grams)) g"))
                 }
             } else if p.switches.after, t.bg >= s.afterLevel, t.steadyOrUp,
-                      p.laterPlanned + p.extraGrams + s.afterGrams <= s.laterLimit,
+                      p.laterPlanned + p.extraGrams + s.afterGrams <= limit(p, s),
                       p.lastEntryAt.map({ minutes($0, now) >= (stuck ? s.minGapMinutes : s.afterGapMinutes) }) ?? true {
                 if i.closedLoop {
                     p.extraGrams += s.afterGrams
@@ -3353,6 +3383,13 @@ public struct PlanNumber {
     public let step: Double
 }
 
+public struct PlanFlag {
+    public let key: String
+    public let group: String
+    public let label: String
+    public let path: WritableKeyPath<PlanSettings, Bool>
+}
+
 public struct PlanCount {
     public let key: String
     public let group: String
@@ -3366,7 +3403,6 @@ public enum PlanConfig {
     public static let enabledKey = "Plan.enabled"
     public static let numbersKey = "Plan.numbers"
     public static let countsKey = "Plan.counts"
-    public static let nightAutoKey = "Plan.nightAuto"
     public static let compareOddKey = "Plan.compare.oddDates"
     public static let compareBlockDaysKey = "Plan.compare.blockDays"
     public static let compareFromKey = "Plan.compare.from"
@@ -3390,6 +3426,7 @@ public enum PlanConfig {
         PlanNumber(key: "maxPortion", group: "Later carbs", label: "Most per portion", unit: "g", path: \.maxPortion, range: 5 ... 40, step: 1),
         PlanNumber(key: "minGapMinutes", group: "Later carbs", label: "Least time apart", unit: "min", path: \.minGapMinutes, range: 10 ... 90, step: 5),
         PlanNumber(key: "laterLimit", group: "Later carbs", label: "Most later carbs per meal", unit: "g", path: \.laterLimit, range: 20 ... 300, step: 5),
+        PlanNumber(key: "longLaterLimit", group: "Later carbs", label: "Long meal: most later carbs", unit: "g", path: \.longLaterLimit, range: 20 ... 300, step: 5),
         PlanNumber(key: "defaultGapMinutes", group: "Later carbs", label: "Portions apart when split", unit: "min", path: \.defaultGapMinutes, range: 15 ... 120, step: 5),
         PlanNumber(key: "longFirstMinutes", group: "Later carbs", label: "Long meal: first portion after", unit: "min", path: \.longFirstMinutes, range: 30 ... 180, step: 5),
         PlanNumber(key: "longNowShare", group: "Later carbs", label: "Long meal: share now", unit: "", path: \.longNowShare, range: 0 ... 1, step: 0.05),
@@ -3423,6 +3460,11 @@ public enum PlanConfig {
         PlanCount(key: "roundPortions", group: "At the end time", label: "One round: portions", path: \.roundPortions, range: 1 ... 6)
     ]
 
+    public static let flags: [PlanFlag] = [
+        PlanFlag(key: "nightAuto", group: "At the end time", label: "At night: add one round automatically", path: \.nightAuto),
+        PlanFlag(key: "roundOutsideLimit", group: "At the end time", label: "The one round may go over the later-carbs limit", path: \.roundOutsideLimit)
+    ]
+
     /// The defaults with the user's changes applied. A number outside its limits is pulled back inside.
     public static var settings: PlanSettings {
         var s = PlanSettings()
@@ -3430,7 +3472,7 @@ public enum PlanConfig {
         for n in numbers { if let v = changed[n.key] { s[keyPath: n.path] = min(max(v, n.range.lowerBound), n.range.upperBound) } }
         let ints = store.dictionary(forKey: countsKey) as? [String: Int] ?? [:]
         for c in counts { if let v = ints[c.key] { s[keyPath: c.path] = min(max(v, c.range.lowerBound), c.range.upperBound) } }
-        if let b = store.object(forKey: nightAutoKey) as? Bool { s.nightAuto = b }
+        for f in flags { if let b = store.object(forKey: "Plan.flag.\(f.key)") as? Bool { s[keyPath: f.path] = b } }
         return s
     }
 
@@ -3439,6 +3481,8 @@ public enum PlanConfig {
         d[key] = value
         store.set(d, forKey: numbersKey)
     }
+
+    public static func setFlag(_ key: String, to value: Bool) { store.set(value, forKey: "Plan.flag.\(key)") }
 
     public static func setCount(_ key: String, to value: Int?) {
         var d = store.dictionary(forKey: countsKey) as? [String: Int] ?? [:]
@@ -3513,7 +3557,14 @@ public final class PlanStore {
         return r
     }
 
-    public func add(_ plan: MealPlan) { mutate { $0.plans.append(plan) } }
+    /// A new plan. A waiting bolus switches automatic boluses off at once (not at the next loop),
+    /// so the loop cannot dose for the meal's carbs in between.
+    public func add(_ plan: MealPlan, _ s: PlanSettings = PlanConfig.settings) {
+        mutate { st in
+            st.plans.append(plan)
+            if plan.waitingUnits > 0, (plan.startBG ?? 0) < s.smbBackAt { st.smbOff = true; st.smbOffWhy = "bolus waiting" }
+        }
+    }
     public func step(_ inputs: PlanInputs, _ s: PlanSettings) -> [PlanAction] { mutate { PlanEngine.step(&$0, inputs, s) } }
 
     public var holdsAutomaticBoluses: Bool { PlanConfig.enabled && snapshot.smbOff }
