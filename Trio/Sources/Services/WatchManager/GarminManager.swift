@@ -2029,7 +2029,9 @@ extension BaseGarminManager {
             simulatedCOB: nil,
             isBackdated: false
         )
-        let units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: result.insulinCalculated)).doubleValue)
+        // Bolus check subtracts insulin that is still waiting for a meal (unified meal plan).
+        let stillWaiting = Decimal(PlanStore.shared.waitingUnits)
+        let units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: max(0, result.insulinCalculated - stillWaiting))).doubleValue)
         let iob = -NSDecimalNumber(decimal: result.iobInsulinReduction).doubleValue
         let cob = NSDecimalNumber(decimal: result.wholeCob).doubleValue
         reply["iob"] = (iob * 100).rounded() / 100
@@ -2118,8 +2120,10 @@ extension BaseGarminManager {
         preset: MealPreset? = nil,
         portion: String = "usual"
     ) async -> [String: Any] {
+        // Unified meal plan: a size picked on the watch is entered as typed, all now, with nothing added
+        // (the older slow split added 50% to the later half). A saved meal keeps its own later carbs.
         let split = preset.map { MealPlanPolicy.split(preset: $0, portion: portion, MealPlanConfig.current) }
-            ?? MealPlanPolicy.split(size: size, speed: speed, MealPlanConfig.current)
+            ?? MealPlanPolicy.split(size: size, speed: PlanConfig.enabled ? "normal" : speed, MealPlanConfig.current)
         let later = split.later.reduce(0.0) { $0 + $1.grams }
         let made = Date()
         let mealDate = made.addingTimeInterval(TimeInterval(-minutesAgo * 60))
@@ -2147,7 +2151,9 @@ extension BaseGarminManager {
                     isBackdated: backdated
                 )
                 // Rounded to what the pump can deliver and never above the max bolus setting.
-                units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: result.insulinCalculated)).doubleValue)
+                // Unified meal plan: insulin still waiting for an earlier meal is not offered again.
+                let waitingUnits = Decimal(PlanStore.shared.waitingUnits)
+                units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: max(0, result.insulinCalculated - waitingUnits))).doubleValue)
             }
         }
         let autoLater = MealPlanConfig.autoEnabled && later > 0
@@ -2234,13 +2240,62 @@ extension BaseGarminManager {
             rescuePresetName: nil,
             tagIDs: nil
         )
+        // Unified meal plan: the same rules as the phone. The plan is made BEFORE the carbs are saved,
+        // so a bolus that waits switches automatic boluses off before the loop sees the carbs. With no
+        // fresh reading the bolus waits (it used to be given blind).
+        var planWaitsOnWatch = false
+        if PlanConfig.enabled {
+            let planSettings = PlanConfig.settings
+            let switches = PlanConfig.switches(at: now)
+            let preset = offer.presetId.flatMap { MealPresetStore.shared.find($0) }
+            let seen = PlanStore.shared.trendNow(planSettings, now: now)
+            let why: String? = bolus && offer.units > 0
+                ? PlanEngine.waitReason(
+                    trend: seen.trend, fresh: seen.fresh, paused: PlanStore.shared.paused,
+                    mealSaysWait: preset?.hold == true, on: switches.wait, planSettings
+                )
+                : nil
+            planWaitsOnWatch = why != nil
+            let long = preset?.longMeal ?? false
+            let gap = Double(preset?.portionMinutes ?? Int(planSettings.defaultGapMinutes))
+            let portions = offer.carbsLater >= 1 && switches.later
+                ? PlanEngine.portions(
+                    later: offer.carbsLater, count: max(1, preset?.portions ?? planSettings.defaultPortions),
+                    firstAfterMinutes: Double(preset?.laterStart ?? Int(planSettings.defaultGapMinutes)), gapMinutes: gap,
+                    from: offer.mealDate, long: long, planSettings
+                )
+                : []
+            if planWaitsOnWatch || !portions.isEmpty {
+                let plan = PlanEngine.makePlan(
+                    id: offer.planId, name: offer.presetName ?? "\(offer.size) meal", loggedAt: now, mealAt: offer.mealDate,
+                    typedCarbs: offer.carbsNow + offer.carbsLater, nowCarbs: offer.carbsNow, long: long,
+                    startBG: seen.fresh ? seen.trend?.bg : nil, bolusUnits: bolus ? offer.units : 0, waits: planWaitsOnWatch,
+                    waitWhy: why ?? "", waitedForFall: why?.contains("falling") == true, portions: portions, gapMinutes: gap,
+                    switches: switches, planSettings
+                )
+                PlanStore.shared.add(plan, planSettings)
+                serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+                    kind: .plan, timestamp: now, windowId: nil,
+                    payload: [
+                        "action": .string("logged"), "plan": .string(plan.id), "meal": .string(plan.name),
+                        "typedCarbs": .double(plan.typedCarbs), "nowCarbs": .double(plan.nowCarbs),
+                        "laterCarbs": .double(plan.laterPlanned), "portions": .double(Double(plan.portions.count)),
+                        "long": .bool(plan.long), "bolus": .double(plan.bolusUnits), "waits": .bool(planWaitsOnWatch),
+                        "why": .string(why ?? ""), "ateAt": .double(offer.mealDate.timeIntervalSince1970),
+                        "arm": .string(switches.arm), "source": .string("watch")
+                    ]
+                ))
+            }
+        }
         do {
             try await carbsStorage.storeCarbs([entry], areFetchedFromRemote: false)
         } catch {
             debug(.watchManager, "Garmin: meal carbs not saved - \(error.localizedDescription)")
+            // The plan made a moment ago has no carbs behind it: end it.
+            if PlanConfig.enabled { PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: offer.planId, at: Date()) } }
             return (false, "Trio could not save the carbs")
         }
-        let live = MealPlanConfig.autoEnabled && offer.carbsLater > 0
+        let live = !PlanConfig.enabled && MealPlanConfig.autoEnabled && offer.carbsLater > 0
         if live { MealPlanShadow.shared.markLive(offer.planId) }
         // How often a preset was used is shown beside its name.
         if let presetId = offer.presetId, let preset = MealPresetStore.shared.find(presetId) {
@@ -2273,10 +2328,16 @@ extension BaseGarminManager {
         )
         guard bolus else { return (true, "\(grams) g entered, no bolus") }
 
+        // Unified meal plan: the bolus is on the waiting list (made above); nothing is given now.
+        if planWaitsOnWatch {
+            AlertStatusStore.shared.noteActivity("Watch: \(grams) g, \(offer.units) U waits for the rise")
+            return (true, "\(grams) g, \(offer.units) U waits for the rise")
+        }
+
         // Staged hold (2026-12-12): a meal bolus confirmed on the watch waits for the rise by the
         // same rule as on the bolus screen. Only with a reading from the last ten minutes;
         // without one it is given as before.
-        if HeldBolusConfig.enabled, HeldBolusConfig.onWatch, offer.units > 0,
+        if !PlanConfig.enabled, HeldBolusConfig.enabled, HeldBolusConfig.onWatch, offer.units > 0,
            let seen = HeldBolusStore.shared.latest(), Date().timeIntervalSince(seen.at) <= 10 * 60
         {
             let preset = offer.presetId.flatMap { MealPresetStore.shared.find($0) }

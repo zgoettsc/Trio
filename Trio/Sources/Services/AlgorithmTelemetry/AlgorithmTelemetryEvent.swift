@@ -2799,7 +2799,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (103 rule tests). Keep the two copies identical.
+// OpenDose engine/ (106 rule tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -3545,6 +3545,19 @@ public final class PlanStore {
         if let data = store.data(forKey: PlanStore.stateKey), let s = try? JSONDecoder().decode(PlanState.self, from: data) {
             state = s
         } else { state = PlanState() }
+    }
+
+    private var lastReadings: [PlanReading] = []
+
+    /// The loop hands over the sensor readings it just read, for the watch and the card.
+    public func note(readings: [PlanReading]) { lock.lock(); lastReadings = readings; lock.unlock() }
+
+    /// The trend from the last readings the loop saw, and whether the newest is fresh.
+    public func trendNow(_ s: PlanSettings, now: Date = Date()) -> (trend: PlanTrend?, fresh: Bool) {
+        lock.lock(); let r = lastReadings; lock.unlock()
+        guard let last = r.last else { return (nil, false) }
+        let age = now.timeIntervalSince(last.at) / 60
+        return (PlanEngine.trend(r, s), age <= s.freshMinutes && age >= -1)
     }
 
     public var snapshot: PlanState { lock.lock(); defer { lock.unlock() }; return state }

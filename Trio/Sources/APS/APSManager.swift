@@ -369,6 +369,8 @@ final class BaseAPSManager: APSManager, Injectable {
             }
         }
 
+        PlanStore.shared.note(readings: readings)
+
         // The newest rescue carbs of the last four hours, entered by any route.
         let lastRescue: Date? = await privateContext.perform {
             let request = CarbEntryStored.fetchRequest()
