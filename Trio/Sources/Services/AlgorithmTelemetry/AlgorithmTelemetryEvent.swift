@@ -207,6 +207,12 @@ struct AlgorithmTelemetryLoopSample: Codable {
     // "over 50" flag. Filled in by itself when a sample is made; nil for other pumps.
     var podReservoirUnits: Double? = PodAlertInfo.reservoirUnits
     var podReservoirOver50: Bool? = PodAlertInfo.reservoirOver50 ? true : nil
+
+    // Whether Closed Loop was on when this sample was made. With it off nothing is enacted:
+    // `smbDelivered` is then nil and what the loop worked out is in `smbSuggested`, and
+    // `tempBasalRate` is a suggestion too (2026-12-13: an open-loop night read as dosing).
+    var closedLoop: Bool? = nil
+    var smbSuggested: Double? = nil
 }
 
 /// Per-meal-window outcome rollup. Written at +6h after the window closed so we

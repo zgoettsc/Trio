@@ -108,6 +108,8 @@ final class BaseAPSManager: APSManager, Injectable {
     private var lifetime = Lifetime()
 
     private var backgroundTaskID: UIBackgroundTaskIdentifier?
+    /// Closed Loop as the last loop saw it, to write a flip down when it happens.
+    private var lastClosedLoopSeen: Bool?
 
     var pumpManager: PumpManagerUI? {
         get { deviceDataManager.pumpManager }
@@ -672,7 +674,7 @@ final class BaseAPSManager: APSManager, Injectable {
         }()
         lastAutoPhantomShadow = shadow
 
-        let sample = AlgorithmTelemetryLoopSample(
+        var sample = AlgorithmTelemetryLoopSample(
             timestamp: now,
             windowId: s.mealWindowId,
             minutesSinceWindowOpen: minutesSinceOpen,
@@ -691,7 +693,8 @@ final class BaseAPSManager: APSManager, Injectable {
             eventualBG: determination?.eventualBG.map { Double($0) },
             minPredBG: determination?.minPredBG.map { Double(truncating: $0 as NSNumber) },
             insulinReq: determination?.insulinReq.map { Double(truncating: $0 as NSNumber) },
-            smbDelivered: determination?.units.map { Double(truncating: $0 as NSNumber) },
+            // Open loop: nothing is enacted, so nothing was delivered. The suggestion is kept apart below.
+            smbDelivered: s.closedLoop ? determination?.units.map { Double(truncating: $0 as NSNumber) } : nil,
             tempBasalRate: determination?.rate.map { Double(truncating: $0 as NSNumber) },
             sensitivityRatio: determination?.sensitivityRatio.map { Double(truncating: $0 as NSNumber) },
             mealWindowActive: mealWindowActive,
@@ -755,6 +758,18 @@ final class BaseAPSManager: APSManager, Injectable {
             tempTargetMinutesRemaining: adj.tempTargetMinutesRemaining,
             reason: reason
         )
+        sample.closedLoop = s.closedLoop
+        // A flip of Closed Loop is written to the record within one loop (it used to wait for
+        // the next time the app was opened, which dated a 2 am flip at 6:24 am).
+        if lastClosedLoopSeen != s.closedLoop {
+            lastClosedLoopSeen = s.closedLoop
+            DispatchQueue.main.async { [weak self] in
+                self?.algorithmTelemetryManager?.maintainDailySnapshot()
+            }
+        }
+        if !s.closedLoop {
+            sample.smbSuggested = determination?.units.map { Double(truncating: $0 as NSNumber) }
+        }
         algorithmTelemetryManager?.logLoopSample(sample)
 
         // Run the live meal classifier — may upgrade the window to Complex and

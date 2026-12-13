@@ -1337,6 +1337,46 @@ extension Treatments {
             }
         }
 
+        /// Step 2, a new meal: the way to change its dosing before the dose (2026-12-13). A saved
+        /// meal has `strategyRow` for this; a new one had nothing, so the later entries worked out
+        /// from its size and speed could not be touched, and a fast or normal meal could not be
+        /// given any. Tapping saves the meal under its name (it is saved at the dose anyway),
+        /// picks it, and opens its strategies.
+        @ViewBuilder private var newMealDosingRow: some View {
+            if presetsOn, state.atePresetId == nil, newMealMode {
+                let ready = state.carbs > 0 && !state.ateNewName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Section {
+                    Button {
+                        guard let id = state.saveNewMealToEditDosing(), let meal = MealPresetStore.shared.find(id) else { return }
+                        state.reloadAtePresets()
+                        pickMeal(meal)
+                        // The sheet hangs off the strategy row, which only appears once the meal is picked.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { strategiesFor = id }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Change the dosing for this meal").foregroundStyle(ready ? Color.primary : Color.secondary)
+                                Text("Carbs now, later entries (how many, grams, timing) at any speed, hold, long meal.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!ready)
+                } footer: {
+                    Text(
+                        ready
+                            ? "Saves the meal under its name first, with the numbers below. Nothing is logged or dosed until the dose step."
+                            : "Needs a name and a size (or carbs) first."
+                    )
+                }
+                .listRowBackground(Color.chart)
+            }
+        }
+
         // MARK: - The judge's proposal (2026-12-10)
 
         /// Puts the proposed strategy on the meal being entered. `makeDefault` also makes it what
@@ -1588,6 +1628,7 @@ extension Treatments {
                 judgeCard
                 mealSection
                 strategyRow
+                newMealDosingRow
                 stepLater
                 Section { timeRow }.listRowBackground(Color.chart)
                 stepNext

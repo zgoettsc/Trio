@@ -894,6 +894,17 @@ extension Treatments {
             return meal.name
         }
 
+        /// A new meal's dosing can be changed before it is dosed (2026-12-13): the meal is saved
+        /// under its name with what the size and speed worked out, and from there it is a saved
+        /// meal like any other, with its strategy page (carbs now, later entries at any speed,
+        /// hold, long meal). Returns the saved meal's id, or nil when it has no name or no carbs yet.
+        /// Nothing is logged or dosed here.
+        func saveNewMealToEditDosing() -> String? {
+            guard let name = saveNewMealForLater() else { return nil }
+            return MealPresetStore.shared.presets.last(where: { $0.name == name && $0.uses == 0 })?.id
+                ?? MealPresetStore.shared.presets.last(where: { $0.name == name })?.id
+        }
+
         /// A new meal that was given a name (or a photo) is saved to the list, with this meal as
         /// its first use. Its dosing is what was entered: the carbs counted now, and the later
         /// portions of a slow meal.
