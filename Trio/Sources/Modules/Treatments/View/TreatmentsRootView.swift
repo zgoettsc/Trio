@@ -589,7 +589,10 @@ extension Treatments {
                         stepHeader
 
                         if tab == .meal {
-                            mealFlow
+                            // Type-erased: this page's view type had grown so deeply nested that Swift
+                            // overflowed the main thread's stack working it out when the page opened
+                            // (crash of 2026-12-13, 2:01 pm). Erasing the meal flow cuts that depth.
+                            AnyView(mealFlow)
                         }
 
                         if tab == .carbs {
@@ -939,15 +942,7 @@ extension Treatments {
                 if state.planOn, state.planActive, tab == .meal, state.amount > 0, state.carbs > 0, !state.externalInsulin,
                    !shouldDisplayBolusProgress
                 {
-                    planWaitRow
-                        .listRowBackground(Color.chart)
-                    if state.planPodBusy {
-                        Text("The pod is busy with another bolus. Log now: this one goes as soon as the pod is free, never more than you approve here, and less if less is called for by then.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .listRowBackground(Color.chart)
-                    }
+                    planWaitBlock
                 }
                 if shouldDisplayBolusProgress {
                     bolusInProgressView
@@ -1830,26 +1825,42 @@ extension Treatments {
             .listRowInsets(EdgeInsets())
         }
 
+        /// Step 2, between the meal and the time: the unified plan's entry (carbs in all, the Now and
+        /// Later slider, the Long tick, the schedule), or the earlier rows. Type-erased to keep the
+        /// page's view type shallow (see the note in `body`).
+        private var stepTwoMiddle: AnyView {
+            if state.planOn { return AnyView(planEntrySection) }
+            return AnyView(Group {
+                strategyRow
+                newMealDosingRow
+                stepLater
+            })
+        }
+
+        /// The give or wait switch of the unified plan, with the busy-pod note. Type-erased, as above.
+        private var planWaitBlock: AnyView {
+            AnyView(Group {
+                planWaitRow
+                    .listRowBackground(Color.chart)
+                if state.planPodBusy {
+                    Text("The pod is busy with another bolus. Log now: this one goes as soon as the pod is free, never more than you approve here, and less if less is called for by then.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .listRowBackground(Color.chart)
+                }
+            })
+        }
+
         @ViewBuilder private var mealFlow: some View {
             if mealStep == 1 {
                 stepWhat
             } else if mealStep == 2 {
-                if state.planOn {
-                    // Unified meal plan: carbs in all, the Now and Later slider, the Long tick, the schedule.
-                    judgeCard
-                    mealSection
-                    planEntrySection
-                    Section { timeRow }.listRowBackground(Color.chart)
-                    stepNext
-                } else {
-                    judgeCard
-                    mealSection
-                    strategyRow
-                    newMealDosingRow
-                    stepLater
-                    Section { timeRow }.listRowBackground(Color.chart)
-                    stepNext
-                }
+                judgeCard
+                mealSection
+                stepTwoMiddle
+                Section { timeRow }.listRowBackground(Color.chart)
+                stepNext
             } else {
                 stepSummary
             }
