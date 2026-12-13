@@ -2802,7 +2802,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (118 rule tests). Keep the two copies identical.
+// OpenDose engine/ (121 rule tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2827,6 +2827,8 @@ public struct PlanSettings: Codable, Equatable {
     public var clockLevel = 110.0
     public var smbBackAt = 140.0
     public var bolusEndsMinutes = 180.0
+    /// How long a bolus waits on a busy pod before it becomes an ordinary waiting bolus.
+    public var podBusyMinutes = 15.0
     // later carbs
     public var laterLine = 110.0
     public var longLine = 140.0
@@ -3169,8 +3171,18 @@ public enum PlanEngine {
     /// Gives, now, a bolus he approved to give at once that the pod could not take because it was busy.
     /// Never more than he approved; less if less is called for by now (an automatic bolus may have gone in
     /// meanwhile). What is not called for is dropped, not kept. Not during a pause. One per call.
-    public static func releasePodBusy(_ state: inout PlanState, calledFor: Double?, maxBolus: Double, iobRoom: Double, at now: Date) -> [PlanAction] {
-        guard state.pause == nil, let called = calledFor else { return [] }
+    public static func releasePodBusy(_ state: inout PlanState, calledFor: Double?, maxBolus: Double, iobRoom: Double, fresh: Bool, at now: Date, _ s: PlanSettings) -> [PlanAction] {
+        // A pod that stays busy (suspended, being changed) is not waited on for long: after a set time
+        // the bolus becomes an ordinary waiting bolus, with the rise rules and the 3-hour end.
+        var out: [PlanAction] = []
+        for k in state.plans.indices where state.plans[k].finishedAt == nil && state.plans[k].podBusy == true
+            && minutes(state.plans[k].loggedAt, now) > s.podBusyMinutes
+        {
+            state.plans[k].podBusy = nil
+            state.plans[k].waitWhy = "the pod stayed busy"
+            out.append(.log(plan: state.plans[k].id, what: "podBusyTimedOut", detail: String(format: "%.2f U now waits for the rise", state.plans[k].waitingUnits)))
+        }
+        guard state.pause == nil, fresh, let called = calledFor else { return out }
         let order = state.plans.indices.sorted { state.plans[$0].loggedAt < state.plans[$1].loggedAt }
         for k in order where state.plans[k].finishedAt == nil && state.plans[k].podBusy == true && state.plans[k].waitingUnits > 0 {
             var p = state.plans[k]
@@ -3178,7 +3190,6 @@ public enum PlanEngine {
             let dropped = p.waitingUnits - give
             p.waitingUnits = 0
             p.podBusy = nil
-            var out: [PlanAction] = []
             if give >= 0.05 {
                 p.givenUnits += give
                 p.firstReleaseAt = now
@@ -3189,7 +3200,7 @@ public enum PlanEngine {
             state.plans[k] = p
             return out
         }
-        return []
+        return out
     }
 
     // MARK: One step per sensor reading
@@ -3257,7 +3268,7 @@ public enum PlanEngine {
         }
 
         // A bolus the pod was too busy to take goes first, on any loop, whatever the trend.
-        out += releasePodBusy(&state, calledFor: i.calledFor, maxBolus: i.maxBolus, iobRoom: i.iobRoom, at: now)
+        out += releasePodBusy(&state, calledFor: i.calledFor, maxBolus: i.maxBolus, iobRoom: i.iobRoom, fresh: isFresh, at: now, s)
         let podWaiting = state.plans.contains { $0.finishedAt == nil && $0.podBusy == true && $0.waitingUnits > 0 }
         let podReleased = out.contains { if case .bolus = $0 { return true } else { return false } }
 
@@ -3475,6 +3486,7 @@ public enum PlanConfig {
         PlanNumber(key: "clockMinutes", group: "Waits for the rise", label: "Latest: after", unit: "min", path: \.clockMinutes, range: 10 ... 120, step: 5),
         PlanNumber(key: "clockLevel", group: "Waits for the rise", label: "Latest: needs glucose at", unit: "mg/dL", path: \.clockLevel, range: 90 ... 180, step: 5),
         PlanNumber(key: "smbBackAt", group: "Waits for the rise", label: "Automatic boluses back at", unit: "mg/dL", path: \.smbBackAt, range: 110 ... 220, step: 5),
+        PlanNumber(key: "podBusyMinutes", group: "Waits for the rise", label: "A busy pod is waited on for", unit: "min", path: \.podBusyMinutes, range: 1 ... 60, step: 1),
         PlanNumber(key: "bolusEndsMinutes", group: "Waits for the rise", label: "A waiting bolus ends after", unit: "min", path: \.bolusEndsMinutes, range: 60 ... 360, step: 15),
         PlanNumber(key: "laterLine", group: "Later carbs", label: "Each portion waits under", unit: "mg/dL", path: \.laterLine, range: 80 ... 180, step: 5),
         PlanNumber(key: "longLine", group: "Later carbs", label: "Long meal: waits under", unit: "mg/dL", path: \.longLine, range: 100 ... 220, step: 5),

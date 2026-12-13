@@ -1667,7 +1667,22 @@ struct PlanCards: View {
             let manager = resolver.resolve(SettingsManager.self)
             let maxBolus = Double(truncating: (manager?.pumpSettings.maxBolus ?? 0) as NSNumber)
             let maxIOB = Double(truncating: (manager?.preferences.maxIOB ?? 0) as NSNumber)
-            let room = PlanStore.shared.lastIOB.map { max(0, maxIOB - $0) } ?? maxBolus
+            // The pump is busy with another bolus: nothing is sent and the units stay waiting.
+            if resolver.resolve(APSManager.self)?.pumpManager?.status.pumpStatus.bolusing == true {
+                AlertStatusStore.shared.noteActivity("\(plan.name): the pod is busy. Nothing given; try again in a moment.")
+                return
+            }
+            // Insulin on board is read now, from the calculator, not from an earlier pass.
+            guard let answer = await PlanStore.shared.calledForProvider?() else {
+                AlertStatusStore.shared.noteActivity("\(plan.name): Trio could not check insulin on board. Nothing given.")
+                return
+            }
+            PlanStore.shared.lastIOB = answer.iob
+            let room = max(0, maxIOB - answer.iob)
+            if room < 0.05 {
+                AlertStatusStore.shared.noteActivity("\(plan.name): at Max IOB. Nothing given.")
+                return
+            }
             let units = PlanStore.shared.mutate { st -> Double in
                 guard let k = st.plans.firstIndex(where: { $0.id == plan.id }) else { return 0 }
                 let failed = st.plans[k].failedUnits ?? 0

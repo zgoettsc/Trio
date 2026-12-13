@@ -353,11 +353,17 @@ final class BaseAPSManager: APSManager, Injectable {
 
     // MARK: - Unified meal plan (2026-12-13)
 
+    /// True while planCalledForNow runs its extra calculation (see there).
+    private var planExtraPass = false
+
     /// What the calculator calls for now, from numbers that are fresh: the loop's calculation is
     /// run first, so an automatic bolus given since the last loop is already counted as insulin
     /// on board. (Sizing a release from the previous loop's numbers could land it on top of one.)
     private func planCalledForNow() async -> Double? {
+        // This extra pass only refreshes the numbers; it is not written to the record as a loop.
+        planExtraPass = true
         _ = try? await determineBasalSync()
+        planExtraPass = false
         guard let answer = await PlanStore.shared.calledForProvider?() else { return nil }
         PlanStore.shared.lastIOB = answer.iob
         return answer.calledFor
@@ -426,12 +432,15 @@ final class BaseAPSManager: APSManager, Injectable {
                 // Not while a loop cycle is running (it steps the list itself), and only once the pump is free.
                 guard !self.isLooping.value, self.verifyStatus() == nil else { continue }
                 let calledFor = await self.planCalledForNow()
-                guard self.verifyStatus() == nil else { continue }
+                // A loop cycle may have started meanwhile: it steps the list itself, so leave it to that.
+                guard !self.isLooping.value, self.verifyStatus() == nil else { continue }
+                let planSettings = PlanConfig.settings
+                let fresh = PlanStore.shared.trendNow(planSettings).fresh
                 let actions = PlanStore.shared.mutate {
                     PlanEngine.releasePodBusy(
                         &$0, calledFor: calledFor,
                         maxBolus: Double(truncating: self.settingsManager.pumpSettings.maxBolus as NSNumber),
-                        iobRoom: 99, at: Date()
+                        iobRoom: 99, fresh: fresh, at: Date(), planSettings
                     )
                 }
                 await self.performPlanActions(actions, calledFor: calledFor, bg: nil, at: Date())
@@ -759,6 +768,7 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     private func logTelemetryLoopSample(determination: Determination?) {
+        guard !planExtraPass else { return }
         let s = settingsManager.settings
         guard s.telemetryEnabled else { return }
 
