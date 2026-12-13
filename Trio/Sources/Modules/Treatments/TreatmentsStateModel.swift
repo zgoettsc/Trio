@@ -217,6 +217,8 @@ extension Treatments {
         var planWait = false
         var planWaitWhy = ""
         var planWaitTouched = false
+        /// The dose step is showing: give or wait stays as it was shown, so it cannot change under his thumb.
+        var planWaitFrozen = false
         /// What the plan numbers were last filled in for (a saved meal, or a new one).
         var planFilledFor: String?
         /// The id of the plan made for this entry, so it can be ended if the carbs are not saved.
@@ -239,6 +241,9 @@ extension Treatments {
         @MainActor func planFill() {
             guard planOn else { return }
             let s = PlanConfig.settings
+            if UserDefaults.standard.object(forKey: Self.planEnabledAtKey) == nil {
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.planEnabledAtKey)
+            }
             if let preset = atePreset, let split = atePresetSplit {
                 let key = "meal:\(preset.id):\(atePortion ?? "usual"):\(ateStrategyOnce ?? "")"
                 guard planFilledFor != key else { return }
@@ -250,11 +255,12 @@ extension Treatments {
                 planGap = split.later.count > 1 ? split.later[1].minutes - split.later[0].minutes : max(15, preset.portionMinutes)
                 planLong = preset.longMeal ?? false
             } else {
-                let key = "new:\(atePhotoGrams.map { String(Int($0.rounded())) } ?? "")"
+                // A photo's estimate does not refill the plan: it is a proposal, applied only on step 2
+                // and only while the carbs are as they were when the photo was taken.
+                let key = "new"
                 guard planFilledFor != key else { return }
                 planFilledFor = key
-                // A photo's grams are used as they are.
-                planTotal = atePhotoGrams.map { Decimal(Int($0.rounded())) } ?? carbs
+                planTotal = carbs
                 planShare = 1
                 planCount = 0
                 planFirst = Int(s.defaultGapMinutes)
@@ -265,6 +271,36 @@ extension Treatments {
             }
             planActive = true
             planWaitTouched = false
+            planWaitFrozen = false
+        }
+
+        /// Rescue carbs, Just bolus or Just carbs pressed on step 1 after a meal was started and left:
+        /// the meal's carbs, bolus, name and photo do not follow onto those pages.
+        @MainActor func planLeaveMealFlow() async {
+            let hadMeal = planActive || atePresetId != nil || !ateNewName.isEmpty
+            planActive = false
+            planFilledFor = nil
+            planWaitTouched = false
+            planWaitFrozen = false
+            guard planOn, hadMeal else { return }
+            atePresetId = nil
+            ateStrategyOnce = nil
+            ateSize = nil
+            ateSpeed = nil
+            ateNewName = ""
+            atePhotoFile = nil
+            atePhotoGrams = nil
+            ateFilledCarbs = nil
+            ateFilledBolus = nil
+            planTotal = 0
+            planShare = 1
+            planLong = false
+            planCount = 0
+            carbs = 0
+            amount = 0
+            planEvaluateWait()
+            await updateForecasts()
+            insulinCalculated = await calculateInsulin()
         }
 
         /// A proposal for a new meal (from its name, or from a photo with the name): carbs in all, the
@@ -292,13 +328,13 @@ extension Treatments {
 
         /// Whether the Now bolus waits, by the rules; left alone once he has flipped the switch.
         @MainActor func planEvaluateWait() {
-            guard planOn, !planWaitTouched else { return }
+            guard planOn, !planWaitTouched, !planWaitFrozen else { return }
             let s = PlanConfig.settings
             // The readings the loop last saw, with the same freshness rule as the watch: an old
             // reading is not fresh, and with no fresh reading the bolus waits.
             let seen = PlanStore.shared.trendNow(s)
             let why = PlanEngine.waitReason(
-                trend: seen.trend, fresh: seen.fresh, paused: PlanStore.shared.paused, mealSaysWait: atePreset?.hold == true,
+                trend: seen.trend, fresh: seen.fresh, paused: PlanStore.shared.paused, mealSaysWait: planActive && atePreset?.hold == true,
                 on: PlanConfig.switches(at: Date()).wait, s
             )
             planWait = why != nil
@@ -353,6 +389,8 @@ extension Treatments {
         var planTrendWord: String { PlanStore.shared.trendNow(PlanConfig.settings).trend?.word ?? "" }
 
         private static let planExtraKey = "Plan.extraAnswered"
+        /// When the unified meal plan was first seen switched on (seconds since 1970).
+        static let planEnabledAtKey = "Plan.enabledAt"
 
         /// A saved meal that still carries the old slow split's extra (its later carbs were saved at
         /// one and a half times what was typed): the grams typed when it was made, and the grams saved.
@@ -363,13 +401,16 @@ extension Treatments {
             guard !answered.contains(preset.id) else { return nil }
             let now = Double(preset.carbsNow)
             let saved = preset.carbsNow + preset.portions * preset.portionGrams
-            // The use that made the meal recorded the grams typed in all: more than the carbs now,
-            // less than what was saved, with the later carbs about one and a half times the rest.
-            for use in preset.useLog ?? [] {
-                guard let typed = use.enteredGrams, typed > now + 1, typed < Double(saved) - 1 else { continue }
-                if abs((Double(saved) - now) - 1.5 * (typed - now)) <= 4 { return (Int(typed.rounded()), saved) }
-            }
-            return nil
+            // Only the use that made the meal counts (the earliest one, from before the unified plan was
+            // switched on). It recorded the grams typed in all: more than the carbs now, less than what
+            // was saved, with the later carbs about one and a half times the rest. A later use that
+            // happens to fit that pattern says nothing about how the meal was saved.
+            let enabledAt = (UserDefaults.standard.object(forKey: Self.planEnabledAtKey) as? Double)
+                .map { Date(timeIntervalSince1970: $0) } ?? Date()
+            guard let first = (preset.useLog ?? []).min(by: { $0.date < $1.date }), first.date < enabledAt,
+                  let typed = first.enteredGrams, typed > now + 1, typed < Double(saved) - 1,
+                  abs((Double(saved) - now) - 1.5 * (typed - now)) <= 4 else { return nil }
+            return (Int(typed.rounded()), saved)
         }
 
         /// The answer to that question. "Use what I typed" takes the extra off the saved meal's later

@@ -2802,7 +2802,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (129 rule tests). Keep the two copies identical.
+// OpenDose engine/ (137 rule tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2980,10 +2980,11 @@ public struct PlanInputs {
     public var lastRescueAt: Date?
     public var closedLoop: Bool
     public var night: Bool
-    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false) {
+    public var pauseDefault: Bool // the Pause rule's switch right now; decides when no meal plan is running
+    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false, pauseDefault: Bool = true) {
         self.now = now; self.readings = readings; self.loopAgeMinutes = loopAgeMinutes; self.calledFor = calledFor
         self.maxBolus = maxBolus; self.iobRoom = iobRoom; self.lowAlertLevel = lowAlertLevel
-        self.lastRescueAt = lastRescueAt; self.closedLoop = closedLoop; self.night = night
+        self.lastRescueAt = lastRescueAt; self.closedLoop = closedLoop; self.night = night; self.pauseDefault = pauseDefault
     }
 }
 
@@ -3146,6 +3147,13 @@ public enum PlanEngine {
         state.plans[k].finishedAt = now
     }
 
+    /// Whether the Pause rule acts right now: a running meal's own setting (taken when it was logged)
+    /// decides; with no meal running, the switch as it stands now.
+    public static func pauseRuleActs(_ state: PlanState, default d: Bool) -> Bool {
+        let running = state.plans.filter { $0.finishedAt == nil }
+        return running.isEmpty ? d : running.contains { $0.switches.pause }
+    }
+
     /// The safer choice after rescue carbs (a setting, off unless switched on): automatic boluses stay
     /// off for a set time after the rescue, or until glucose is back at a line, even when the pause
     /// has already resumed. Entering later carbs does not end it.
@@ -3230,14 +3238,18 @@ public enum PlanEngine {
         let t = trend(i.readings, s)
 
         // ---- pause ----
-        let pauseOn = state.plans.contains { $0.finishedAt == nil && $0.switches.pause } || state.plans.allSatisfy { $0.finishedAt != nil }
+        let pauseOn = pauseRuleActs(state, default: i.pauseDefault)
+        // A new rescue is always remembered, also with the Pause rule off: the safer after-rescue
+        // choice has its own clock and must not depend on the pause.
+        var newRescue: Date?
+        if let r = i.lastRescueAt, state.lastRescueSeen.map({ r > $0 }) ?? true {
+            state.lastRescueSeen = r
+            newRescue = r
+        }
         if pauseOn {
             var trigger: String?
             if isFresh, let t = t, t.bg < s.lowBG { trigger = "low" }
-            if let r = i.lastRescueAt, state.lastRescueSeen.map({ r > $0 }) ?? true {
-                state.lastRescueSeen = r
-                if minutes(r, now) <= s.pauseMaxMinutes { trigger = "rescue" }
-            }
+            if let r = newRescue, minutes(r, now) <= s.pauseMaxMinutes { trigger = "rescue" }
             let alert = i.lowAlertLevel >= s.pauseAlertLevel
             if let why = trigger {
                 if var p = state.pause {
@@ -3449,7 +3461,6 @@ public enum PlanEngine {
         return (nowLine, next, "Ends \(clock(p.endAt, tz))")
     }
 }
-
 
 // MARK: - Unified meal plan: settings and stored state (Foundation only)
 
@@ -3676,6 +3687,11 @@ public final class PlanStore {
         let s = PlanConfig.settings
         let seen = trendNow(s)
         return PlanEngine.saferRescueHolds(snapshot, bg: seen.fresh ? seen.trend?.bg : nil, at: Date(), s)
+    }
+
+    /// The Pause rule is the one acting after a low or rescue carbs right now.
+    public var pauseRuleActs: Bool {
+        PlanConfig.enabled && PlanEngine.pauseRuleActs(snapshot, default: PlanConfig.switches(at: Date()).pause)
     }
 
     public var paused: Bool { PlanConfig.enabled && snapshot.pause != nil }

@@ -1180,6 +1180,9 @@ extension Treatments {
             state.keepAtePhoto(image, grams: nil)
             photoNote = nil
             photoMatch = nil
+            // What the carbs in all were when the photo was taken: its proposal fills step 2 only if
+            // they are still that when the estimate comes back.
+            let totalAtPhoto = state.planTotal
             guard AIInsightsConfig.Config.isAPIKeyConfigured else {
                 photoNote = "Photo kept. No estimate: the Claude API key is not set (Settings > AI Insights)."
                 return
@@ -1210,13 +1213,16 @@ extension Treatments {
                 // Unified meal plan: the photo (with the name) proposes the carbs, the share counted now and
                 // whether it is a long meal. All three stay his to change on step 2.
                 if state.planOn {
-                    if state.atePresetId == nil {
+                    if state.atePresetId == nil, tab == .meal, mealStep == 2, state.planTotal == totalAtPhoto {
                         let percent = Self.planNumber(after: "now_percent:", in: raw)
                         let long = Self.planYes(after: "long_meal:", in: raw)
-                        await state.ateSelectionChanged()
                         await state.planApplyProposal(grams: grams, nowPercent: percent, long: long)
                         photoNote = "Proposed from the photo: "
                             + Self.planProposalWords(grams: grams, nowPercent: percent, long: long) + ". Change anything."
+                    } else if state.atePresetId == nil {
+                        // The estimate came back late (the carbs were changed, or the dose step is showing):
+                        // it is shown, and nothing is changed.
+                        photoNote = "Photo: about \(Int(grams.rounded())) g. Nothing was changed."
                     } else {
                         photoNote = "Photo: about \(Int(grams.rounded())) g."
                     }
@@ -1629,7 +1635,7 @@ extension Treatments {
                 planNamePending = false
                 // Only if this is still the same new meal and nothing has been typed or photographed since.
                 guard let raw = answer?.lowercased(), state.atePresetId == nil, state.ateNewName == asked, mealStep == 2,
-                      state.planTotal == 0, state.atePhotoGrams == nil else { return }
+                      state.planTotal == 0, state.atePhotoGrams == nil, state.atePhotoFile == nil else { return }
                 let grams = Self.planNumber(after: "carbs_grams:", in: raw)
                 let percent = Self.planNumber(after: "now_percent:", in: raw)
                 let long = Self.planYes(after: "long_meal:", in: raw)
@@ -1795,13 +1801,16 @@ extension Treatments {
                 Section(header: Text("Without a meal")) {
                     HStack(spacing: 8) {
                         planBigButton("Rescue carbs", back: Color.orange.opacity(0.22), front: Color.orange) {
-                            state.planActive = false; state.planFilledFor = nil; state.planWaitTouched = false; tab = .rescue
+                            tab = .rescue
+                            Task { await state.planLeaveMealFlow() }
                         }
                         planBigButton("Just bolus", back: Color.blue.opacity(0.25), front: Color.blue) {
-                            state.planActive = false; state.planFilledFor = nil; state.planWaitTouched = false; tab = .bolus
+                            tab = .bolus
+                            Task { await state.planLeaveMealFlow() }
                         }
                         planBigButton("Just carbs", back: Color(.tertiarySystemFill), front: Color.primary) {
-                            state.planActive = false; state.planFilledFor = nil; state.planWaitTouched = false; tab = .carbs
+                            tab = .carbs
+                            Task { await state.planLeaveMealFlow() }
                         }
                     }
                 }
@@ -1877,9 +1886,6 @@ extension Treatments {
                 } else if let note = photoNote {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            .onChange(of: state.atePhotoGrams) { _, _ in
-                Task { await state.ateSelectionChanged() }
             }
         }
 
@@ -2235,6 +2241,10 @@ extension Treatments {
                                 mealStep = 1
                             } else {
                                 mealStep -= 1
+                                if state.planWaitFrozen {
+                                    state.planWaitFrozen = false
+                                    state.planEvaluateWait()
+                                }
                             }
                         } label: {
                             Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon)
@@ -2462,6 +2472,11 @@ extension Treatments {
             Section {
                 Button {
                     applyStrategyHold()
+                    if state.planOn {
+                        // Worked out once more, then kept as shown while the dose step is on screen.
+                        state.planEvaluateWait()
+                        state.planWaitFrozen = true
+                    }
                     mealStep = 3
                 } label: {
                     Text(state.planOn ? "Next: the dose" : "Next: dose")

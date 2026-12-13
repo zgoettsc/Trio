@@ -953,11 +953,10 @@ Respond with a JSON object following the Claude-o-Tune output format.
 
         // MARK: - Photo Carb Estimation
 
-        @MainActor
         /// Unified meal plan: a proposal for a new meal from its name alone (no photo). Returns the
         /// raw answer (three lines: carbs, the share to count at once, long meal or not), or nil when
         /// there is no API key or no answer. Nothing is logged or dosed from it: it only fills in step 2.
-        func proposeMeal(named name: String) async -> String? {
+        @MainActor func proposeMeal(named name: String) async -> String? {
             guard Config.isAPIKeyConfigured else { return nil }
             let keychain = BaseKeychain()
             guard case let .success(storedKey) = keychain.getValue(String.self, forKey: Config.apiKeyKey),
@@ -972,7 +971,7 @@ Respond with a JSON object following the Claude-o-Tune output format.
             return try? await claudeService.analyze(prompt: prompt, apiKey: key)
         }
 
-        func estimateCarbsFromPhoto() async {
+        @MainActor func estimateCarbsFromPhoto() async {
             // Use static check and get API key directly from keychain
             guard Config.isAPIKeyConfigured else {
                 carbEstimateError = "Please configure your Claude API key first."

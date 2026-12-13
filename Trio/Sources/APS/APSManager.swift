@@ -412,7 +412,8 @@ final class BaseAPSManager: APSManager, Injectable {
             lowAlertLevel: PlanStore.shared.lowAlertLevelProvider?() ?? 0,
             lastRescueAt: lastRescue,
             closedLoop: settings.closedLoop,
-            night: NightConfig.current.isNight(now)
+            night: NightConfig.current.isNight(now),
+            pauseDefault: PlanConfig.switches(at: now).pause
         )
         let actions = PlanStore.shared.step(inputs, planSettings)
         await performPlanActions(actions, calledFor: calledFor, bg: readings.last?.bg, at: now)

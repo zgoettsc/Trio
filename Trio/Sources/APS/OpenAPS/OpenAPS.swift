@@ -610,13 +610,13 @@ final class OpenAPS {
             let rescueHoldsSMBs: Bool
             if !PlanConfig.enabled {
                 rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
-            } else if planSettingsNow.keepRescueHold {
-                // Its own clock and line (Settings > Meals and Dosing > Pause); later carbs going in do not end it.
-                rescueHoldsSMBs = PlanStore.shared.saferRescueHolding
-            } else if !PlanConfig.switches(at: Date()).pause {
-                rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
             } else {
-                rescueHoldsSMBs = false
+                // The safer choice has its own clock and line (Settings > Meals and Dosing > Pause);
+                // later carbs going in do not end it. And whenever the Pause rule is not the one acting
+                // (a running meal logged with it off decides; with no meal, the switch as it stands),
+                // Rescue hold guards the rescue carbs, with the safer choice on or off.
+                rescueHoldsSMBs = (planSettingsNow.keepRescueHold && PlanStore.shared.saferRescueHolding)
+                    || (!PlanStore.shared.pauseRuleActs && RescueHoldConfig.enabled && rescueHold.holding)
             }
 
             // A meal bolus held until glucose rises: no automatic boluses while it waits, or the
