@@ -509,7 +509,10 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
                 isBackdated: false
             )
 
-            recommendedBolus = apsManager.roundBolus(amount: result.insulinCalculated)
+            // Insulin still waiting for a meal (unified meal plan) is not offered again.
+            recommendedBolus = apsManager.roundBolus(
+                amount: max(0, result.insulinCalculated - Decimal(PlanStore.shared.waitingUnits))
+            )
         }
 
         // Bolus increment

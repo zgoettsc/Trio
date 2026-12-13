@@ -297,9 +297,15 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
                 carbs: 0,
                 useFattyMealCorrection: false,
                 useSuperBolus: false,
-                lastLoopDate: self.apsManager.lastLoopDate
+                lastLoopDate: self.apsManager.lastLoopDate,
+                minPredBG: nil,
+                simulatedCOB: nil,
+                isBackdated: false
             )
-            return Double(truncating: result.insulinCalculated as NSNumber)
+            return (
+                calledFor: Double(truncating: result.insulinCalculated as NSNumber),
+                iob: -Double(truncating: result.iobInsulinReduction as NSNumber)
+            )
         }
         PlanStore.shared.noticeHandler = { [weak self] _, text, failure in
             AlertStatusStore.shared.noteActivity(text)
@@ -2156,7 +2162,9 @@ extension BaseGarminManager {
                 units = max(0, NSDecimalNumber(decimal: apsManager.roundBolus(amount: max(0, result.insulinCalculated - waitingUnits))).doubleValue)
             }
         }
-        let autoLater = MealPlanConfig.autoEnabled && later > 0
+        // Unified meal plan: a saved meal's later carbs are always part of the offer; the older
+        // switch for entering later portions no longer decides it.
+        let autoLater = (PlanConfig.enabled || MealPlanConfig.autoEnabled) && later > 0
         pendingMealOffer = MealOffer(
             planId: planId, size: size, speed: speed, carbsNow: split.now,
             carbsLater: autoLater ? later : 0, units: units, made: made, mealDate: mealDate, labelId: labelId,

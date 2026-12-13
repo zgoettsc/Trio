@@ -919,7 +919,9 @@ extension Treatments {
         }
 
         var treatmentButton: some View {
-            let shouldDisplayBolusProgress = state.isBolusInProgress && state.amount > 0 &&
+            // Unified meal plan: a meal can be logged while the pod is busy with another bolus; this
+            // one is then given when the pod is free (see planBusyRow).
+            let shouldDisplayBolusProgress = !state.planPodBusy && state.isBolusInProgress && state.amount > 0 &&
                 !state.externalInsulin && (state.carbs == 0 || state.fat == 0 || state.protein == 0)
 
             var treatmentButtonBackground = Color(.systemBlue)
@@ -939,6 +941,13 @@ extension Treatments {
                 {
                     planWaitRow
                         .listRowBackground(Color.chart)
+                    if state.planPodBusy {
+                        Text("The pod is busy with another bolus. Log now: this one goes as soon as the pod is free, never more than you approve here, and less if less is called for by then.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .listRowBackground(Color.chart)
+                    }
                 }
                 if shouldDisplayBolusProgress {
                     bolusInProgressView
@@ -1740,7 +1749,12 @@ extension Treatments {
             let s = PlanConfig.settings
             let line = Int(state.planLong ? s.longLine : s.laterLine)
             let hours = Self.planHours(state.planLong ? s.longHours : s.planHours)
-            return "Each goes in at its time if glucose is \(line) or more and not falling. Early if rising fast or stuck at \(Int(s.stuckLevel)). After these, more go in only at \(Int(s.afterLevel)) or more. Ends after \(hours) h."
+            let wanted = Int((Double(truncating: state.planTotal as NSNumber) - Double(truncating: state.carbs as NSNumber)).rounded())
+            let scheduled = Int(state.planLater.reduce(0.0) { $0 + $1.grams }.rounded())
+            let trimmed = wanted > scheduled
+                ? " The limit on later carbs is \(scheduled) g here: \(wanted - scheduled) g of what you typed is not scheduled."
+                : ""
+            return "Each goes in at its time if glucose is \(line) or more and not falling. Early if rising fast or stuck at \(Int(s.stuckLevel)). After these, more go in only at \(Int(s.afterLevel)) or more. Ends after \(hours) h." + trimmed
         }
 
         /// Step 3 of the unified meal plan: give the Now bolus at once, or let it wait for the rise.
@@ -1912,11 +1926,11 @@ extension Treatments {
 
             Section(header: Text("Something else")) {
                 HStack(spacing: 8) {
-                    Button { tab = .carbs } label: { mealPill("Just carbs").frame(maxWidth: .infinity) }
+                    Button { state.planActive = false; state.planFilledFor = nil; tab = .carbs } label: { mealPill("Just carbs").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderless)
-                    Button { tab = .bolus } label: { mealPill("Just a bolus").frame(maxWidth: .infinity) }
+                    Button { state.planActive = false; state.planFilledFor = nil; tab = .bolus } label: { mealPill("Just a bolus").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderless)
-                    Button { tab = .rescue } label: { mealPill("Rescue").frame(maxWidth: .infinity) }
+                    Button { state.planActive = false; state.planFilledFor = nil; tab = .rescue } label: { mealPill("Rescue").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderless)
                 }
             }
@@ -2332,7 +2346,7 @@ extension Treatments {
 
         private var disableTaskButton: Bool {
             (
-                state.isBolusInProgress && state
+                !state.planPodBusy && state.isBolusInProgress && state
                     .amount > 0 && !state.externalInsulin && (state.carbs == 0 || state.fat == 0 || state.protein == 0)
             ) || state
                 .addButtonPressed || limitExceeded

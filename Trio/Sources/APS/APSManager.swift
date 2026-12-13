@@ -154,6 +154,8 @@ final class BaseAPSManager: APSManager, Injectable {
 
     init(resolver: Resolver) {
         injectServices(resolver)
+        // Unified meal plan: a bolus waiting on a busy pod asks for this watcher when it is logged.
+        PlanStore.shared.podBusyWatcher = { [weak self] in self?.watchForFreePod() }
         openAPS = OpenAPS(storage: storage, tddStorage: tddStorage)
         subscribe()
         lastLoopDateSubject.send(lastLoopDate)
@@ -351,6 +353,16 @@ final class BaseAPSManager: APSManager, Injectable {
 
     // MARK: - Unified meal plan (2026-12-13)
 
+    /// What the calculator calls for now, from numbers that are fresh: the loop's calculation is
+    /// run first, so an automatic bolus given since the last loop is already counted as insulin
+    /// on board. (Sizing a release from the previous loop's numbers could land it on top of one.)
+    private func planCalledForNow() async -> Double? {
+        _ = try? await determineBasalSync()
+        guard let answer = await PlanStore.shared.calledForProvider?() else { return nil }
+        PlanStore.shared.lastIOB = answer.iob
+        return answer.calledFor
+    }
+
     /// One step of the waiting list per loop cycle. Carbs are stored and a released bolus is given
     /// before the loop's calculation runs. Nothing here runs unless the unified system is on.
     private func stepMealPlans() async {
@@ -368,7 +380,6 @@ final class BaseAPSManager: APSManager, Injectable {
                 }.sorted { $0.at < $1.at }
             }
         }
-
         PlanStore.shared.note(readings: readings)
 
         // The newest rescue carbs of the last four hours, entered by any route.
@@ -383,8 +394,8 @@ final class BaseAPSManager: APSManager, Injectable {
             return (try? self.privateContext.fetch(request))?.first?.date
         }
 
-        let hasWork = !PlanStore.shared.running.isEmpty
-        let calledFor = hasWork ? await PlanStore.shared.calledForProvider?() : nil
+        // Only a bolus still waiting needs the calculator (and the fresh numbers behind it).
+        let calledFor = PlanStore.shared.waitingUnits > 0 ? await planCalledForNow() : nil
         let inputs = PlanInputs(
             now: now,
             readings: readings,
@@ -398,9 +409,41 @@ final class BaseAPSManager: APSManager, Injectable {
             night: NightConfig.current.isNight(now)
         )
         let actions = PlanStore.shared.step(inputs, planSettings)
+        await performPlanActions(actions, calledFor: calledFor, bg: readings.last?.bg, at: now)
+    }
+
+    /// A bolus he approved to give at once could not go because the pod was busy (usually with an
+    /// automatic bolus). This watches for the pod to come free, for up to five minutes, then gives
+    /// what is called for by then: never more than he approved, less if some insulin just went in.
+    /// The loop cycle does the same on its next pass, so nothing depends on this watcher alone.
+    private func watchForFreePod() {
+        Task { [weak self] in
+            for _ in 0 ..< 60 {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, PlanConfig.enabled else { return }
+                let waiting = PlanStore.shared.running.contains { $0.podBusy == true && $0.waitingUnits > 0 }
+                guard waiting else { return }
+                // Not while a loop cycle is running (it steps the list itself), and only once the pump is free.
+                guard !self.isLooping.value, self.verifyStatus() == nil else { continue }
+                let calledFor = await self.planCalledForNow()
+                guard self.verifyStatus() == nil else { continue }
+                let actions = PlanStore.shared.mutate {
+                    PlanEngine.releasePodBusy(
+                        &$0, calledFor: calledFor,
+                        maxBolus: Double(truncating: self.settingsManager.pumpSettings.maxBolus as NSNumber),
+                        iobRoom: 99, at: Date()
+                    )
+                }
+                await self.performPlanActions(actions, calledFor: calledFor, bg: nil, at: Date())
+                return
+            }
+        }
+    }
+
+    /// Carries out what a step of the list decided: stores carbs, gives a released bolus, posts a notice.
+    private func performPlanActions(_ actions: [PlanAction], calledFor: Double?, bg: Double?, at now: Date) async {
         guard !actions.isEmpty else { return }
-        let names = Dictionary(uniqueKeysWithValues: PlanStore.shared.snapshot.plans.map { ($0.id, $0.name) })
-        let bg = readings.last?.bg
+        let names = Dictionary(PlanStore.shared.snapshot.plans.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
 
         func record(_ action: String, plan: String, _ more: [String: AlgorithmTelemetryJSONValue] = [:]) {
             var payload: [String: AlgorithmTelemetryJSONValue] = [
@@ -438,17 +481,29 @@ final class BaseAPSManager: APSManager, Injectable {
                     record("carbsNotSaved", plan: plan, ["grams": .double(grams), "note": .string(error.localizedDescription)])
                 }
             case let .bolus(plan, units, route):
+                // The pump cannot take a bolus right now (busy with another, suspended, not set):
+                // nothing was sent, so the units go back on the list as they were. No alert.
+                if let blocked = verifyStatus() {
+                    PlanStore.shared.putBack(plan: plan, units: units, podBusy: route == "pod free")
+                    record("bolusPutBack", plan: plan, ["units": .double(units), "note": .string(blocked.localizedDescription)])
+                    if route == "pod free" { watchForFreePod() }
+                    continue
+                }
                 var outcome: (Bool, String)?
                 await enactBolus(amount: units, isSMB: false) { success, message in
                     if outcome == nil { outcome = (success, message) }
                 }
                 if outcome?.0 == true {
-                    record("bolusReleased", plan: plan, ["units": .double(units), "route": .string(route), "calledFor": calledFor.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null])
+                    record("bolusReleased", plan: plan, [
+                        "units": .double(units), "route": .string(route),
+                        "calledFor": calledFor.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null
+                    ])
                     AlertStatusStore.shared.noteActivity(String(format: "%@: %.2f U given", names[plan] ?? "Meal", units))
                 } else {
-                    // Never retried by itself: the card shows it and he decides.
+                    // It was sent and not confirmed: delivery is uncertain. Never retried by itself;
+                    // the card shows it and he decides.
                     PlanStore.shared.noteFailed(plan: plan, units: units)
-                    let text = String(format: "%@: %.2f U NOT given. %@", names[plan] ?? "Meal", units, outcome?.1 ?? "No answer from the pump.")
+                    let text = String(format: "%@: %.2f U NOT confirmed. %@", names[plan] ?? "Meal", units, outcome?.1 ?? "No answer from the pump.")
                     record("bolusFailed", plan: plan, ["units": .double(units), "note": .string(outcome?.1 ?? "no answer")])
                     PlanStore.shared.noticeHandler?(plan, text, true)
                 }

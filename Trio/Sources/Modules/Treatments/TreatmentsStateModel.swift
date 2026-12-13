@@ -219,6 +219,10 @@ extension Treatments {
         var planWaitTouched = false
         /// What the plan numbers were last filled in for (a saved meal, or a new one).
         var planFilledFor: String?
+        /// The id of the plan made for this entry, so it can be ended if the carbs are not saved.
+        var planMadeId: String?
+        /// The pod is busy with another bolus: this one goes on the list and is given when it is free.
+        var planPodBusy: Bool { planOn && planActive && isBolusInProgress && amount > 0 && carbs > 0 && !externalInsulin && !planWait }
 
         /// The later carbs as they will be entered: the carbs in all less what is entered now.
         var planLater: [(grams: Double, minutes: Int)] {
@@ -267,13 +271,11 @@ extension Treatments {
         @MainActor func planEvaluateWait() {
             guard planOn, !planWaitTouched else { return }
             let s = PlanConfig.settings
-            let bg = Double(truncating: currentBG as NSNumber)
-            let change15 = Double(truncating: deltaBG as NSNumber)
-            let trend: PlanTrend? = bg > 0
-                ? PlanTrend(bg: bg, prev: nil, ago15: bg - change15, ago30: nil, prevAgo15: nil, risingBy: s.risingBy, fallingBy: s.fallingBy)
-                : nil
+            // The readings the loop last saw, with the same freshness rule as the watch: an old
+            // reading is not fresh, and with no fresh reading the bolus waits.
+            let seen = PlanStore.shared.trendNow(s)
             let why = PlanEngine.waitReason(
-                trend: trend, fresh: bg > 0, paused: PlanStore.shared.paused, mealSaysWait: atePreset?.hold == true,
+                trend: seen.trend, fresh: seen.fresh, paused: PlanStore.shared.paused, mealSaysWait: atePreset?.hold == true,
                 on: PlanConfig.switches(at: Date()).wait, s
             )
             planWait = why != nil
@@ -1241,7 +1243,10 @@ extension Treatments {
                 // approved here, once, and automatic boluses are off from this moment (PlanStore.add),
                 // so the loop cannot dose for these carbs before the list is first stepped.
                 if PlanConfig.enabled, planActive, isCarbsPresent || !planLater.isEmpty {
-                    let waits = isInsulinGiven && planWait && !externalInsulin
+                    // The pod is busy with another bolus (usually an automatic one): this bolus is approved
+                    // here and goes when the pod is free, re-checked against what is called for by then.
+                    let podBusy = isInsulinGiven && !planWait && !externalInsulin && isBolusInProgress
+                    let waits = isInsulinGiven && (planWait || podBusy) && !externalInsulin
                     if waits {
                         do {
                             guard try await unlockmanager.unlock() else { return hideModal() }
@@ -1260,16 +1265,20 @@ extension Treatments {
                         let mealName = atePreset?.name ?? (ateNewName.isEmpty ? "Meal" : ateNewName)
                         let units = isInsulinGiven && !externalInsulin ? Double(truncating: min(amount, maxBolus) as NSNumber) : 0
                         let loggedAt = Date()
-                        let plan = PlanEngine.makePlan(
+                        var plan = PlanEngine.makePlan(
                             id: UUID().uuidString, name: mealName, loggedAt: loggedAt, mealAt: date,
                             typedCarbs: Double(truncating: planTotal as NSNumber), nowCarbs: Double(truncating: carbs as NSNumber),
                             long: planLong, startBG: currentBG > 0 ? Double(truncating: currentBG as NSNumber) : nil,
-                            bolusUnits: units, waits: waits, waitWhy: planWaitWhy.isEmpty ? "switched on by hand" : planWaitWhy,
-                            waitedForFall: planWaitWhy.contains("falling"),
+                            bolusUnits: units, waits: waits,
+                            waitWhy: podBusy ? "the pod was busy" : (planWaitWhy.isEmpty ? "switched on by hand" : planWaitWhy),
+                            waitedForFall: !podBusy && planWaitWhy.contains("falling"),
                             portions: later.map { PlanPortion(grams: $0.grams, due: date.addingTimeInterval(Double($0.minutes) * 60)) },
                             gapMinutes: Double(planGap), switches: PlanConfig.switches(at: loggedAt), planSettings
                         )
+                        if podBusy { plan.podBusy = true }
                         PlanStore.shared.add(plan, planSettings)
+                        planMadeId = plan.id
+                        if podBusy { PlanStore.shared.podBusyWatcher?() }
                         algorithmTelemetryManager.logEvent(AlgorithmTelemetryEvent(
                             kind: .plan, timestamp: loggedAt, windowId: nil,
                             payload: [
@@ -1277,7 +1286,7 @@ extension Treatments {
                                 "typedCarbs": .double(plan.typedCarbs), "nowCarbs": .double(plan.nowCarbs),
                                 "laterCarbs": .double(plan.laterPlanned), "portions": .double(Double(plan.portions.count)),
                                 "long": .bool(plan.long), "bolus": .double(units), "waits": .bool(waits),
-                                "why": .string(waits ? plan.waitWhy : ""), "touched": .bool(planWaitTouched),
+                                "why": .string(waits ? plan.waitWhy : ""), "touched": .bool(planWaitTouched), "podBusy": .bool(podBusy),
                                 "bg": .double(Double(truncating: currentBG as NSNumber)),
                                 "ateAt": .double(date.timeIntervalSince1970), "arm": .string(plan.switches.arm), "source": .string("phone")
                             ]
@@ -1341,8 +1350,17 @@ extension Treatments {
                 }
 
                 if isCarbsPresent || isFatPresent || isProteinPresent {
-                    await saveMeal()
+                    let saved = await saveMeal()
+                    // The carbs were not stored (declined as a duplicate, or an error): the plan made a
+                    // moment ago has nothing behind it, so it is ended and nothing of it is given or entered.
+                    if !saved, isCarbsPresent, let made = planMadeId {
+                        PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: made, at: Date()) }
+                        planMadeId = nil
+                        hideModal()
+                        return
+                    }
                 }
+                planMadeId = nil
 
                 // Determine meal source and mark detected meal if applicable
                 var detectedMeal: DetectedMeal?
@@ -1554,9 +1572,10 @@ extension Treatments {
 
         // MARK: - Carbs
 
-        func saveMeal() async {
+        /// True when the carbs were stored.
+        @discardableResult func saveMeal() async -> Bool {
             do {
-                guard carbs > 0 || fat > 0 || protein > 0 else { return }
+                guard carbs > 0 || fat > 0 || protein > 0 else { return false }
 
                 // Duplicate guard — when the user taps Save then Bolus, the
                 // bolus path also calls saveMeal() (line ~534 above). Same
@@ -1571,7 +1590,7 @@ extension Treatments {
                     let proceed = await confirmDuplicateSave(existing: dup)
                     if !proceed {
                         debug(.default, "[saveMeal] Duplicate carb entry cancelled by user")
-                        return
+                        return false
                     }
                 }
 
@@ -1619,8 +1638,10 @@ extension Treatments {
                     }
                     try await apsManager.determineBasalSync()
                 }
+                return true
             } catch {
                 debug(.default, "\(DebuggingIdentifiers.failed) Failed to save carbs: \(error)")
+                return false
             }
         }
 

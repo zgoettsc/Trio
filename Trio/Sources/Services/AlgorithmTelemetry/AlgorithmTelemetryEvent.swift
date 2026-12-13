@@ -2802,7 +2802,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (106 rule tests). Keep the two copies identical.
+// OpenDose engine/ (118 rule tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2890,6 +2890,8 @@ public struct PlanPortion: Codable, Equatable {
     public var enteredAt: Date?
     public var early: Bool?
     public var round: Bool?
+    /// Glucose this portion needs, when it differs from the meal's line (the night round: only while still high).
+    public var minBG: Double?
     public init(grams: Double, due: Date) { self.grams = grams; self.due = due }
 }
 
@@ -2923,6 +2925,11 @@ public struct MealPlan: Codable, Equatable, Identifiable {
     public var roundAdded: Bool
     public var finishedAt: Date?
     public var failedUnits: Double?
+    /// A bolus he approved to give at once that the pod could not take (busy): it goes as soon as the pod is free,
+    /// never more than approved, less if less is called for by then; what is not called for is dropped.
+    public var podBusy: Bool?
+    /// Units of a waiting bolus that ended ungiven (shown on the card).
+    public var endedUnits: Double?
 
     public var laterPlanned: Double { portions.reduce(0) { $0 + $1.grams } }
     public var laterEntered: Double { portions.filter { $0.enteredAt != nil }.reduce(0) { $0 + $1.grams } + extraGrams }
@@ -3073,7 +3080,7 @@ public enum PlanEngine {
             givenUnits: waits ? 0 : bolusUnits, bolusEnds: mealAt.addingTimeInterval(s.bolusEndsMinutes * 60),
             portions: switches.later ? portions : [], gapMinutes: gapMinutes, extraGrams: 0, lastEntryAt: nil, earlyInRow: 0,
             endAt: mealAt.addingTimeInterval((long ? s.longHours : s.planHours) * 3600), endHandled: false, endNotice: false,
-            roundAdded: false, finishedAt: nil, failedUnits: nil
+            roundAdded: false, finishedAt: nil, failedUnits: nil, podBusy: nil, endedUnits: nil
         )
     }
 
@@ -3094,13 +3101,14 @@ public enum PlanEngine {
         state.plans[k].finishedAt = now
     }
 
-    public static func addRound(_ state: inout PlanState, plan id: String, at now: Date, _ s: PlanSettings) {
+    public static func addRound(_ state: inout PlanState, plan id: String, at now: Date, auto: Bool = false, _ s: PlanSettings) {
         guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
         var p = state.plans[k]
         let step = s.roundHours * 60 / Double(max(1, s.roundPortions))
         // The one end-of-plan round may sit outside the limit on later carbs (a setting).
         for j in 0 ..< s.roundPortions where s.roundOutsideLimit || p.laterPlanned + p.extraGrams + s.roundGrams <= limit(p, s) {
             var q = PlanPortion(grams: s.roundGrams, due: now.addingTimeInterval(Double(j) * step * 60)); q.round = true
+            if auto { q.minBG = s.endLevel }
             p.portions.append(q)
         }
         p.endAt = max(p.endAt, now).addingTimeInterval(s.roundHours * 3600)
@@ -3156,6 +3164,34 @@ public enum PlanEngine {
         state.plans.contains { $0.finishedAt == nil && now < $0.endAt && ($0.long || $0.nextPortion != nil) }
     }
 
+    // MARK: A bolus the pod was too busy to take
+
+    /// Gives, now, a bolus he approved to give at once that the pod could not take because it was busy.
+    /// Never more than he approved; less if less is called for by now (an automatic bolus may have gone in
+    /// meanwhile). What is not called for is dropped, not kept. Not during a pause. One per call.
+    public static func releasePodBusy(_ state: inout PlanState, calledFor: Double?, maxBolus: Double, iobRoom: Double, at now: Date) -> [PlanAction] {
+        guard state.pause == nil, let called = calledFor else { return [] }
+        let order = state.plans.indices.sorted { state.plans[$0].loggedAt < state.plans[$1].loggedAt }
+        for k in order where state.plans[k].finishedAt == nil && state.plans[k].podBusy == true && state.plans[k].waitingUnits > 0 {
+            var p = state.plans[k]
+            let give = (min(p.waitingUnits, max(0, called), maxBolus, max(0, iobRoom)) * 20).rounded(.down) / 20
+            let dropped = p.waitingUnits - give
+            p.waitingUnits = 0
+            p.podBusy = nil
+            var out: [PlanAction] = []
+            if give >= 0.05 {
+                p.givenUnits += give
+                p.firstReleaseAt = now
+                out.append(.bolus(plan: p.id, units: give, route: "pod free"))
+            }
+            if dropped >= 0.05 { out.append(.log(plan: p.id, what: "notCalledFor", detail: String(format: "%.2f U of the approved bolus was no longer called for", dropped))) }
+            if p.portions.isEmpty, give < 0.05 { p.finishedAt = now }
+            state.plans[k] = p
+            return out
+        }
+        return []
+    }
+
     // MARK: One step per sensor reading
 
     public static func step(_ state: inout PlanState, _ i: PlanInputs, _ s: PlanSettings) -> [PlanAction] {
@@ -3166,12 +3202,6 @@ public enum PlanEngine {
 
         let isFresh = fresh(i, s)
         let t = trend(i.readings, s)
-
-        // once per sensor reading
-        if let last = i.readings.last, isFresh {
-            if state.lastSteppedReading == last.at { return [] }
-            state.lastSteppedReading = last.at
-        }
 
         // ---- pause ----
         let pauseOn = state.plans.contains { $0.finishedAt == nil && $0.switches.pause } || state.plans.allSatisfy { $0.finishedAt != nil }
@@ -3210,8 +3240,10 @@ public enum PlanEngine {
                 if end {
                     let add = now.timeIntervalSince(p.start)
                     for k in state.plans.indices where state.plans[k].finishedAt == nil {
-                        state.plans[k].endAt.addTimeInterval(add)
-                        state.plans[k].bolusEnds.addTimeInterval(add)
+                        // A meal logged during the pause gets only the part it waited through.
+                        let own = max(0, now.timeIntervalSince(max(p.start, state.plans[k].loggedAt)))
+                        state.plans[k].endAt.addTimeInterval(own)
+                        state.plans[k].bolusEnds.addTimeInterval(own)
                     }
                     state.pause = nil
                     out.append(.log(plan: "", what: "pauseEnd", detail: "\(Int(add / 60)) min"))
@@ -3224,21 +3256,39 @@ public enum PlanEngine {
             return out
         }
 
+        // A bolus the pod was too busy to take goes first, on any loop, whatever the trend.
+        out += releasePodBusy(&state, calledFor: i.calledFor, maxBolus: i.maxBolus, iobRoom: i.iobRoom, at: now)
+        let podWaiting = state.plans.contains { $0.finishedAt == nil && $0.podBusy == true && $0.waitingUnits > 0 }
+        let podReleased = out.contains { if case .bolus = $0 { return true } else { return false } }
+
+        // The rest once per sensor reading (the pause above is checked on every loop, so rescue
+        // carbs logged between two loops on one reading still start it).
+        if let last = i.readings.last, isFresh {
+            if state.lastSteppedReading == last.at {
+                if podReleased { state.smbOff = true; state.smbOffWhy = "bolus released this reading" }
+                return out
+            }
+            state.lastSteppedReading = last.at
+        }
+
         guard isFresh, let t = t else {
             // nothing automatic without a fresh reading; keep the flag as it was for a waiting bolus
             let waiting = state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 && $0.firstReleaseAt == nil }
-            state.smbOff = waiting && state.smbOff; state.smbOffWhy = state.smbOff ? "bolus waiting" : ""
+            state.smbOff = podReleased || podWaiting || (waiting && state.smbOff)
+            state.smbOffWhy = state.smbOff ? (podReleased ? "bolus released this reading" : "bolus waiting") : ""
             return out
         }
 
         // ---- waiting boluses: oldest first, one release per reading ----
         var remaining = max(0, i.calledFor ?? 0)
-        var released = false
+        var released = podReleased
+        if podReleased { remaining = 0 }
         let order = state.plans.indices.sorted { state.plans[$0].loggedAt < state.plans[$1].loggedAt }
-        for k in order where state.plans[k].finishedAt == nil && state.plans[k].waitingUnits > 0 {
+        for k in order where state.plans[k].finishedAt == nil && state.plans[k].waitingUnits > 0 && state.plans[k].podBusy != true {
             var p = state.plans[k]
             if now >= p.bolusEnds {
                 out.append(.log(plan: p.id, what: "bolusEnded", detail: String(format: "%.2f U not given", p.waitingUnits)))
+                p.endedUnits = p.waitingUnits
                 p.waitingUnits = 0; state.plans[k] = p; continue
             }
             if released { continue }
@@ -3277,7 +3327,7 @@ public enum PlanEngine {
                     if p.switches.end, !p.roundAdded, (p.nextPortion != nil || !p.portions.isEmpty), t.bg >= s.endLevel, t.steadyOrUp {
                         if i.night, s.nightAuto, i.closedLoop {
                             state.plans[k] = p
-                            addRound(&state, plan: p.id, at: now, s)
+                            addRound(&state, plan: p.id, at: now, auto: true, s)
                             p = state.plans[k]
                             out.append(.log(plan: p.id, what: "nightRound", detail: "\(s.roundPortions) x \(Int(s.roundGrams)) g"))
                             continue
@@ -3291,15 +3341,17 @@ public enum PlanEngine {
                 continue
             }
             guard p.switches.later, !entered, gapOK, !p.portions.isEmpty else { continue }
-            let line = p.long ? s.longLine : s.laterLine
-            let stuck = t.bg >= s.stuckLevel && (t.ago30.map { t.bg >= $0 } ?? false) && p.lastEntryAt != nil
+            let notLower = t.ago30.map { t.bg >= $0 } ?? false
+            let stuck = t.bg >= s.stuckLevel && notLower && p.lastEntryAt != nil
             if let n = p.nextPortion {
+                let line = p.portions[n].minBG ?? (p.long ? s.longLine : s.laterLine)
                 let due = now >= p.portions[n].due
                 var kind: String?
                 if due, t.bg >= line, t.steadyOrUp { kind = "scheduled" }
                 else if !due, p.switches.sooner, t.steadyOrUp,
                         minutes(p.loggedAt, now) >= (p.long ? s.longSoonerNotBeforeMinutes : s.soonerNotBeforeMinutes) {
-                    let fast = t.bg >= s.fastLevel && t.rising
+                    // Sooner stops when glucose is lower than 30 minutes ago: a bounce during a fall is not the food.
+                    let fast = t.bg >= s.fastLevel && t.rising && notLower
                     let room = p.earlyInRow < s.maxEarlyInRow || (p.lastEntryAt.map { minutes($0, now) >= p.gapMinutes } ?? true)
                     if room, fast { kind = "early-fast" } else if room, stuck { kind = "early-stuck" }
                 }
@@ -3327,7 +3379,7 @@ public enum PlanEngine {
         }
 
         // ---- the single "automatic boluses off" reason from the list ----
-        let holding = state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 && $0.firstReleaseAt == nil } && t.bg < s.smbBackAt
+        let holding = podWaiting || (state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 && $0.firstReleaseAt == nil } && t.bg < s.smbBackAt)
         state.smbOff = holding || released
         state.smbOffWhy = released ? "bolus released this reading" : holding ? "bolus waiting" : ""
         return out
@@ -3538,7 +3590,10 @@ public final class PlanStore {
     private let store: UserDefaults
 
     /// What the bolus calculator calls for now (carbs on board, glucose, trend, insulin on board; 80%), set by the app.
-    public var calledForProvider: (() async -> Double?)?
+    /// Returns the calculator's amount and the insulin on board it used.
+    public var calledForProvider: (() async -> (calledFor: Double, iob: Double)?)?
+    /// Set by the dosing manager: watches for the pod to come free when a bolus is waiting on it.
+    public var podBusyWatcher: (() -> Void)?
     public var lowAlertLevelProvider: (() -> Int)?
     /// A dose that failed, or an end-of-plan notice: (plan id, text, isFailure).
     public var noticeHandler: ((String, String, Bool) -> Void)?
@@ -3578,7 +3633,7 @@ public final class PlanStore {
     public func add(_ plan: MealPlan, _ s: PlanSettings = PlanConfig.settings) {
         mutate { st in
             st.plans.append(plan)
-            if plan.waitingUnits > 0, (plan.startBG ?? 0) < s.smbBackAt { st.smbOff = true; st.smbOffWhy = "bolus waiting" }
+            if plan.waitingUnits > 0, plan.podBusy == true || (plan.startBG ?? 0) < s.smbBackAt { st.smbOff = true; st.smbOffWhy = "bolus waiting" }
         }
     }
     public func step(_ inputs: PlanInputs, _ s: PlanSettings) -> [PlanAction] { mutate { PlanEngine.step(&$0, inputs, s) } }
@@ -3596,6 +3651,22 @@ public final class PlanStore {
             st.plans[k].failedUnits = (st.plans[k].failedUnits ?? 0) + units
         }
     }
+
+    /// A release the pump certainly did not start (it was busy, suspended or not connected): the units go
+    /// back on the waiting list as they were.
+    public func putBack(plan id: String, units: Double, podBusy: Bool) {
+        mutate { st in
+            guard let k = st.plans.firstIndex(where: { $0.id == id }) else { return }
+            st.plans[k].givenUnits = max(0, st.plans[k].givenUnits - units)
+            st.plans[k].waitingUnits += units
+            if podBusy { st.plans[k].podBusy = true }
+            if st.plans[k].givenUnits < 0.05 { st.plans[k].firstReleaseAt = nil }
+            if st.plans[k].finishedAt != nil, podBusy { st.plans[k].finishedAt = nil }
+        }
+    }
+
+    /// Insulin on board as the calculator last saw it, for the Max IOB check on "Give now".
+    public var lastIOB: Double?
 
     /// A carb entry that could not be saved: the portion goes back on the list.
     public func noteCarbsNotSaved(plan id: String, grams: Double, kind: String) {

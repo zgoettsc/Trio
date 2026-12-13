@@ -673,7 +673,10 @@ final class BaseWatchManager: NSObject, WCSessionDelegate, Injectable, WatchMana
 
                     // Send recommendation back to watch
                     let recommendationMessage: [String: Any] = [
-                        WatchMessageKeys.recommendedBolus: NSDecimalNumber(decimal: result.insulinCalculated)
+                        // Insulin still waiting for a meal (unified meal plan) is not offered again.
+                        WatchMessageKeys.recommendedBolus: NSDecimalNumber(
+                            decimal: max(0, result.insulinCalculated - Decimal(PlanStore.shared.waitingUnits))
+                        )
                     ]
 
                     if let session = self.session, session.isReachable {

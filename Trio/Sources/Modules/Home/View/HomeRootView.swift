@@ -1659,21 +1659,33 @@ struct PlanCards: View {
         )
     }
 
-    /// Gives what is waiting (or what failed) now. He approved the amount when he logged the meal.
+    /// Gives what is waiting (or what failed) now, after Face ID. Never above max bolus or the room
+    /// under Max IOB; what does not fit keeps waiting.
     private func give(_ plan: MealPlan) {
-        let failed = plan.failedUnits ?? 0
-        let units = PlanStore.shared.mutate { st -> Double in
-            var u = PlanEngine.giveNow(&st, plan: plan.id)
-            if let k = st.plans.firstIndex(where: { $0.id == plan.id }), failed > 0 {
-                st.plans[k].failedUnits = nil
-                st.plans[k].givenUnits += failed
-                u += failed
-            }
-            return u
-        }
-        guard units > 0, let aps = resolver.resolve(APSManager.self) else { return }
-        record("giveNow", plan, ["units": .double(units)])
         Task {
+            guard let unlock = resolver.resolve(UnlockManager.self), (try? await unlock.unlock()) == true else { return }
+            let manager = resolver.resolve(SettingsManager.self)
+            let maxBolus = Double(truncating: (manager?.pumpSettings.maxBolus ?? 0) as NSNumber)
+            let maxIOB = Double(truncating: (manager?.preferences.maxIOB ?? 0) as NSNumber)
+            let room = PlanStore.shared.lastIOB.map { max(0, maxIOB - $0) } ?? maxBolus
+            let units = PlanStore.shared.mutate { st -> Double in
+                guard let k = st.plans.firstIndex(where: { $0.id == plan.id }) else { return 0 }
+                let failed = st.plans[k].failedUnits ?? 0
+                let give = (min(st.plans[k].waitingUnits + failed, maxBolus, room) * 20).rounded(.down) / 20
+                guard give >= 0.05 else { return 0 }
+                let fromFailed = min(failed, give)
+                st.plans[k].failedUnits = failed - fromFailed >= 0.05 ? failed - fromFailed : nil
+                st.plans[k].waitingUnits = max(0, st.plans[k].waitingUnits - (give - fromFailed))
+                if st.plans[k].waitingUnits < 0.05 { st.plans[k].waitingUnits = 0; st.plans[k].podBusy = nil }
+                st.plans[k].givenUnits += give
+                if st.plans[k].firstReleaseAt == nil { st.plans[k].firstReleaseAt = Date() }
+                return give
+            }
+            guard units > 0, let aps = resolver.resolve(APSManager.self) else {
+                await MainActor.run { round += 1 }
+                return
+            }
+            record("giveNow", plan, ["units": .double(units)])
             var outcome: (Bool, String)?
             await aps.enactBolus(amount: units, isSMB: false) { success, message in
                 if outcome == nil { outcome = (success, message) }
@@ -1734,8 +1746,15 @@ struct PlanCards: View {
                 Text(String(format: "The pod did not confirm %.2f U. Not retried.", failed))
                     .font(.caption).fontWeight(.semibold).foregroundColor(.white)
             }
+            if let ended = plan.endedUnits, ended > 0 {
+                Text(String(format: "%.2f U was never given: no rise in time.", ended))
+                    .font(.caption).foregroundColor(.white.opacity(0.95))
+            }
             if state.pause != nil, let line = PlanEngine.pauseLine(state, settings) {
                 Text(line).font(.caption).foregroundColor(.white.opacity(0.95))
+            } else if plan.podBusy == true, plan.waitingUnits > 0 {
+                Text(String(format: "Pod busy: up to %.2f U goes when it is free (less if less is called for).", plan.waitingUnits))
+                    .font(.caption).foregroundColor(.white.opacity(0.95))
             } else if let now = lines.now {
                 Text("Now: " + now).font(.caption).foregroundColor(.white.opacity(0.95))
                 if plan.firstReleaseAt == nil {
