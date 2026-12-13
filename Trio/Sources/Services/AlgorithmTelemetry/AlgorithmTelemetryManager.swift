@@ -232,11 +232,13 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         guard settingsManager.settings.telemetryEnabled else { return }
         logger.appendLoopSample(sample)
         logPodChangeIfNeeded()
-        for extra in MealPlanShadow.shared.note(sample: sample) {
+        // The unified meal plan steps inside the loop cycle (APSManager.stepMealPlans); the two older
+        // engines stay silent while it is on, so the same carbs or bolus are never handled twice.
+        for extra in PlanConfig.enabled ? [] : MealPlanShadow.shared.note(sample: sample) {
             logger.appendEvent(extra)
         }
         // A held meal bolus: given when glucose is rising above its line, never during a low alert.
-        for extra in HeldBolusStore.shared.note(sample: sample) {
+        for extra in PlanConfig.enabled ? [] : HeldBolusStore.shared.note(sample: sample) {
             logger.appendEvent(extra)
         }
         // Glucose for the "override still on?" question after a workout.

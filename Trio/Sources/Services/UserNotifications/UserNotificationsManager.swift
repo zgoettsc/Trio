@@ -24,6 +24,8 @@ protocol UserNotificationsManager {
     var highAlertQuietUntil: Date { get }
     /// True while a low is in progress under the three-level low alerts.
     var lowAlertActive: Bool { get }
+    /// The level (1 to 3) of the low in progress, 0 when there is none.
+    var lowAlertLevel: Int { get }
     /// Marks the current low as acknowledged and starts the hold-off. `holdMinutes` nil uses the
     /// setting; it is capped at 30 minutes. A further fall still alerts.
     @MainActor func acknowledgeLow(holdMinutes: Int?, source: String) async
@@ -110,6 +112,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
 
     var highAlertQuietUntil: Date { highAlertState.quietUntil }
     var lowAlertActive: Bool { LowAlertConfig.current.levelsEnabled && lowAlertState.active }
+    var lowAlertLevel: Int { lowAlertActive ? lowAlertState.level : 0 }
 
     private let notificationCenter = UNUserNotificationCenter.current()
     private var lifetime = Lifetime()

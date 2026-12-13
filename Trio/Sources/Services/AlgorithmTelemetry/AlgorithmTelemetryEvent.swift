@@ -55,6 +55,7 @@ enum AlgorithmTelemetryEventKind: String, Codable {
     case mealPortionShadow // a later portion of a slow meal released, held or dropped; payload `live` says whether carbs were really entered
     case mealPlanConfirmed // an Ate label was confirmed from the watch: carbs entered, and a bolus if `bolus` is true
     case mealPlanCancelled // pending later portions were cancelled by hand
+    case plan // unified meal plan (2026-12-13): payload `action` is logged, bolusReleased, bolusFailed, carbsEntered, notice, pauseStart, pauseEnd, ended, giveNow, cancelled
     case heldBolus // a meal bolus held until glucose rises: payload `action` is held, waiting, released, dropped or cancelled
     case watchAteLabelRemoved // an Ate label was replaced before anything was entered for it ("Change the meal"); payload planId
     case watchAteLabelMoved // a meal label given a new time in History
@@ -2793,5 +2794,748 @@ final class AteNames {
         guard map != theirs else { return }
         theirs = map
         UserDefaults.standard.set(try? JSONEncoder().encode(map), forKey: Self.theirsKey)
+    }
+}
+
+// =====================================================================
+// Unified meal plan (2026-12-13). The same source is tested outside the app:
+// OpenDose engine/ (95 rule tests). Keep the two copies identical.
+// =====================================================================
+
+// MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
+//
+// One plan per meal: a Now part (carbs entered at once, one bolus given at once or waiting
+// for the rise) and a Later part (portions the loop doses for). One waiting list. One pause.
+// The engine is stepped once per sensor reading from the loop cycle and returns what to do.
+// Specification: OpenDose docs/DESIGN_unified_dosing_v3_agreed_2026-12-13.md
+
+public struct PlanSettings: Codable, Equatable {
+    // trend
+    public var risingBy = 25.0
+    public var fallingBy = 25.0
+    public var freshMinutes = 12.0
+    // waits for the rise
+    public var waitUnder = 100.0
+    public var goRisingAt = 110.0
+    public var goOverStart = 30.0
+    public var goOverStartFloor = 100.0
+    public var goLevel = 140.0
+    public var clockMinutes = 30.0
+    public var clockLevel = 110.0
+    public var smbBackAt = 140.0
+    public var bolusEndsMinutes = 180.0
+    // later carbs
+    public var laterLine = 110.0
+    public var longLine = 140.0
+    public var maxPortion = 20.0
+    public var minGapMinutes = 30.0
+    public var laterLimit = 120.0
+    public var planHours = 5.0
+    public var longHours = 8.0
+    public var defaultPortions = 3
+    public var defaultGapMinutes = 45.0
+    public var longPortions = 5
+    public var longFirstMinutes = 90.0
+    public var longNowShare = 0.35
+    // sooner
+    public var fastLevel = 140.0
+    public var stuckLevel = 180.0
+    public var stuckWindowMinutes = 30.0
+    public var soonerNotBeforeMinutes = 15.0
+    public var longSoonerNotBeforeMinutes = 60.0
+    public var maxEarlyInRow = 2
+    // after the scheduled portions
+    public var afterLevel = 180.0
+    public var afterGrams = 15.0
+    public var afterGapMinutes = 45.0
+    // end of plan
+    public var endLevel = 180.0
+    public var roundPortions = 3
+    public var roundGrams = 15.0
+    public var roundHours = 2.0
+    public var nightAuto = true
+    // pause
+    public var lowBG = 70.0
+    public var pauseMinMinutes = 30.0
+    public var resumeHigh = 140.0
+    public var resumeAfterMinutes = 75.0
+    public var resumeLevel = 100.0
+    public var pauseMaxMinutes = 120.0
+    public var alertClearMinutes = 15.0
+    public var pauseAlertLevel = 2
+
+    public init() {}
+}
+
+/// The switches as they stood when the meal was logged (so a Compare arm stays fixed per meal).
+public struct PlanSwitches: Codable, Equatable {
+    public var wait = true
+    public var later = true
+    public var sooner = true
+    public var after = true
+    public var end = true
+    public var pause = true
+    public var arm = ""
+    public init() {}
+}
+
+public struct PlanPortion: Codable, Equatable {
+    public var grams: Double
+    public var due: Date
+    public var enteredAt: Date?
+    public var early: Bool?
+    public var round: Bool?
+    public init(grams: Double, due: Date) { self.grams = grams; self.due = due }
+}
+
+public struct MealPlan: Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var loggedAt: Date
+    public var mealAt: Date
+    public var typedCarbs: Double
+    public var nowCarbs: Double
+    public var long: Bool
+    public var startBG: Double?
+    public var switches: PlanSwitches
+    // now bolus
+    public var bolusUnits: Double // what the user confirmed
+    public var waitingUnits: Double // still waiting
+    public var waitWhy: String
+    public var waitedForFall: Bool
+    public var firstReleaseAt: Date?
+    public var givenUnits: Double
+    public var bolusEnds: Date
+    // later
+    public var portions: [PlanPortion]
+    public var gapMinutes: Double
+    public var extraGrams: Double
+    public var lastEntryAt: Date?
+    public var earlyInRow: Int
+    public var endAt: Date
+    public var endHandled: Bool
+    public var endNotice: Bool
+    public var roundAdded: Bool
+    public var finishedAt: Date?
+    public var failedUnits: Double?
+
+    public var laterPlanned: Double { portions.reduce(0) { $0 + $1.grams } }
+    public var laterEntered: Double { portions.filter { $0.enteredAt != nil }.reduce(0) { $0 + $1.grams } + extraGrams }
+    public var nextPortion: Int? { portions.firstIndex { $0.enteredAt == nil } }
+    public var hasWork: Bool { finishedAt == nil && (waitingUnits > 0 || !portions.isEmpty) }
+}
+
+public struct PlanPause: Codable, Equatable {
+    public var start: Date
+    public var lastTrigger: Date
+    public var why: String // "low", "rescue", "alert"
+    public var alertOnly: Bool
+    public var alertClearSince: Date?
+}
+
+public struct PlanState: Codable, Equatable {
+    public var plans: [MealPlan] = []
+    public var pause: PlanPause?
+    public var lastRescueSeen: Date?
+    public var lastPortionAt: Date?
+    public var lastSteppedReading: Date?
+    public var smbOff = false
+    public var smbOffWhy = ""
+    public init() {}
+}
+
+public struct PlanReading: Equatable {
+    public var at: Date
+    public var bg: Double
+    public init(at: Date, bg: Double) { self.at = at; self.bg = bg }
+}
+
+public struct PlanInputs {
+    public var now: Date
+    public var readings: [PlanReading] // ascending, at least the last 45 minutes
+    public var loopAgeMinutes: Double? // age of the last loop result
+    public var calledFor: Double? // calculator's units for carbs on board and glucose, before waiting insulin
+    public var maxBolus: Double
+    public var iobRoom: Double // Max IOB minus insulin on board
+    public var lowAlertLevel: Int
+    public var lastRescueAt: Date?
+    public var closedLoop: Bool
+    public var night: Bool
+    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false) {
+        self.now = now; self.readings = readings; self.loopAgeMinutes = loopAgeMinutes; self.calledFor = calledFor
+        self.maxBolus = maxBolus; self.iobRoom = iobRoom; self.lowAlertLevel = lowAlertLevel
+        self.lastRescueAt = lastRescueAt; self.closedLoop = closedLoop; self.night = night
+    }
+}
+
+public enum PlanAction: Equatable {
+    case bolus(plan: String, units: Double, route: String)
+    case carbs(plan: String, grams: Double, kind: String) // kind: "scheduled", "early-fast", "early-stuck", "after", "round"
+    case notice(plan: String, text: String)
+    case log(plan: String, what: String, detail: String)
+}
+
+public struct PlanTrend: Equatable {
+    public var bg: Double
+    public var prev: Double?
+    public var ago15: Double?
+    public var ago30: Double?
+    public var prevAgo15: Double? // 15 minutes before the previous reading
+    public var risingBy: Double
+    public var fallingBy: Double
+    public var rising: Bool { guard let a = ago15 else { return false }; return bg - a >= risingBy && bg >= (prev ?? bg) }
+    public var falling: Bool { guard let a = ago15 else { return false }; return a - bg >= fallingBy }
+    public var trendKnown: Bool { ago15 != nil }
+    /// "Not falling" for a release gate: the trend must be known.
+    public var steadyOrUp: Bool { trendKnown && !falling }
+    public var prevFalling: Bool { guard let p = prev, let a = prevAgo15 else { return false }; return a - p >= fallingBy }
+    public var word: String { !trendKnown ? "trend unknown" : rising ? "rising" : falling ? "falling" : "steady" }
+}
+
+public enum PlanEngine {
+    static func minutes(_ a: Date, _ b: Date) -> Double { b.timeIntervalSince(a) / 60 }
+
+    static func value(_ readings: [PlanReading], minutesBefore m: Double, of ref: Date, tolerance: Double = 4) -> Double? {
+        var best: (Double, Double)?
+        for r in readings {
+            let d = abs(minutes(r.at, ref) - m)
+            if d <= tolerance, best == nil || d < best!.0 { best = (d, r.bg) }
+        }
+        return best?.1
+    }
+
+    public static func trend(_ readings: [PlanReading], _ s: PlanSettings) -> PlanTrend? {
+        guard let last = readings.last else { return nil }
+        let prev = readings.count >= 2 ? readings[readings.count - 2] : nil
+        let prevOK = prev.map { minutes($0.at, last.at) <= 11 } ?? false
+        return PlanTrend(
+            bg: last.bg,
+            prev: prevOK ? prev?.bg : nil,
+            ago15: value(readings, minutesBefore: 15, of: last.at),
+            ago30: value(readings, minutesBefore: 30, of: last.at),
+            prevAgo15: prevOK ? value(readings, minutesBefore: 15, of: prev!.at) : nil,
+            risingBy: s.risingBy, fallingBy: s.fallingBy
+        )
+    }
+
+    public static func fresh(_ i: PlanInputs, _ s: PlanSettings) -> Bool {
+        guard let last = i.readings.last, minutes(last.at, i.now) <= s.freshMinutes, minutes(last.at, i.now) >= -1 else { return false }
+        guard let age = i.loopAgeMinutes, age <= 15 else { return false }
+        return true
+    }
+
+    // MARK: Logging a meal
+
+    /// Should the Now bolus wait? nil = give at once; otherwise the reason shown to the user.
+    public static func waitReason(trend: PlanTrend?, fresh: Bool, paused: Bool, mealSaysWait: Bool, on: Bool, _ s: PlanSettings) -> String? {
+        if paused { return "a pause is on" }
+        guard on else { return nil }
+        guard fresh, let t = trend else { return "no fresh glucose reading" }
+        if t.bg < s.waitUnder { return "glucose is under \(Int(s.waitUnder))" }
+        if t.falling { return "glucose is falling" }
+        if mealSaysWait { return "this meal is set to wait" }
+        return nil
+    }
+
+    /// Portions for the Later carbs: never more than maxPortion each; more carbs become more portions.
+    public static func portions(later: Double, count: Int, firstAfterMinutes: Double, gapMinutes: Double, from mealAt: Date, _ s: PlanSettings) -> [PlanPortion] {
+        let total = min(max(0, later.rounded()), s.laterLimit)
+        guard total >= 1 else { return [] }
+        let n = max(max(1, count), Int((total / s.maxPortion).rounded(.up)))
+        let each = (total / Double(n)).rounded(.down)
+        var left = total
+        var out: [PlanPortion] = []
+        for k in 0 ..< n {
+            let g = k == n - 1 ? left : each
+            left -= g
+            if g >= 1 { out.append(PlanPortion(grams: g, due: mealAt.addingTimeInterval((firstAfterMinutes + Double(k) * gapMinutes) * 60))) }
+        }
+        return out
+    }
+
+    public static func makePlan(
+        id: String, name: String, loggedAt: Date, mealAt: Date, typedCarbs: Double, nowCarbs: Double, long: Bool,
+        startBG: Double?, bolusUnits: Double, waits: Bool, waitWhy: String, waitedForFall: Bool,
+        portions: [PlanPortion], gapMinutes: Double, switches: PlanSwitches, _ s: PlanSettings
+    ) -> MealPlan {
+        MealPlan(
+            id: id, name: name, loggedAt: loggedAt, mealAt: mealAt, typedCarbs: typedCarbs, nowCarbs: nowCarbs, long: long,
+            startBG: startBG, switches: switches, bolusUnits: bolusUnits, waitingUnits: waits ? bolusUnits : 0,
+            waitWhy: waits ? waitWhy : "", waitedForFall: waits && waitedForFall, firstReleaseAt: nil,
+            givenUnits: waits ? 0 : bolusUnits, bolusEnds: mealAt.addingTimeInterval(s.bolusEndsMinutes * 60),
+            portions: switches.later ? portions : [], gapMinutes: gapMinutes, extraGrams: 0, lastEntryAt: nil, earlyInRow: 0,
+            endAt: mealAt.addingTimeInterval((long ? s.longHours : s.planHours) * 3600), endHandled: false, endNotice: false,
+            roundAdded: false, finishedAt: nil, failedUnits: nil
+        )
+    }
+
+    // MARK: The user's buttons
+
+    public static func giveNow(_ state: inout PlanState, plan id: String) -> Double {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return 0 }
+        let u = state.plans[k].waitingUnits
+        state.plans[k].waitingUnits = 0
+        state.plans[k].givenUnits += u
+        if state.plans[k].firstReleaseAt == nil { state.plans[k].firstReleaseAt = Date() }
+        return u
+    }
+
+    public static func cancel(_ state: inout PlanState, plan id: String, at now: Date) {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
+        state.plans[k].waitingUnits = 0
+        state.plans[k].finishedAt = now
+    }
+
+    public static func addRound(_ state: inout PlanState, plan id: String, at now: Date, _ s: PlanSettings) {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
+        var p = state.plans[k]
+        let step = s.roundHours * 60 / Double(max(1, s.roundPortions))
+        for j in 0 ..< s.roundPortions where p.laterPlanned + p.extraGrams + s.roundGrams <= s.laterLimit {
+            var q = PlanPortion(grams: s.roundGrams, due: now.addingTimeInterval(Double(j) * step * 60)); q.round = true
+            p.portions.append(q)
+        }
+        p.endAt = max(p.endAt, now).addingTimeInterval(s.roundHours * 3600)
+        p.roundAdded = true; p.endNotice = false; p.finishedAt = nil
+        state.plans[k] = p
+    }
+
+    public static func extend(_ state: inout PlanState, plan id: String, at now: Date, _ s: PlanSettings) {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
+        state.plans[k].endAt = max(state.plans[k].endAt, now).addingTimeInterval(s.roundHours * 3600)
+        state.plans[k].endNotice = false; state.plans[k].finishedAt = nil; state.plans[k].roundAdded = true
+    }
+
+    public static func makeLong(_ state: inout PlanState, plan id: String, _ s: PlanSettings) {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }), state.plans[k].finishedAt == nil else { return }
+        state.plans[k].long = true
+        state.plans[k].endAt = state.plans[k].mealAt.addingTimeInterval(s.longHours * 3600)
+    }
+
+    public static func paused(_ state: PlanState) -> Bool { state.pause != nil }
+
+    /// Insulin still waiting, for the calculator and Bolus check to subtract.
+    public static func waitingUnits(_ state: PlanState) -> Double {
+        state.plans.filter { $0.finishedAt == nil }.reduce(0) { $0 + $1.waitingUnits }
+    }
+
+    /// True when a running plan still has later carbs to come, or is a Long meal: its older carbs are spared from the write-off.
+    public static func sparesWriteOff(_ state: PlanState, at now: Date) -> Bool {
+        state.plans.contains { $0.finishedAt == nil && now < $0.endAt && ($0.long || $0.nextPortion != nil) }
+    }
+
+    // MARK: One step per sensor reading
+
+    public static func step(_ state: inout PlanState, _ i: PlanInputs, _ s: PlanSettings) -> [PlanAction] {
+        var out: [PlanAction] = []
+        let now = i.now
+        // tidy: forget finished plans after 30 minutes
+        state.plans.removeAll { if let f = $0.finishedAt { return minutes(f, now) > 30 } else { return false } }
+
+        let isFresh = fresh(i, s)
+        let t = trend(i.readings, s)
+
+        // once per sensor reading
+        if let last = i.readings.last, isFresh {
+            if state.lastSteppedReading == last.at { return [] }
+            state.lastSteppedReading = last.at
+        }
+
+        // ---- pause ----
+        let pauseOn = state.plans.contains { $0.finishedAt == nil && $0.switches.pause } || state.plans.allSatisfy { $0.finishedAt != nil }
+        if pauseOn {
+            var trigger: String?
+            if isFresh, let t = t, t.bg < s.lowBG { trigger = "low" }
+            if let r = i.lastRescueAt, state.lastRescueSeen.map({ r > $0 }) ?? true {
+                state.lastRescueSeen = r
+                if minutes(r, now) <= s.pauseMaxMinutes { trigger = "rescue" }
+            }
+            let alert = i.lowAlertLevel >= s.pauseAlertLevel
+            if let why = trigger {
+                if var p = state.pause {
+                    p.lastTrigger = now; p.alertOnly = false; p.why = why; state.pause = p
+                } else {
+                    state.pause = PlanPause(start: now, lastTrigger: now, why: why, alertOnly: false, alertClearSince: nil)
+                    out.append(.log(plan: "", what: "pauseStart", detail: why))
+                }
+            } else if alert, state.pause == nil {
+                state.pause = PlanPause(start: now, lastTrigger: now, why: "alert", alertOnly: true, alertClearSince: nil)
+                out.append(.log(plan: "", what: "pauseStart", detail: "alert"))
+            }
+            if var p = state.pause, trigger == nil {
+                var end = false
+                if p.alertOnly {
+                    if alert { p.alertClearSince = nil } else {
+                        if p.alertClearSince == nil { p.alertClearSince = now }
+                        end = minutes(p.alertClearSince!, now) >= s.alertClearMinutes
+                    }
+                } else if !alert, isFresh, let t = t, minutes(p.start, now) >= s.pauseMinMinutes {
+                    let since = minutes(p.lastTrigger, now)
+                    end = (t.bg >= s.resumeHigh && t.steadyOrUp)
+                        || (since >= s.resumeAfterMinutes && t.bg >= s.resumeLevel && t.steadyOrUp)
+                        || (since >= s.pauseMaxMinutes && t.bg >= s.lowBG)
+                }
+                if end {
+                    let add = now.timeIntervalSince(p.start)
+                    for k in state.plans.indices where state.plans[k].finishedAt == nil {
+                        state.plans[k].endAt.addTimeInterval(add)
+                        state.plans[k].bolusEnds.addTimeInterval(add)
+                    }
+                    state.pause = nil
+                    out.append(.log(plan: "", what: "pauseEnd", detail: "\(Int(add / 60)) min"))
+                } else { state.pause = p }
+            }
+        } else if state.pause != nil { state.pause = nil }
+
+        if state.pause != nil {
+            state.smbOff = true; state.smbOffWhy = "pause"
+            return out
+        }
+
+        guard isFresh, let t = t else {
+            // nothing automatic without a fresh reading; keep the flag as it was for a waiting bolus
+            let waiting = state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 && $0.firstReleaseAt == nil }
+            state.smbOff = waiting && state.smbOff; state.smbOffWhy = state.smbOff ? "bolus waiting" : ""
+            return out
+        }
+
+        // ---- waiting boluses: oldest first, one release per reading ----
+        var remaining = max(0, i.calledFor ?? 0)
+        var released = false
+        let order = state.plans.indices.sorted { state.plans[$0].loggedAt < state.plans[$1].loggedAt }
+        for k in order where state.plans[k].finishedAt == nil && state.plans[k].waitingUnits > 0 {
+            var p = state.plans[k]
+            if now >= p.bolusEnds {
+                out.append(.log(plan: p.id, what: "bolusEnded", detail: String(format: "%.2f U not given", p.waitingUnits)))
+                p.waitingUnits = 0; state.plans[k] = p; continue
+            }
+            if released { continue }
+            let steady = t.steadyOrUp && (!p.waitedForFall || !t.prevFalling)
+            var route: String?
+            if t.bg >= s.goRisingAt, t.rising, steady { route = "rising" }
+            else if let b0 = p.startBG, t.bg >= b0 + s.goOverStart, t.bg >= s.goOverStartFloor, steady { route = "over start" }
+            else if t.bg >= s.goLevel, steady { route = "level" }
+            else if minutes(p.loggedAt, now) >= s.clockMinutes, t.bg >= s.clockLevel, t.bg >= (p.startBG ?? t.bg), steady { route = "clock" }
+            guard let r = route else { continue }
+            let give = (min(p.waitingUnits, remaining, i.maxBolus, max(0, i.iobRoom)) * 20).rounded(.down) / 20
+            guard give >= 0.05 else { continue }
+            if i.closedLoop {
+                p.waitingUnits = ((p.waitingUnits - give) * 100).rounded() / 100
+                if p.waitingUnits < 0.05 { p.waitingUnits = 0 }
+                p.givenUnits += give
+                if p.firstReleaseAt == nil { p.firstReleaseAt = now }
+                remaining -= give; released = true
+                out.append(.bolus(plan: p.id, units: give, route: r))
+            } else {
+                out.append(.log(plan: p.id, what: "readyLoopOpen", detail: String(format: "%.2f U", give)))
+            }
+            state.plans[k] = p
+        }
+
+        // ---- later carbs: one entry per reading, spaced across all plans ----
+        var entered = false
+        let gapOK = state.lastPortionAt.map { minutes($0, now) >= s.minGapMinutes } ?? true
+        for k in order where state.plans[k].finishedAt == nil {
+            var p = state.plans[k]
+            defer { state.plans[k] = p }
+            // end of plan
+            if now >= p.endAt {
+                if !p.endHandled {
+                    p.endHandled = true
+                    if p.switches.end, !p.roundAdded, (p.nextPortion != nil || !p.portions.isEmpty), t.bg >= s.endLevel, t.steadyOrUp {
+                        if i.night, s.nightAuto, i.closedLoop {
+                            state.plans[k] = p
+                            addRound(&state, plan: p.id, at: now, s)
+                            p = state.plans[k]
+                            out.append(.log(plan: p.id, what: "nightRound", detail: "\(s.roundPortions) x \(Int(s.roundGrams)) g"))
+                            continue
+                        }
+                        p.endNotice = true
+                        out.append(.notice(plan: p.id, text: "\(p.name) ended, still \(Int(t.bg)). Not all covered."))
+                        continue
+                    }
+                }
+                if !p.endNotice, p.waitingUnits == 0 { p.finishedAt = now; out.append(.log(plan: p.id, what: "ended", detail: "\(Int(p.laterPlanned + p.extraGrams - p.laterEntered)) g not entered")) }
+                continue
+            }
+            guard p.switches.later, !entered, gapOK, !p.portions.isEmpty else { continue }
+            let line = p.long ? s.longLine : s.laterLine
+            let stuck = t.bg >= s.stuckLevel && (t.ago30.map { t.bg >= $0 } ?? false) && p.lastEntryAt != nil
+            if let n = p.nextPortion {
+                let due = now >= p.portions[n].due
+                var kind: String?
+                if due, t.bg >= line, t.steadyOrUp { kind = "scheduled" }
+                else if !due, p.switches.sooner, t.steadyOrUp,
+                        minutes(p.loggedAt, now) >= (p.long ? s.longSoonerNotBeforeMinutes : s.soonerNotBeforeMinutes) {
+                    let fast = t.bg >= s.fastLevel && t.rising
+                    let room = p.earlyInRow < s.maxEarlyInRow || (p.lastEntryAt.map { minutes($0, now) >= p.gapMinutes } ?? true)
+                    if room, fast { kind = "early-fast" } else if room, stuck { kind = "early-stuck" }
+                }
+                guard let kd = kind else { continue }
+                if i.closedLoop {
+                    p.portions[n].enteredAt = now
+                    p.portions[n].early = kd != "scheduled"
+                    if kd == "scheduled" { p.earlyInRow = 0 }
+                    else if p.earlyInRow >= s.maxEarlyInRow { p.earlyInRow = 1 }
+                    else { p.earlyInRow += 1 }
+                    p.lastEntryAt = now; state.lastPortionAt = now; entered = true
+                    out.append(.carbs(plan: p.id, grams: p.portions[n].grams, kind: p.portions[n].round == true ? "round" : kd))
+                } else if due {
+                    out.append(.log(plan: p.id, what: "dueLoopOpen", detail: "\(Int(p.portions[n].grams)) g"))
+                }
+            } else if p.switches.after, t.bg >= s.afterLevel, t.steadyOrUp,
+                      p.laterPlanned + p.extraGrams + s.afterGrams <= s.laterLimit,
+                      p.lastEntryAt.map({ minutes($0, now) >= (stuck ? s.minGapMinutes : s.afterGapMinutes) }) ?? true {
+                if i.closedLoop {
+                    p.extraGrams += s.afterGrams
+                    p.lastEntryAt = now; state.lastPortionAt = now; entered = true
+                    out.append(.carbs(plan: p.id, grams: s.afterGrams, kind: "after"))
+                }
+            }
+        }
+
+        // ---- the single "automatic boluses off" reason from the list ----
+        let holding = state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 && $0.firstReleaseAt == nil } && t.bg < s.smbBackAt
+        state.smbOff = holding || released
+        state.smbOffWhy = released ? "bolus released this reading" : holding ? "bolus waiting" : ""
+        return out
+    }
+
+    // MARK: What the card says
+
+    static func clock(_ d: Date, _ tz: TimeZone) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = tz; f.dateFormat = "h:mm a"
+        return f.string(from: d).lowercased()
+    }
+
+    /// The nearest condition for each part of a plan: (now line, next line, end line).
+    public static func lines(_ p: MealPlan, state: PlanState, bg: Double?, _ s: PlanSettings, tz: TimeZone = .current, now: Date = Date()) -> (now: String?, next: String?, end: String) {
+        var nowLine: String?
+        if p.waitingUnits > 0 {
+            let u = String(format: "%.2f U waiting", p.waitingUnits)
+            if let ps = state.pause {
+                nowLine = "\(u). Paused after \(ps.why) \(clock(ps.start, tz)). Resumes at \(Int(s.resumeHigh)), or \(clock(ps.lastTrigger.addingTimeInterval(s.resumeAfterMinutes * 60), tz)) at \(Int(s.resumeLevel)). Nothing dropped."
+            } else if p.firstReleaseAt != nil {
+                nowLine = "\(u): not called for yet."
+            } else {
+                let clockAt = p.loggedAt.addingTimeInterval(s.clockMinutes * 60)
+                nowLine = now < clockAt
+                    ? "\(u). Goes at \(Int(s.goRisingAt)) rising, or \(clock(clockAt, tz)) if \(Int(s.clockLevel)) or more."
+                    : "\(u). Goes at \(Int(s.clockLevel)) or more, not falling."
+            }
+        }
+        var next: String?
+        if let n = p.nextPortion {
+            let line = Int(p.long ? s.longLine : s.laterLine)
+            let q = p.portions[n]
+            next = now >= q.due
+                ? "\(Int(q.grams)) g was due \(clock(q.due, tz)). Goes in at \(line) or more."
+                : "\(Int(q.grams)) g at \(clock(q.due, tz)) if \(line) or more."
+        } else if !p.portions.isEmpty, p.switches.after, p.finishedAt == nil {
+            next = p.extraGrams > 0
+                ? "All portions in. \(Int(p.extraGrams)) g extra entered; more only at \(Int(s.afterLevel)) or more."
+                : "All portions in. More only at \(Int(s.afterLevel)) or more."
+        }
+        return (nowLine, next, "Ends \(clock(p.endAt, tz))")
+    }
+}
+
+
+// MARK: - Unified meal plan: settings and stored state (Foundation only)
+
+/// One tunable number: where it lives, how it is shown, and its limits. The settings page is built from this table.
+public struct PlanNumber {
+    public let key: String
+    public let group: String
+    public let label: String
+    public let unit: String
+    public let path: WritableKeyPath<PlanSettings, Double>
+    public let range: ClosedRange<Double>
+    public let step: Double
+}
+
+public struct PlanCount {
+    public let key: String
+    public let group: String
+    public let label: String
+    public let path: WritableKeyPath<PlanSettings, Int>
+    public let range: ClosedRange<Int>
+}
+
+public enum PlanConfig {
+    public static var store: UserDefaults = .standard
+    public static let enabledKey = "Plan.enabled"
+    public static let numbersKey = "Plan.numbers"
+    public static let countsKey = "Plan.counts"
+    public static let nightAutoKey = "Plan.nightAuto"
+    public static let compareOddKey = "Plan.compare.oddDates"
+    public static let compareBlockDaysKey = "Plan.compare.blockDays"
+    public static let compareFromKey = "Plan.compare.from"
+
+    /// The unified system is on. Off until its screens are in place, so the old and new engines never run together.
+    public static var enabled: Bool { store.object(forKey: enabledKey) as? Bool ?? false }
+
+    public static let groups = ["Waits for the rise", "Later carbs", "Sooner", "After the scheduled portions", "At the end time", "Pause after a low or rescue", "Trend"]
+
+    public static let numbers: [PlanNumber] = [
+        PlanNumber(key: "waitUnder", group: "Waits for the rise", label: "Bolus waits when glucose is under", unit: "mg/dL", path: \.waitUnder, range: 70 ... 160, step: 5),
+        PlanNumber(key: "goRisingAt", group: "Waits for the rise", label: "Goes when rising at", unit: "mg/dL", path: \.goRisingAt, range: 90 ... 180, step: 5),
+        PlanNumber(key: "goOverStart", group: "Waits for the rise", label: "Goes at this much over logging", unit: "mg/dL", path: \.goOverStart, range: 10 ... 80, step: 5),
+        PlanNumber(key: "goLevel", group: "Waits for the rise", label: "Goes when not falling at", unit: "mg/dL", path: \.goLevel, range: 110 ... 220, step: 5),
+        PlanNumber(key: "clockMinutes", group: "Waits for the rise", label: "Latest: after", unit: "min", path: \.clockMinutes, range: 10 ... 120, step: 5),
+        PlanNumber(key: "clockLevel", group: "Waits for the rise", label: "Latest: needs glucose at", unit: "mg/dL", path: \.clockLevel, range: 90 ... 180, step: 5),
+        PlanNumber(key: "smbBackAt", group: "Waits for the rise", label: "Automatic boluses back at", unit: "mg/dL", path: \.smbBackAt, range: 110 ... 220, step: 5),
+        PlanNumber(key: "bolusEndsMinutes", group: "Waits for the rise", label: "A waiting bolus ends after", unit: "min", path: \.bolusEndsMinutes, range: 60 ... 360, step: 15),
+        PlanNumber(key: "laterLine", group: "Later carbs", label: "Each portion waits under", unit: "mg/dL", path: \.laterLine, range: 80 ... 180, step: 5),
+        PlanNumber(key: "longLine", group: "Later carbs", label: "Long meal: waits under", unit: "mg/dL", path: \.longLine, range: 100 ... 220, step: 5),
+        PlanNumber(key: "maxPortion", group: "Later carbs", label: "Most per portion", unit: "g", path: \.maxPortion, range: 5 ... 40, step: 1),
+        PlanNumber(key: "minGapMinutes", group: "Later carbs", label: "Least time apart", unit: "min", path: \.minGapMinutes, range: 10 ... 90, step: 5),
+        PlanNumber(key: "laterLimit", group: "Later carbs", label: "Most later carbs per meal", unit: "g", path: \.laterLimit, range: 20 ... 300, step: 5),
+        PlanNumber(key: "defaultGapMinutes", group: "Later carbs", label: "Portions apart when split", unit: "min", path: \.defaultGapMinutes, range: 15 ... 120, step: 5),
+        PlanNumber(key: "longFirstMinutes", group: "Later carbs", label: "Long meal: first portion after", unit: "min", path: \.longFirstMinutes, range: 30 ... 180, step: 5),
+        PlanNumber(key: "longNowShare", group: "Later carbs", label: "Long meal: share now", unit: "", path: \.longNowShare, range: 0 ... 1, step: 0.05),
+        PlanNumber(key: "planHours", group: "Later carbs", label: "Plan ends after", unit: "h", path: \.planHours, range: 2 ... 10, step: 0.5),
+        PlanNumber(key: "longHours", group: "Later carbs", label: "Long meal ends after", unit: "h", path: \.longHours, range: 4 ... 12, step: 0.5),
+        PlanNumber(key: "fastLevel", group: "Sooner", label: "Rising fast: at", unit: "mg/dL", path: \.fastLevel, range: 110 ... 220, step: 5),
+        PlanNumber(key: "stuckLevel", group: "Sooner", label: "Stuck high: at", unit: "mg/dL", path: \.stuckLevel, range: 140 ... 260, step: 5),
+        PlanNumber(key: "soonerNotBeforeMinutes", group: "Sooner", label: "Not in the first", unit: "min", path: \.soonerNotBeforeMinutes, range: 0 ... 90, step: 5),
+        PlanNumber(key: "longSoonerNotBeforeMinutes", group: "Sooner", label: "Long meal: not in the first", unit: "min", path: \.longSoonerNotBeforeMinutes, range: 0 ... 180, step: 5),
+        PlanNumber(key: "afterLevel", group: "After the scheduled portions", label: "More carbs only at", unit: "mg/dL", path: \.afterLevel, range: 140 ... 260, step: 5),
+        PlanNumber(key: "afterGrams", group: "After the scheduled portions", label: "Each", unit: "g", path: \.afterGrams, range: 5 ... 30, step: 1),
+        PlanNumber(key: "afterGapMinutes", group: "After the scheduled portions", label: "Spacing", unit: "min", path: \.afterGapMinutes, range: 20 ... 120, step: 5),
+        PlanNumber(key: "endLevel", group: "At the end time", label: "Counts as still high at", unit: "mg/dL", path: \.endLevel, range: 140 ... 260, step: 5),
+        PlanNumber(key: "roundGrams", group: "At the end time", label: "One round: each portion", unit: "g", path: \.roundGrams, range: 5 ... 30, step: 1),
+        PlanNumber(key: "roundHours", group: "At the end time", label: "One round: over", unit: "h", path: \.roundHours, range: 0.5 ... 4, step: 0.5),
+        PlanNumber(key: "lowBG", group: "Pause after a low or rescue", label: "Starts under", unit: "mg/dL", path: \.lowBG, range: 55 ... 90, step: 1),
+        PlanNumber(key: "pauseMinMinutes", group: "Pause after a low or rescue", label: "Lasts at least", unit: "min", path: \.pauseMinMinutes, range: 0 ... 90, step: 5),
+        PlanNumber(key: "resumeHigh", group: "Pause after a low or rescue", label: "Resumes at", unit: "mg/dL", path: \.resumeHigh, range: 100 ... 200, step: 5),
+        PlanNumber(key: "resumeAfterMinutes", group: "Pause after a low or rescue", label: "Or after", unit: "min", path: \.resumeAfterMinutes, range: 20 ... 180, step: 5),
+        PlanNumber(key: "resumeLevel", group: "Pause after a low or rescue", label: "Then needs glucose at", unit: "mg/dL", path: \.resumeLevel, range: 80 ... 160, step: 5),
+        PlanNumber(key: "pauseMaxMinutes", group: "Pause after a low or rescue", label: "Lasts at most", unit: "min", path: \.pauseMaxMinutes, range: 30 ... 240, step: 5),
+        PlanNumber(key: "alertClearMinutes", group: "Pause after a low or rescue", label: "Alert-only pause ends after clear", unit: "min", path: \.alertClearMinutes, range: 0 ... 60, step: 5),
+        PlanNumber(key: "risingBy", group: "Trend", label: "Rising: up in 15 minutes", unit: "mg/dL", path: \.risingBy, range: 10 ... 50, step: 1),
+        PlanNumber(key: "fallingBy", group: "Trend", label: "Falling: down in 15 minutes", unit: "mg/dL", path: \.fallingBy, range: 10 ... 50, step: 1)
+    ]
+
+    public static let counts: [PlanCount] = [
+        PlanCount(key: "defaultPortions", group: "Later carbs", label: "Portions when split", path: \.defaultPortions, range: 1 ... 8),
+        PlanCount(key: "longPortions", group: "Later carbs", label: "Long meal: portions", path: \.longPortions, range: 1 ... 10),
+        PlanCount(key: "maxEarlyInRow", group: "Sooner", label: "Most early portions in a row", path: \.maxEarlyInRow, range: 1 ... 5),
+        PlanCount(key: "roundPortions", group: "At the end time", label: "One round: portions", path: \.roundPortions, range: 1 ... 6)
+    ]
+
+    /// The defaults with the user's changes applied. A number outside its limits is pulled back inside.
+    public static var settings: PlanSettings {
+        var s = PlanSettings()
+        let changed = store.dictionary(forKey: numbersKey) as? [String: Double] ?? [:]
+        for n in numbers { if let v = changed[n.key] { s[keyPath: n.path] = min(max(v, n.range.lowerBound), n.range.upperBound) } }
+        let ints = store.dictionary(forKey: countsKey) as? [String: Int] ?? [:]
+        for c in counts { if let v = ints[c.key] { s[keyPath: c.path] = min(max(v, c.range.lowerBound), c.range.upperBound) } }
+        if let b = store.object(forKey: nightAutoKey) as? Bool { s.nightAuto = b }
+        return s
+    }
+
+    public static func set(_ key: String, to value: Double?) {
+        var d = store.dictionary(forKey: numbersKey) as? [String: Double] ?? [:]
+        d[key] = value
+        store.set(d, forKey: numbersKey)
+    }
+
+    public static func setCount(_ key: String, to value: Int?) {
+        var d = store.dictionary(forKey: countsKey) as? [String: Int] ?? [:]
+        d[key] = value
+        store.set(d, forKey: countsKey)
+    }
+
+    // Switches: "on", "off" or "compare".
+    public static let switchNames = ["wait", "later", "sooner", "after", "end", "pause"]
+    public static func mode(_ name: String) -> String { store.string(forKey: "Plan.switch.\(name)") ?? "on" }
+    public static func setMode(_ name: String, _ mode: String) { store.set(mode, forKey: "Plan.switch.\(name)") }
+
+    /// Which arm a date falls in for switches set to Compare: true = on.
+    public static func compareArmOn(_ date: Date, calendar: Calendar = .current) -> Bool {
+        let days = store.integer(forKey: compareBlockDaysKey)
+        if days > 0, let from = store.object(forKey: compareFromKey) as? Date {
+            let n = calendar.dateComponents([.day], from: calendar.startOfDay(for: from), to: calendar.startOfDay(for: date)).day ?? 0
+            return (max(0, n) / days) % 2 == 0
+        }
+        return calendar.component(.day, from: date) % 2 == 1
+    }
+
+    /// The switches as they stand for a meal logged at `date`; fixed on the plan from then on.
+    public static func switches(at date: Date, calendar: Calendar = .current) -> PlanSwitches {
+        var w = PlanSwitches()
+        var arms: [String] = []
+        func on(_ name: String) -> Bool {
+            switch mode(name) {
+            case "off": return false
+            case "compare":
+                let a = compareArmOn(date, calendar: calendar)
+                arms.append("\(name):\(a ? "on" : "off")")
+                return a
+            default: return true
+            }
+        }
+        w.wait = on("wait"); w.later = on("later"); w.sooner = on("sooner")
+        w.after = on("after"); w.end = on("end"); w.pause = on("pause")
+        w.arm = arms.joined(separator: ",")
+        return w
+    }
+}
+
+/// The stored waiting list. Every change is written to disk at once, so a restart loses nothing.
+public final class PlanStore {
+    public static let shared = PlanStore()
+    public static let stateKey = "Plan.state"
+    private let lock = NSLock()
+    private var state: PlanState
+    private let store: UserDefaults
+
+    /// What the bolus calculator calls for now (carbs on board, glucose, trend, insulin on board; 80%), set by the app.
+    public var calledForProvider: (() async -> Double?)?
+    public var lowAlertLevelProvider: (() -> Int)?
+    /// A dose that failed, or an end-of-plan notice: (plan id, text, isFailure).
+    public var noticeHandler: ((String, String, Bool) -> Void)?
+
+    public init(store: UserDefaults = .standard) {
+        self.store = store
+        if let data = store.data(forKey: PlanStore.stateKey), let s = try? JSONDecoder().decode(PlanState.self, from: data) {
+            state = s
+        } else { state = PlanState() }
+    }
+
+    public var snapshot: PlanState { lock.lock(); defer { lock.unlock() }; return state }
+
+    @discardableResult public func mutate<T>(_ body: (inout PlanState) -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        let before = state
+        let r = body(&state)
+        if state != before, let data = try? JSONEncoder().encode(state) { store.set(data, forKey: PlanStore.stateKey) }
+        return r
+    }
+
+    public func add(_ plan: MealPlan) { mutate { $0.plans.append(plan) } }
+    public func step(_ inputs: PlanInputs, _ s: PlanSettings) -> [PlanAction] { mutate { PlanEngine.step(&$0, inputs, s) } }
+
+    public var holdsAutomaticBoluses: Bool { PlanConfig.enabled && snapshot.smbOff }
+    public var waitingUnits: Double { PlanConfig.enabled ? PlanEngine.waitingUnits(snapshot) : 0 }
+    public var paused: Bool { PlanConfig.enabled && snapshot.pause != nil }
+    public var running: [MealPlan] { snapshot.plans.filter { $0.finishedAt == nil } }
+
+    /// A released bolus the pump did not confirm: taken back out of "given" and shown on the card. Never retried by itself.
+    public func noteFailed(plan id: String, units: Double) {
+        mutate { st in
+            guard let k = st.plans.firstIndex(where: { $0.id == id }) else { return }
+            st.plans[k].givenUnits = max(0, st.plans[k].givenUnits - units)
+            st.plans[k].failedUnits = (st.plans[k].failedUnits ?? 0) + units
+        }
+    }
+
+    /// A carb entry that could not be saved: the portion goes back on the list.
+    public func noteCarbsNotSaved(plan id: String, grams: Double, kind: String) {
+        mutate { st in
+            guard let k = st.plans.firstIndex(where: { $0.id == id }) else { return }
+            if kind == "after" { st.plans[k].extraGrams = max(0, st.plans[k].extraGrams - grams) }
+            else if let n = st.plans[k].portions.lastIndex(where: { $0.enteredAt != nil }) { st.plans[k].portions[n].enteredAt = nil; st.plans[k].portions[n].early = nil }
+        }
     }
 }

@@ -327,6 +327,9 @@ final class BaseAPSManager: APSManager, Injectable {
     }
 
     private func executeLoop(loopStatRecord: inout LoopStats) async throws {
+        // Unified meal plan: step the waiting list once, before the loop's own calculation, so a
+        // released bolus or an entered portion is already counted when the loop decides.
+        await stepMealPlans()
         try await determineBasal()
 
         // Handle open loop
@@ -344,6 +347,116 @@ final class BaseAPSManager: APSManager, Injectable {
         loopStatRecord.duration = roundDouble((loopStatRecord.end! - loopStatRecord.start).timeInterval / 60, 2)
         loopStatRecord.loopStatus = "Success"
         await loopCompleted(loopStatRecord: loopStatRecord)
+    }
+
+    // MARK: - Unified meal plan (2026-12-13)
+
+    /// One step of the waiting list per loop cycle. Carbs are stored and a released bolus is given
+    /// before the loop's calculation runs. Nothing here runs unless the unified system is on.
+    private func stepMealPlans() async {
+        guard PlanConfig.enabled else { return }
+        let planSettings = PlanConfig.settings
+        let now = Date()
+
+        // Sensor readings of the last hour, oldest first.
+        var readings: [PlanReading] = []
+        if let rows = try? await fetchGlucose(predicate: NSPredicate.predicateForOneHourAgo, fetchLimit: 14) {
+            readings = await privateContext.perform {
+                rows.compactMap { row -> PlanReading? in
+                    guard let date = row.date else { return nil }
+                    return PlanReading(at: date, bg: Double(row.glucose))
+                }.sorted { $0.at < $1.at }
+            }
+        }
+
+        // The newest rescue carbs of the last four hours, entered by any route.
+        let lastRescue: Date? = await privateContext.perform {
+            let request = CarbEntryStored.fetchRequest()
+            request.predicate = NSPredicate(
+                format: "date >= %@ AND isFPU == NO AND isRescueCarbs == YES",
+                now.addingTimeInterval(-4 * 3600) as NSDate
+            )
+            request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+            request.fetchLimit = 1
+            return (try? self.privateContext.fetch(request))?.first?.date
+        }
+
+        let hasWork = !PlanStore.shared.running.isEmpty
+        let calledFor = hasWork ? await PlanStore.shared.calledForProvider?() : nil
+        let inputs = PlanInputs(
+            now: now,
+            readings: readings,
+            loopAgeMinutes: now.timeIntervalSince(lastLoopDate) / 60,
+            calledFor: calledFor,
+            maxBolus: Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber),
+            iobRoom: 99, // the calculator's amount is already within Max IOB
+            lowAlertLevel: PlanStore.shared.lowAlertLevelProvider?() ?? 0,
+            lastRescueAt: lastRescue,
+            closedLoop: settings.closedLoop,
+            night: NightConfig.current.isNight(now)
+        )
+        let actions = PlanStore.shared.step(inputs, planSettings)
+        guard !actions.isEmpty else { return }
+        let names = Dictionary(uniqueKeysWithValues: PlanStore.shared.snapshot.plans.map { ($0.id, $0.name) })
+        let bg = readings.last?.bg
+
+        func record(_ action: String, plan: String, _ more: [String: AlgorithmTelemetryJSONValue] = [:]) {
+            var payload: [String: AlgorithmTelemetryJSONValue] = [
+                "action": .string(action), "plan": .string(plan), "meal": .string(names[plan] ?? ""),
+                "bg": bg.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null
+            ]
+            for (k, v) in more { payload[k] = v }
+            algorithmTelemetryManager?.logEvent(AlgorithmTelemetryEvent(kind: .plan, timestamp: now, windowId: nil, payload: payload))
+        }
+
+        for action in actions {
+            switch action {
+            case let .carbs(plan, grams, kind):
+                let entry = CarbsEntry(
+                    id: UUID().uuidString,
+                    createdAt: now,
+                    actualDate: now,
+                    carbs: Decimal(grams),
+                    fat: nil,
+                    protein: nil,
+                    note: "\(names[plan] ?? "Meal"): later carbs (\(kind))",
+                    enteredBy: CarbsEntry.local,
+                    isFPU: false,
+                    fpuID: nil,
+                    isRescueCarbs: false,
+                    rescuePresetName: nil,
+                    tagIDs: nil
+                )
+                do {
+                    try await carbsStorage.storeCarbs([entry], areFetchedFromRemote: false)
+                    record("carbsEntered", plan: plan, ["grams": .double(grams), "how": .string(kind)])
+                    AlertStatusStore.shared.noteActivity("\(names[plan] ?? "Meal"): \(Int(grams)) g entered")
+                } catch {
+                    PlanStore.shared.noteCarbsNotSaved(plan: plan, grams: grams, kind: kind)
+                    record("carbsNotSaved", plan: plan, ["grams": .double(grams), "note": .string(error.localizedDescription)])
+                }
+            case let .bolus(plan, units, route):
+                var outcome: (Bool, String)?
+                await enactBolus(amount: units, isSMB: false) { success, message in
+                    if outcome == nil { outcome = (success, message) }
+                }
+                if outcome?.0 == true {
+                    record("bolusReleased", plan: plan, ["units": .double(units), "route": .string(route), "calledFor": calledFor.map { AlgorithmTelemetryJSONValue.double($0) } ?? .null])
+                    AlertStatusStore.shared.noteActivity(String(format: "%@: %.2f U given", names[plan] ?? "Meal", units))
+                } else {
+                    // Never retried by itself: the card shows it and he decides.
+                    PlanStore.shared.noteFailed(plan: plan, units: units)
+                    let text = String(format: "%@: %.2f U NOT given. %@", names[plan] ?? "Meal", units, outcome?.1 ?? "No answer from the pump.")
+                    record("bolusFailed", plan: plan, ["units": .double(units), "note": .string(outcome?.1 ?? "no answer")])
+                    PlanStore.shared.noticeHandler?(plan, text, true)
+                }
+            case let .notice(plan, text):
+                record("notice", plan: plan, ["text": .string(text)])
+                PlanStore.shared.noticeHandler?(plan, text, false)
+            case let .log(plan, what, detail):
+                record(what, plan: plan, ["detail": .string(detail)])
+            }
+        }
     }
 
     private func calculateLoopInterval() async -> Double? {

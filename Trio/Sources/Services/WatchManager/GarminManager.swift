@@ -285,6 +285,31 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
             self?.giveHeldBolus(held, units: units)
         }
 
+        // Unified meal plan: what the calculator calls for now, the low alert level, and its notices.
+        PlanStore.shared.lowAlertLevelProvider = { [weak self] in
+            self?.serviceResolver.resolve(UserNotificationsManager.self)?.lowAlertLevel ?? 0
+        }
+        PlanStore.shared.calledForProvider = { [weak self] in
+            guard let self, let calculator = self.serviceResolver.resolve(BolusCalculationManager.self) else { return nil }
+            // The bolus screen's own calculator with no new carbs: carbs on board, glucose, trend and
+            // insulin on board at the bolus percentage, within max bolus and Max IOB.
+            let result = await calculator.handleBolusCalculation(
+                carbs: 0,
+                useFattyMealCorrection: false,
+                useSuperBolus: false,
+                lastLoopDate: self.apsManager.lastLoopDate
+            )
+            return Double(truncating: result.insulinCalculated as NSNumber)
+        }
+        PlanStore.shared.noticeHandler = { [weak self] _, text, failure in
+            AlertStatusStore.shared.noteActivity(text)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                _ = self.sendAlert(kind: "meal", level: failure ? 2 : 1, text: text, id: UUID().uuidString)
+                self.serviceResolver.resolve(UserNotificationsManager.self)?.postHeldBolusNotice(text)
+            }
+        }
+
         connectIQ?.initialize(withUrlScheme: "Trio", uiOverrideDelegate: self)
 
         restoreDevices()

@@ -601,7 +601,8 @@ final class OpenAPS {
                 context: self.context,
                 glucose: glucose.first.map { Int($0.glucose) }
             )
-            let rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
+            // With the unified meal plan on, its one Pause replaces Rescue hold (PlanStore below).
+            let rescueHoldsSMBs = !PlanConfig.enabled && RescueHoldConfig.enabled && rescueHold.holding
 
             // A meal bolus held until glucose rises: no automatic boluses while it waits, or the
             // loop gives the meal's insulin itself and the held bolus then lands on top of it
@@ -609,7 +610,11 @@ final class OpenAPS {
             // Temp basals still follow glucose, within Max Basal.
             // Staged hold (2026-12-12): only while the FIRST part waits, and not once glucose is
             // over the line that brings automatic boluses back.
-            let heldBolusHoldsSMBs = HeldBolusConfig.enabled && HeldBolusStore.shared.holdsAutomaticBoluses
+            // Unified meal plan: one flag with its reasons (a pause, a bolus still waiting under the
+            // line, or a bolus released on this reading), set when the list was stepped in this cycle.
+            let heldBolusHoldsSMBs = PlanConfig.enabled
+                ? PlanStore.shared.holdsAutomaticBoluses
+                : (HeldBolusConfig.enabled && HeldBolusStore.shared.holdsAutomaticBoluses)
 
             // Compute tough meal state from persisted settings
             let trioSettings = self.storage.retrieve(OpenAPS.Trio.settings, as: TrioSettings.self) ?? TrioSettings()
