@@ -1260,19 +1260,22 @@ extension Treatments {
                         heldHere = true
                     }
                     let planSettings = PlanConfig.settings
+                    // The entry's own time. (A local named `date` is declared further down in this task, so the
+                    // model's property is named explicitly here.)
+                    let mealAt = self.date
                     let later = planLater
                     if waits || !later.isEmpty {
                         let mealName = atePreset?.name ?? (ateNewName.isEmpty ? "Meal" : ateNewName)
                         let units = isInsulinGiven && !externalInsulin ? Double(truncating: min(amount, maxBolus) as NSNumber) : 0
                         let loggedAt = Date()
                         var plan = PlanEngine.makePlan(
-                            id: UUID().uuidString, name: mealName, loggedAt: loggedAt, mealAt: date,
+                            id: UUID().uuidString, name: mealName, loggedAt: loggedAt, mealAt: mealAt,
                             typedCarbs: Double(truncating: planTotal as NSNumber), nowCarbs: Double(truncating: carbs as NSNumber),
                             long: planLong, startBG: currentBG > 0 ? Double(truncating: currentBG as NSNumber) : nil,
                             bolusUnits: units, waits: waits,
                             waitWhy: podBusy ? "the pod was busy" : (planWaitWhy.isEmpty ? "switched on by hand" : planWaitWhy),
                             waitedForFall: !podBusy && planWaitWhy.contains("falling"),
-                            portions: later.map { PlanPortion(grams: $0.grams, due: date.addingTimeInterval(Double($0.minutes) * 60)) },
+                            portions: later.map { PlanPortion(grams: $0.grams, due: mealAt.addingTimeInterval(Double($0.minutes) * 60)) },
                             gapMinutes: Double(planGap), switches: PlanConfig.switches(at: loggedAt), planSettings
                         )
                         if podBusy { plan.podBusy = true }
@@ -1288,7 +1291,7 @@ extension Treatments {
                                 "long": .bool(plan.long), "bolus": .double(units), "waits": .bool(waits),
                                 "why": .string(waits ? plan.waitWhy : ""), "touched": .bool(planWaitTouched), "podBusy": .bool(podBusy),
                                 "bg": .double(Double(truncating: currentBG as NSNumber)),
-                                "ateAt": .double(date.timeIntervalSince1970), "arm": .string(plan.switches.arm), "source": .string("phone")
+                                "ateAt": .double(mealAt.timeIntervalSince1970), "arm": .string(plan.switches.arm), "source": .string("phone")
                             ]
                         ))
                     }
