@@ -2802,7 +2802,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (121 rule tests). Keep the two copies identical.
+// OpenDose engine/ (128 rule tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2870,6 +2870,11 @@ public struct PlanSettings: Codable, Equatable {
     public var pauseMaxMinutes = 120.0
     public var alertClearMinutes = 15.0
     public var pauseAlertLevel = 2
+    /// The safer choice after rescue carbs: automatic boluses also stay off until the older Rescue Hold ends
+    /// (75 minutes, or glucose at its resume line), even if the pause has already resumed.
+    public var keepRescueHold = false
+    public var saferMinutes = 75.0
+    public var saferEndAt = 150.0
 
     public init() {}
 }
@@ -3139,6 +3144,16 @@ public enum PlanEngine {
         state.plans[k].endNotice = false
         state.plans[k].waitingUnits = 0
         state.plans[k].finishedAt = now
+    }
+
+    /// The safer choice after rescue carbs (a setting, off unless switched on): automatic boluses stay
+    /// off for a set time after the rescue, or until glucose is back at a line, even when the pause
+    /// has already resumed. Entering later carbs does not end it.
+    public static func saferRescueHolds(_ state: PlanState, bg: Double?, at now: Date, _ s: PlanSettings) -> Bool {
+        guard s.keepRescueHold, let rescue = state.lastRescueSeen else { return false }
+        let since = minutes(rescue, now)
+        guard since >= 0, since < s.saferMinutes else { return false }
+        return (bg ?? 0) < s.saferEndAt
     }
 
     /// One line for the card while a pause is on.
@@ -3516,6 +3531,8 @@ public enum PlanConfig {
         PlanNumber(key: "resumeLevel", group: "Pause after a low or rescue", label: "Then needs glucose at", unit: "mg/dL", path: \.resumeLevel, range: 80 ... 160, step: 5),
         PlanNumber(key: "pauseMaxMinutes", group: "Pause after a low or rescue", label: "Lasts at most", unit: "min", path: \.pauseMaxMinutes, range: 30 ... 240, step: 5),
         PlanNumber(key: "alertClearMinutes", group: "Pause after a low or rescue", label: "Alert-only pause ends after clear", unit: "min", path: \.alertClearMinutes, range: 0 ... 60, step: 5),
+        PlanNumber(key: "saferMinutes", group: "Pause after a low or rescue", label: "Safer choice: for", unit: "min", path: \.saferMinutes, range: 15 ... 180, step: 5),
+        PlanNumber(key: "saferEndAt", group: "Pause after a low or rescue", label: "Safer choice: or until glucose is", unit: "mg/dL", path: \.saferEndAt, range: 100 ... 220, step: 5),
         PlanNumber(key: "risingBy", group: "Trend", label: "Rising: up in 15 minutes", unit: "mg/dL", path: \.risingBy, range: 10 ... 50, step: 1),
         PlanNumber(key: "fallingBy", group: "Trend", label: "Falling: down in 15 minutes", unit: "mg/dL", path: \.fallingBy, range: 10 ... 50, step: 1)
     ]
@@ -3529,6 +3546,7 @@ public enum PlanConfig {
 
     public static let flags: [PlanFlag] = [
         PlanFlag(key: "nightAuto", group: "At the end time", label: "At night: add one round automatically", path: \.nightAuto),
+        PlanFlag(key: "keepRescueHold", group: "Pause after a low or rescue", label: "Safer after rescue carbs: no automatic boluses until Rescue Hold also ends", path: \.keepRescueHold),
         PlanFlag(key: "roundOutsideLimit", group: "At the end time", label: "The one round may go over the later-carbs limit", path: \.roundOutsideLimit)
     ]
 
@@ -3652,6 +3670,14 @@ public final class PlanStore {
 
     public var holdsAutomaticBoluses: Bool { PlanConfig.enabled && snapshot.smbOff }
     public var waitingUnits: Double { PlanConfig.enabled ? PlanEngine.waitingUnits(snapshot) : 0 }
+    /// The safer after-rescue choice is holding automatic boluses right now.
+    public var saferRescueHolding: Bool {
+        guard PlanConfig.enabled else { return false }
+        let s = PlanConfig.settings
+        let seen = trendNow(s)
+        return PlanEngine.saferRescueHolds(snapshot, bg: seen.fresh ? seen.trend?.bg : nil, at: Date(), s)
+    }
+
     public var paused: Bool { PlanConfig.enabled && snapshot.pause != nil }
     public var running: [MealPlan] { snapshot.plans.filter { $0.finishedAt == nil } }
 

@@ -602,10 +602,22 @@ final class OpenAPS {
                 glucose: glucose.first.map { Int($0.glucose) }
             )
             // With the unified meal plan on, its one Pause replaces Rescue hold (PlanStore below).
-            // If that Pause is not acting (its rule is Off, or an off day of a comparison), Rescue hold
-            // still does: automatic boluses are never left unguarded after rescue carbs.
-            let rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
-                && (!PlanConfig.enabled || !PlanStore.shared.paused)
+            // With the Pause rule on, the Pause alone decides when automatic boluses come back. Rescue
+            // hold still acts in two cases: the Pause rule is off (its switch, or an off day of a
+            // comparison), so rescue carbs are never left unguarded; or he has switched on the safer
+            // choice, which keeps automatic boluses off until Rescue hold has ended as well.
+            let planSettingsNow = PlanConfig.settings
+            let rescueHoldsSMBs: Bool
+            if !PlanConfig.enabled {
+                rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
+            } else if planSettingsNow.keepRescueHold {
+                // Its own clock and line (Settings > Meals and Dosing > Pause); later carbs going in do not end it.
+                rescueHoldsSMBs = PlanStore.shared.saferRescueHolding
+            } else if !PlanConfig.switches(at: Date()).pause {
+                rescueHoldsSMBs = RescueHoldConfig.enabled && rescueHold.holding
+            } else {
+                rescueHoldsSMBs = false
+            }
 
             // A meal bolus held until glucose rises: no automatic boluses while it waits, or the
             // loop gives the meal's insulin itself and the held bolus then lands on top of it
