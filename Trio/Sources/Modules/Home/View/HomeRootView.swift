@@ -1736,87 +1736,98 @@ struct PlanCards: View {
         }
     }
 
-    private func button(_ title: String, strong: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption).fontWeight(.semibold)
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Color.white.opacity(strong ? 0.35 : 0.2))
-                .foregroundColor(.white)
-                .cornerRadius(14)
+    private func line(_ label: String, _ color: Color, _ text: String, _ under: String? = nil) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(color).frame(width: 44, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).font(.subheadline).foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
+                if let under {
+                    Text(under).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
         }
     }
 
+    private func button(_ title: String, back: Color, front: Color, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(front)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(back)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    /// One meal's card, as in the mock-up: the meal and its time, then Now, Next and Ends, each
+    /// with the one condition it is waiting for, then the buttons.
     @ViewBuilder private func card(_ plan: MealPlan, state: PlanState, settings: PlanSettings, closedLoop: Bool) -> some View {
         let lines = PlanEngine.lines(plan, state: state, bg: nil, settings)
         let failed = plan.failedUnits ?? 0
-        VStack(alignment: .leading, spacing: 4) {
+        let edge: Color = failed > 0 ? .red : (state.pause != nil ? .orange : Color.insulin)
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("\(plan.name), \(Self.clock.string(from: plan.mealAt))")
-                    .font(.subheadline).fontWeight(.semibold).foregroundColor(.white)
+                    .font(.headline).foregroundStyle(Color.primary)
                 Spacer()
-                Text("\(Int(plan.typedCarbs.rounded())) g").font(.caption).foregroundColor(.white.opacity(0.85))
+                Text("\(Int(plan.typedCarbs.rounded())) g").font(.caption).foregroundStyle(.secondary)
             }
             if failed > 0 {
-                Text(String(format: "The pod did not confirm %.2f U. Not retried.", failed))
-                    .font(.caption).fontWeight(.semibold).foregroundColor(.white)
+                line("Dose", .red, String(format: "The pod did not confirm %.2f U. Not retried.", failed))
             }
             if let ended = plan.endedUnits, ended > 0 {
-                Text(String(format: "%.2f U was never given: no rise in time.", ended))
-                    .font(.caption).foregroundColor(.white.opacity(0.95))
+                line("Now", .secondary, String(format: "%.2f U was never given: no rise in time.", ended))
             }
-            if state.pause != nil, let line = PlanEngine.pauseLine(state, settings) {
-                Text(line).font(.caption).foregroundColor(.white.opacity(0.95))
+            if state.pause != nil, let text = PlanEngine.pauseLine(state, settings) {
+                line("Pause", .orange, text)
             } else if plan.podBusy == true, plan.waitingUnits > 0 {
-                Text(String(format: "Pod busy: up to %.2f U goes when it is free (less if less is called for).", plan.waitingUnits))
-                    .font(.caption).foregroundColor(.white.opacity(0.95))
+                line("Now", Color.insulin, String(format: "Pod busy: up to %.2f U goes when it is free.", plan.waitingUnits), "Less if less is called for by then.")
             } else if let now = lines.now {
-                Text("Now: " + now).font(.caption).foregroundColor(.white.opacity(0.95))
-                if plan.firstReleaseAt == nil {
-                    Text("Automatic boluses off until it goes or glucose is \(Int(settings.smbBackAt)).")
-                        .font(.caption2).foregroundColor(.white.opacity(0.8))
-                }
+                line(
+                    "Now", Color.insulin, now,
+                    plan.firstReleaseAt == nil ? "Automatic boluses off until it goes or glucose is \(Int(settings.smbBackAt))." : "Automatic boluses are back on."
+                )
             }
             if plan.endNotice {
-                Text("Ended, still high. Not all covered.").font(.caption).fontWeight(.semibold).foregroundColor(.white)
+                line("Next", .orange, "Ended, still high. Not all covered.")
             } else if let next = lines.next {
-                Text("Next: " + next).font(.caption).foregroundColor(.white.opacity(0.95))
+                line("Next", .orange, next, closedLoop ? nil : "Loop open: nothing is sent by itself.")
             }
-            if !closedLoop {
-                Text("Loop open: nothing is sent by itself.").font(.caption2).foregroundColor(.white.opacity(0.8))
-            }
-            Text(lines.end).font(.caption2).foregroundColor(.white.opacity(0.8))
+            line("Ends", .secondary, lines.end.replacingOccurrences(of: "Ends ", with: ""))
             HStack(spacing: 8) {
                 if plan.waitingUnits > 0 || failed > 0 {
-                    button(String(format: "Give %.2f U now", plan.waitingUnits + failed), strong: true) { askingKind = "give"; asking = plan.id }
+                    button(String(format: "Give %.2f U", plan.waitingUnits + failed), back: Color.blue, front: .white) {
+                        askingKind = "give"; asking = plan.id
+                    }
                 }
                 if plan.endNotice {
-                    button("Add \(settings.roundPortions) x \(Int(settings.roundGrams)) g", strong: true) {
+                    button("Add \(settings.roundPortions) x \(Int(settings.roundGrams)) g", back: Color.blue, front: .white) {
                         PlanStore.shared.mutate { PlanEngine.addRound(&$0, plan: plan.id, at: Date(), settings) }
                         record("roundAdded", plan); round += 1
                     }
-                    button("Extend") {
+                    button("Extend", back: Color(.tertiarySystemFill), front: .primary) {
                         PlanStore.shared.mutate { PlanEngine.extend(&$0, plan: plan.id, at: Date(), settings) }
                         record("extended", plan); round += 1
                     }
-                    button("Leave it") {
+                    button("Leave it", back: Color(.tertiarySystemFill), front: .primary) {
                         PlanStore.shared.mutate { PlanEngine.finish(&$0, plan: plan.id, at: Date()) }
                         record("left", plan); round += 1
                     }
                 } else {
                     if let n = plan.nextPortion, !closedLoop || Date() >= plan.portions[n].due {
-                        button("Enter \(Int(plan.portions[n].grams)) g") { enter(plan) }
+                        button("Enter \(Int(plan.portions[n].grams)) g", back: Color(.tertiarySystemFill), front: .primary) { enter(plan) }
                     }
-                    button("Cancel meal") { askingKind = "cancel"; asking = plan.id }
+                    button("Cancel meal", back: Color(.tertiarySystemFill), front: .red) { askingKind = "cancel"; asking = plan.id }
                 }
-                Spacer()
             }
             .padding(.top, 2)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background((failed > 0 ? Color.red : (state.pause != nil ? Color.orange : Color.insulin)).opacity(0.9))
-        .cornerRadius(12)
+        .padding(.vertical, 12)
+        .background(Color.chart)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(edge.opacity(0.7), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
         .padding(.horizontal, 12)
     }
 

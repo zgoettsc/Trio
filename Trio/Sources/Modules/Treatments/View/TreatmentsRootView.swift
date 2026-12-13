@@ -39,6 +39,8 @@ extension Treatments {
         /// The slider's value while it is being dragged (the forecast is redone when it is let go).
         @State private var planShareDraft: Double?
         @State private var planScheduleOpen = false
+        /// The name typed for a new meal on step 1 of the unified plan.
+        @State private var planNewName = ""
         @State private var mealSearch = ""
         /// The judge's proposal being explained ("Why?").
         @State private var judgeWhy: JudgeProposal?
@@ -675,18 +677,8 @@ extension Treatments {
                                     .padding(.vertical, 2)
                             }.listRowBackground(Color.chart)
 
-                            Section {
-                                if tab == .carbs {
-                                    doseBanners
-                                }
-                                recommendationAndBolus
-                                if tab == .bolus {
-                                    timeRow
-                                }
-                                if tab != .meal {
-                                    externalRow
-                                }
-                            }.listRowBackground(Color.chart)
+                            doseSection
+                            if planDoseStep { planLaterCard }
 
                             treatmentButton
                         }
@@ -939,11 +931,6 @@ extension Treatments {
                     holdRow
                         .listRowBackground(Color.chart)
                 }
-                if state.planOn, state.planActive, tab == .meal, state.amount > 0, state.carbs > 0, !state.externalInsulin,
-                   !shouldDisplayBolusProgress
-                {
-                    planWaitBlock
-                }
                 if shouldDisplayBolusProgress {
                     bolusInProgressView
                         .listRowBackground(Color.clear)
@@ -1100,6 +1087,14 @@ extension Treatments {
             case (true, true, false):
                 // Meal flow: the button says exactly what it will do.
                 if tab == .meal, !state.externalInsulin, !bolusString.contains("Max IOB") {
+                    // Unified meal plan: the button says what happens now and what comes later.
+                    if state.planOn, state.planActive {
+                        let later = Int(state.planLater.reduce(0.0) { $0 + $1.grams }.rounded())
+                        let dose = state.planWait
+                            ? "\(state.amount.description) U waits"
+                            : (state.planPodBusy ? "\(state.amount.description) U when the pod is free" : "give \(state.amount.description) U")
+                        return Text("Log \(state.carbs.description) g, \(dose)" + (later > 0 ? ", \(later) g later" : ""))
+                    }
                     if let split = state.lowGuardSplit {
                         return Text(
                             "Log \(state.carbs.description) g, give \(split.now.description) U now, hold \(split.held.description) U"
@@ -1158,7 +1153,11 @@ extension Treatments {
             photoPending = true
             Task { @MainActor in
                 aiInsightsState.selectedFoodImage = image
-                aiInsightsState.foodDescription = Self.photoAsk
+                // The meal's name is sent with the picture: it tells the estimate what it is looking at.
+                let photoMealName = (state.atePreset?.name ?? state.ateNewName).trimmingCharacters(in: .whitespacesAndNewlines)
+                aiInsightsState.foodDescription = photoMealName.isEmpty
+                    ? Self.photoAsk
+                    : "The person says this meal is: \(photoMealName). " + Self.photoAsk
                 await aiInsightsState.estimateCarbsFromPhoto()
                 aiInsightsState.foodDescription = ""
                 photoPending = false
@@ -1627,7 +1626,250 @@ extension Treatments {
             .buttonStyle(.borderless)
         }
 
-        /// Step 2 of the unified meal plan: carbs in all, the Now and Later slider, the Long tick, the later schedule.
+        // ---- Step 1 --------------------------------------------------------------------------------
+
+        private func planMealSplit(_ meal: MealPreset) -> String {
+            let later = meal.portions * meal.portionGrams
+            guard later > 0 else { return "All now" }
+            return "\(meal.carbsNow) g now, \(later) g later in \(meal.portions)"
+        }
+
+        private func planBigButton(_ title: String, back: Color, front: Color, _ action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(front)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(back)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.borderless)
+        }
+
+        /// Step 1 of the unified plan: a new meal by name (with an optional photo), a saved meal, or
+        /// one of the three things that need no meal.
+        private var planStepOne: AnyView {
+            let query = mealSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            let meals = stepOneMeals
+            let name = planNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return AnyView(Group {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus").foregroundStyle(Color.blue)
+                        TextField("Type its name", text: $planNewName)
+                            .focused($ateNameFocused)
+                            .submitLabel(.done)
+                            .onSubmit { ateNameFocused = false }
+                    }
+                    Button {
+                        ateNameFocused = false
+                        startNewMeal(named: name)
+                        openPhoto()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Add a photo (optional)").foregroundStyle(name.isEmpty ? Color.secondary : Color.primary)
+                                Text(name.isEmpty ? "Type the name first: it is sent with the picture." : "The name is sent with it. Proposes the carbs.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "camera").font(.title3).foregroundStyle(name.isEmpty ? Color.secondary : Color.blue)
+                        }
+                    }
+                    .disabled(name.isEmpty)
+                } header: {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("What are you eating?").font(.title3.weight(.bold)).foregroundStyle(Color.primary).textCase(nil)
+                        Text("New meal")
+                    }
+                }
+                .listRowBackground(Color.chart)
+
+                Section(header: Text("Or pick a saved meal")) {
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search saved meals", text: $mealSearch)
+                            .submitLabel(.done)
+                        if !mealSearch.isEmpty {
+                            Button { mealSearch = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    ForEach(meals) { meal in
+                        Button { pickMeal(meal) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(meal.name).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
+                                    Text(planMealSplit(meal) + (JudgeStore.shared.proposal(for: meal) != nil ? " \u{00B7} new idea" : ""))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("\(meal.carbsNow + meal.portions * meal.portionGrams) g").foregroundStyle(Color.blue)
+                            }
+                        }
+                    }
+                    if query.isEmpty {
+                        Button { showSavedMeals = true } label: {
+                            HStack {
+                                Text("All meals A to Z")
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote)
+                            }
+                        }
+                    }
+                }
+                .listRowBackground(Color.chart)
+
+                Section(header: Text("Without a meal")) {
+                    HStack(spacing: 8) {
+                        planBigButton("Rescue carbs", back: Color.orange.opacity(0.22), front: Color.orange) {
+                            state.planActive = false; state.planFilledFor = nil; tab = .rescue
+                        }
+                        planBigButton("Just bolus", back: Color.blue.opacity(0.25), front: Color.blue) {
+                            state.planActive = false; state.planFilledFor = nil; tab = .bolus
+                        }
+                        planBigButton("Just carbs", back: Color(.tertiarySystemFill), front: Color.primary) {
+                            state.planActive = false; state.planFilledFor = nil; tab = .carbs
+                        }
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+
+                if ateToName > 0 {
+                    Section {
+                        Button { showWhatIAte = true } label: {
+                            HStack {
+                                Text(ateToName == 1 ? "1 meal to name" : "\(ateToName) meals to name").foregroundStyle(Color.purple)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.chart)
+                }
+
+                Section {
+                    Button {
+                        ateNameFocused = false
+                        startNewMeal(named: name)
+                    } label: {
+                        Text(name.isEmpty ? "Next: new meal" : "Next: \(name), new meal")
+                            .font(.headline)
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .frame(height: 35)
+                    }
+                    .listRowBackground(Color(.systemBlue))
+                } header: {
+                    Text("Nothing is saved until you log on step 3.")
+                        .font(.caption)
+                        .textCase(nil)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+            })
+        }
+
+        // ---- Step 2 --------------------------------------------------------------------------------
+
+        /// The meal's name as the title, with the photo and Details.
+        private var planTitleRow: some View {
+            let preset = state.atePreset
+            let title = preset?.name ?? (state.ateNewName.isEmpty ? "New meal" : state.ateNewName)
+            let under: String = {
+                guard let preset else { return "New meal: saved when you log it" }
+                return preset.uses == 0 ? "Saved meal, not eaten yet"
+                    : (preset.uses == 1 ? "Saved meal, eaten once" : "Saved meal, eaten \(preset.uses) times")
+            }()
+            return VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.title2.weight(.bold)).foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
+                        Text(under).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { openPhoto() } label: {
+                        Image(systemName: state.atePhotoFile == nil ? "camera" : "checkmark.circle.fill").font(.title3)
+                    }
+                    .buttonStyle(.borderless)
+                    if let preset {
+                        Button("Details") { mealPageId = preset.id }
+                            .buttonStyle(.borderless)
+                            .padding(.leading, 10)
+                    }
+                }
+                if photoPending {
+                    Text("Estimating from the photo\u{2026}").font(.caption).foregroundStyle(.secondary)
+                } else if let note = photoNote {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .onChange(of: state.atePhotoGrams) { _, _ in
+                Task { await state.ateSelectionChanged() }
+            }
+        }
+
+        /// Asked once for a saved meal that carries the old slow split's extra.
+        private func planExtraCard(_ question: (typed: Int, saved: Int)) -> some View {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Asked once for this meal").font(.subheadline.weight(.semibold)).foregroundStyle(Color.orange)
+                    Text("It was saved as \(question.saved) g for the \(question.typed) g you typed: the old slow split added half again to the later carbs.")
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await state.planAnswerExtra(useTyped: true) }
+                        } label: {
+                            Text("Use \(question.typed) g")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.white)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(Color.blue)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.borderless)
+                        Button {
+                            Task { await state.planAnswerExtra(useTyped: false) }
+                        } label: {
+                            Text("Keep \(question.saved) g")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(Color(.tertiarySystemFill))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    Text("Using \(question.typed) g changes the saved meal: the extra comes off its later carbs. Keeping \(question.saved) g leaves it as it is.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+            }
+            .listRowBackground(Color.chart)
+        }
+
+        /// Step 2 of the unified plan, laid out as in the mock-up.
+        private var planStepTwo: AnyView {
+            AnyView(Group {
+                Section { planTitleRow }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                judgeCard
+                if let question = state.planExtraQuestion { planExtraCard(question) }
+                planEntrySection
+                Section { timeRow }.listRowBackground(Color.chart)
+                stepNext
+            })
+        }
+
+        /// Carbs in all, the Now and Later slider, the Long meal switch, the later schedule.
         @ViewBuilder private var planEntrySection: some View {
             let sizes = MealPlanConfig.current
             let total = Double(truncating: state.planTotal as NSNumber)
@@ -1650,12 +1892,14 @@ extension Treatments {
                             )
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.center)
-                            .font(.title2.weight(.bold))
+                            .font(.title.weight(.bold))
+                            .foregroundStyle(Color.orange)
                             .focused($ateNameFocused)
-                            Text("g").foregroundStyle(.secondary)
+                            Text("g").foregroundStyle(Color.orange)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange, lineWidth: 1))
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange, lineWidth: 1.5))
                         planQuick("+5", 5)
                         planQuick("+10", 10)
                     }
@@ -1669,18 +1913,18 @@ extension Treatments {
             }
             .listRowBackground(Color.chart)
 
-            Section(header: Text("Now and later"), footer: Text("What you type is what is entered: nothing is added.")) {
+            Section(header: Text("Now and later")) {
                 VStack(spacing: 6) {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Now").font(.caption).foregroundStyle(.secondary)
-                            Text("\(nowGrams) g").font(.title3.weight(.bold))
+                            Text("\(nowGrams) g").font(.title2.weight(.bold)).foregroundColor(.orange)
                                 + Text("  \(Int((share * 100).rounded()))%").font(.subheadline).foregroundColor(.secondary)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 1) {
                             Text("Later").font(.caption).foregroundStyle(.secondary)
-                            Text("\(laterGrams) g").font(.title3.weight(.bold))
+                            Text("\(laterGrams) g").font(.title2.weight(.bold))
                         }
                     }
                     Slider(
@@ -1702,6 +1946,10 @@ extension Treatments {
                     }
                 }
                 .padding(.vertical, 4)
+            }
+            .listRowBackground(Color.chart)
+
+            Section {
                 Toggle(isOn: Binding<Bool>(get: { state.planLong }, set: { value in Task { await state.planSetLong(value) } })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Long meal")
@@ -1713,22 +1961,128 @@ extension Treatments {
 
             let later = state.planLater
             if !later.isEmpty {
-                Section(header: Text("Later schedule"), footer: Text(planScheduleWords)) {
-                    ForEach(Array(later.enumerated()), id: \.offset) { _, entry in
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("\(Int(entry.grams.rounded())) g")
+                            Text("Later schedule").font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Text(laterClock(entry.minutes)).foregroundStyle(.secondary)
+                            Button(planScheduleOpen ? "Done" : "Change") { planScheduleOpen.toggle() }
+                                .buttonStyle(.borderless)
                         }
+                        Text(planScheduleLine(later)).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                        Text(planScheduleWords).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    DisclosureGroup("Change the schedule", isExpanded: $planScheduleOpen) {
+                    .padding(.vertical, 2)
+                    if planScheduleOpen {
                         Stepper("Portions: \(max(1, state.planCount))", value: $state.planCount, in: 1 ... 10)
                         Stepper("First after: \(state.planFirst) min", value: $state.planFirst, in: 0 ... 240, step: 15)
                         Stepper("Then every: \(state.planGap) min", value: $state.planGap, in: 15 ... 120, step: 5)
                     }
+                } footer: {
+                    Text("What you type is what is entered: nothing is added.")
                 }
                 .listRowBackground(Color.chart)
             }
+        }
+
+        /// "3 x 18 g at 3:52 PM, 4:37 PM, 5:22 PM", or each portion when they differ.
+        private func planScheduleLine(_ later: [(grams: Double, minutes: Int)]) -> String {
+            let times = later.map { laterClock($0.minutes) }.joined(separator: ", ")
+            let grams = later.map { Int($0.grams.rounded()) }
+            if Set(grams).count == 1, let each = grams.first { return "\(later.count) x \(each) g at \(times)" }
+            return grams.map { "\($0) g" }.joined(separator: ", ") + " at " + times
+        }
+
+        // ---- Step 3 --------------------------------------------------------------------------------
+
+        /// The dose step of the unified plan (the Meal flow's step 3).
+        private var planDoseStep: Bool { state.planOn && tab == .meal && mealStep == 3 }
+
+        private func planStat(_ title: String, _ value: String, _ under: String, _ color: Color) -> some View {
+            VStack(spacing: 2) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(value).font(.title3.weight(.bold)).foregroundStyle(color)
+                Text(under).font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+        }
+
+        /// The top of the dose step: the title, then glucose with its trend, insulin on board and carbs on board.
+        private var planDoseTop: AnyView {
+            let glucose = state.currentBG > 0 ? "\(Int(truncating: state.currentBG as NSNumber))" : "--"
+            let iob = formatter.string(from: Double(truncating: state.iob as NSNumber) as NSNumber) ?? "0"
+            return AnyView(Group {
+                Section {
+                    HStack(spacing: 0) {
+                        planStat("Glucose", glucose, state.planTrendWord.isEmpty ? " " : state.planTrendWord, Color.primary)
+                        Divider()
+                        planStat("Insulin on board", "\(iob) U", "IOB", Color.insulin)
+                        Divider()
+                        planStat("Carbs on board", "\(state.cob) g", "COB", Color.orange)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("The dose").font(.title2.weight(.bold)).foregroundStyle(Color.primary).textCase(nil)
+                }
+                .listRowBackground(Color.chart)
+            })
+        }
+
+        /// The recommendation and the bolus; on the unified plan's dose step it is the "Now" card,
+        /// with the carbs entered now above and the give or wait choice under the bolus.
+        private var doseSection: AnyView {
+            AnyView(
+                Section {
+                    if tab == .carbs {
+                        doseBanners
+                    }
+                    if planDoseStep {
+                        HStack {
+                            Text("Carbs entered now")
+                            Spacer()
+                            Text("\(state.carbs.description) g").fontWeight(.semibold).foregroundStyle(Color.orange)
+                        }
+                    }
+                    recommendationAndBolus
+                    if planDoseStep, state.planActive, state.amount > 0, state.carbs > 0, !state.externalInsulin {
+                        planWaitBlock
+                    }
+                    if tab == .bolus {
+                        timeRow
+                    }
+                    if tab != .meal {
+                        externalRow
+                    }
+                } header: {
+                    if planDoseStep { Text("Now").foregroundStyle(Color.orange) }
+                }
+                .listRowBackground(Color.chart)
+            )
+        }
+
+        /// The "Later" card of the dose step: each portion with its clock time.
+        private var planLaterCard: AnyView {
+            let later = state.planLater
+            let settings = PlanConfig.settings
+            let ends = state.date.addingTimeInterval((state.planLong ? settings.longHours : settings.planHours) * 3600)
+            return AnyView(Group {
+                if !later.isEmpty {
+                    Section {
+                        ForEach(Array(later.enumerated()), id: \.offset) { _, entry in
+                            HStack {
+                                Text("\(Int(entry.grams.rounded())) g")
+                                Spacer()
+                                Text(laterClock(entry.minutes)).foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("Later").foregroundStyle(Color.orange)
+                    } footer: {
+                        Text("The loop doses for each as it goes in. Ends \(Self.clockFormatter.string(from: ends)).")
+                    }
+                    .listRowBackground(Color.chart)
+                }
+            })
         }
 
         private var planLongWords: String {
@@ -1752,9 +2106,21 @@ extension Treatments {
             return "Each goes in at its time if glucose is \(line) or more and not falling. Early if rising fast or stuck at \(Int(s.stuckLevel)). After these, more go in only at \(Int(s.afterLevel)) or more. Ends after \(hours) h." + trimmed
         }
 
-        /// Step 3 of the unified meal plan: give the Now bolus at once, or let it wait for the rise.
+        /// Give the Now bolus at once, or let it wait for the rise: what will happen, then the switch.
         @ViewBuilder private var planWaitRow: some View {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(state.planWait ? "Waits for the rise" : (state.planPodBusy ? "Goes when the pod is free" : "Given now"))
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Color.insulin)
+                    Text(planWaitWords)
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.insulin.opacity(0.18))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
                 Picker(
                     "Now bolus",
                     selection: Binding<Bool>(
@@ -1769,17 +2135,19 @@ extension Treatments {
                     Text("Wait for the rise").tag(true)
                 }
                 .pickerStyle(.segmented)
-                Text(planWaitWords)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 4)
         }
 
         private var planWaitWords: String {
             let s = PlanConfig.settings
             guard state.planWait else {
-                return state.planWaitWhy.isEmpty ? "Given now." : "Given now (you switched it; it would wait because \(state.planWaitWhy))."
+                if state.planPodBusy {
+                    return "The pod is busy with another bolus. This one goes as soon as it is free: never more than you approve here, less if less is called for by then."
+                }
+                return state.planWaitWhy.isEmpty
+                    ? "The bolus is given when you log."
+                    : "The bolus is given when you log. You switched it: it would wait because \(state.planWaitWhy)."
             }
             let why = state.planWaitWhy.isEmpty ? "you switched it on" : state.planWaitWhy
             return "Waits for the rise: \(why). Goes at \(Int(s.goRisingAt)) rising, or after \(Int(s.clockMinutes)) minutes if \(Int(s.clockLevel)) or more. Less if less is called for; the rest keeps waiting. No automatic boluses until it goes or glucose is \(Int(s.smbBackAt)). A low or rescue pauses it; nothing is dropped."
@@ -1829,42 +2197,41 @@ extension Treatments {
         /// Later slider, the Long tick, the schedule), or the earlier rows. Type-erased to keep the
         /// page's view type shallow (see the note in `body`).
         private var stepTwoMiddle: AnyView {
-            if state.planOn { return AnyView(planEntrySection) }
-            return AnyView(Group {
+            AnyView(Group {
                 strategyRow
                 newMealDosingRow
                 stepLater
             })
         }
 
-        /// The give or wait switch of the unified plan, with the busy-pod note. Type-erased, as above.
-        private var planWaitBlock: AnyView {
-            AnyView(Group {
-                planWaitRow
-                    .listRowBackground(Color.chart)
-                if state.planPodBusy {
-                    Text("The pod is busy with another bolus. Log now: this one goes as soon as the pod is free, never more than you approve here, and less if less is called for by then.")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .listRowBackground(Color.chart)
-                }
-            })
-        }
+        /// The give or wait choice of the unified plan. Type-erased, as above.
+        private var planWaitBlock: AnyView { AnyView(planWaitRow) }
 
         @ViewBuilder private var mealFlow: some View {
             if mealStep == 1 {
-                stepWhat
+                stepOneAny
             } else if mealStep == 2 {
+                stepTwoAny
+            } else {
+                stepThreeTopAny
+            }
+        }
+
+        // Each step is type-erased, unified plan or earlier screens, to keep this page's view type shallow.
+        private var stepOneAny: AnyView { state.planOn ? planStepOne : AnyView(stepWhat) }
+
+        private var stepTwoAny: AnyView {
+            if state.planOn { return planStepTwo }
+            return AnyView(Group {
                 judgeCard
                 mealSection
                 stepTwoMiddle
                 Section { timeRow }.listRowBackground(Color.chart)
                 stepNext
-            } else {
-                stepSummary
-            }
+            })
         }
+
+        private var stepThreeTopAny: AnyView { state.planOn ? planDoseTop : AnyView(stepSummary) }
 
         /// Step 1: what are you eating? Search, the most recent meals, a new one, or something else.
         @ViewBuilder private var stepWhat: some View {
@@ -2025,7 +2392,7 @@ extension Treatments {
                     applyStrategyHold()
                     mealStep = 3
                 } label: {
-                    Text("Next: dose")
+                    Text(state.planOn ? "Next: the dose" : "Next: dose")
                         .font(.headline)
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity, alignment: .center)

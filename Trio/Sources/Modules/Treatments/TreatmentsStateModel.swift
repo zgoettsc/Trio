@@ -326,6 +326,53 @@ extension Treatments {
             await planApply()
         }
 
+        /// Insulin on board, carbs on board and the glucose trend, for the dose step.
+        var planTrendWord: String { PlanStore.shared.trendNow(PlanConfig.settings).trend?.word ?? "" }
+
+        private static let planExtraKey = "Plan.extraAnswered"
+
+        /// A saved meal that still carries the old slow split's extra (its later carbs were saved at
+        /// one and a half times what was typed): the grams typed when it was made, and the grams saved.
+        /// Asked once per meal; nil when it does not apply or was answered.
+        var planExtraQuestion: (typed: Int, saved: Int)? {
+            guard planOn, let preset = atePreset, preset.portions > 0, preset.portionGrams > 0 else { return nil }
+            let answered = UserDefaults.standard.stringArray(forKey: Self.planExtraKey) ?? []
+            guard !answered.contains(preset.id) else { return nil }
+            let now = Double(preset.carbsNow)
+            let saved = preset.carbsNow + preset.portions * preset.portionGrams
+            // The use that made the meal recorded the grams typed in all: more than the carbs now,
+            // less than what was saved, with the later carbs about one and a half times the rest.
+            for use in preset.useLog ?? [] {
+                guard let typed = use.enteredGrams, typed > now + 1, typed < Double(saved) - 1 else { continue }
+                if abs((Double(saved) - now) - 1.5 * (typed - now)) <= 4 { return (Int(typed.rounded()), saved) }
+            }
+            return nil
+        }
+
+        /// The answer to that question. "Use what I typed" takes the extra off the saved meal's later
+        /// carbs (its carbs now stay); "keep" leaves the meal as it is. Either way it is not asked again.
+        @MainActor func planAnswerExtra(useTyped: Bool) async {
+            guard let preset = atePreset, let question = planExtraQuestion else { return }
+            var answered = UserDefaults.standard.stringArray(forKey: Self.planExtraKey) ?? []
+            answered.append(preset.id)
+            UserDefaults.standard.set(answered, forKey: Self.planExtraKey)
+            if useTyped {
+                var meal = preset
+                let before = meal.portions * meal.portionGrams
+                let later = max(0, question.typed - meal.carbsNow)
+                meal.portionGrams = max(1, Int((Double(later) / Double(max(1, meal.portions))).rounded()))
+                let after = meal.portions * meal.portionGrams
+                MealPresetStore.shared.save(meal)
+                FoodLog.changed(
+                    "changed", meal: meal,
+                    changes: ["later carbs \(before) g to \(after) g: the old slow split's extra taken off"], source: "phone"
+                )
+                reloadAtePresets()
+            }
+            planFilledFor = nil
+            await ateSelectionChanged()
+        }
+
         /// The size word kept on the record for a new meal typed in grams.
         func planSizeTag(_ grams: Double) -> String {
             let v = MealPlanConfig.current
