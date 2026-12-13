@@ -2180,6 +2180,9 @@ enum LowGuard {
         }
 
         var cutoff = stored
+        // Unified meal plan: while a plan still has later carbs to come, or a Long meal is running,
+        // its older carbs are not written off after a low (nothing is forgotten). An earlier cut-off stays.
+        if PlanConfig.enabled, PlanEngine.sparesWriteOff(PlanStore.shared.snapshot, at: now) { reason = nil }
         if let reason {
             let wanted = now.addingTimeInterval(-Double(LowGuardConfig.writeOffHours) * 3600)
             if stored == nil || wanted > stored! {
