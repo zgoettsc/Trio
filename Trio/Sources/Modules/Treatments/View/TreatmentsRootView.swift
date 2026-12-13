@@ -41,6 +41,8 @@ extension Treatments {
         @State private var planScheduleOpen = false
         /// The name typed for a new meal on step 1 of the unified plan.
         @State private var planNewName = ""
+        /// A proposal from the meal's name is on its way.
+        @State private var planNamePending = false
         @State private var mealSearch = ""
         /// The judge's proposal being explained ("Why?").
         @State private var judgeWhy: JudgeProposal?
@@ -1103,6 +1105,13 @@ extension Treatments {
                     let verb = state.holdBolus && state.canHoldBolus ? "hold" : "give"
                     return Text("Log \(state.carbs.description) g and \(verb) \(state.amount.description) U")
                 }
+                // Unified meal plan, "Just carbs" with a bolus: say so when the bolus will wait.
+                if state.planOn, !state.externalInsulin, state.planWait || state.planPodBusy {
+                    return Text(
+                        "Log \(state.carbs.description) g, \(state.amount.description) U "
+                            + (state.planWait ? "waits" : "when the pod is free")
+                    )
+                }
                 return Text("Log Carbs and \(bolusString)")
             case (true, false, true):
                 return Text("Log FPU and \(bolusString)")
@@ -1139,7 +1148,32 @@ extension Treatments {
 
         /// What to ask besides the carbs, so a new meal's size and speed can be filled in.
         private static let photoAsk =
-            "Also give, each on a line of its own: FAT_GRAMS: number, PROTEIN_GRAMS: number, ABSORPTION: fast, normal or slow (slow when fat plus protein is high or the meal is large and mixed; fast for mostly sugar or refined starch with little fat)."
+            "Also give, each on a line of its own: FAT_GRAMS: number, PROTEIN_GRAMS: number, ABSORPTION: fast, normal or slow (slow when fat plus protein is high or the meal is large and mixed; fast for mostly sugar or refined starch with little fat). NOW_PERCENT: a whole number from 0 to 100, the share of the carbs that should be counted at once (100 for food that digests quickly; lower when fat, protein or fibre slow it). LONG_MEAL: yes or no (yes only for meals known to arrive late and keep absorbing for many hours, such as curry with rice, pizza or a large pasta dish)."
+
+        /// The number that follows a tag in an answer ("now_percent: 60"), or nil.
+        private static func planNumber(after tag: String, in raw: String) -> Double? {
+            guard let range = raw.range(of: tag) else { return nil }
+            let tail = raw[range.upperBound...].prefix(14)
+            let digits = tail.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber || $0 == "." })
+            return Double(String(digits))
+        }
+
+        /// Yes or no after a tag ("long_meal: yes"), or nil.
+        private static func planYes(after tag: String, in raw: String) -> Bool? {
+            guard let range = raw.range(of: tag) else { return nil }
+            let tail = raw[range.upperBound...].prefix(10)
+            if tail.contains("yes") { return true }
+            if tail.contains("no") { return false }
+            return nil
+        }
+
+        /// "about 60 g, 60% now, Long meal" for the line under the meal's name.
+        private static func planProposalWords(grams: Double?, nowPercent: Double?, long: Bool?) -> String {
+            var parts: [String] = []
+            if let grams, grams >= 1 { parts.append("about \(Int(grams.rounded())) g") }
+            if long == true { parts.append("Long meal") } else if let nowPercent { parts.append("\(Int((nowPercent / 5).rounded() * 5))% now") }
+            return parts.joined(separator: ", ")
+        }
 
         /// The photo was taken: keep it, then fetch the estimate in the background.
         private func mealPhotoTaken(_ image: UIImage) {
@@ -1172,6 +1206,21 @@ extension Treatments {
                 if let range = raw.range(of: "absorption:") {
                     let tail = raw[range.upperBound...].prefix(20)
                     if tail.contains("slow") { speed = "slow" } else if tail.contains("fast") { speed = "fast" }
+                }
+                // Unified meal plan: the photo (with the name) proposes the carbs, the share counted now and
+                // whether it is a long meal. All three stay his to change on step 2.
+                if state.planOn {
+                    if state.atePresetId == nil {
+                        let percent = Self.planNumber(after: "now_percent:", in: raw)
+                        let long = Self.planYes(after: "long_meal:", in: raw)
+                        await state.ateSelectionChanged()
+                        await state.planApplyProposal(grams: grams, nowPercent: percent, long: long)
+                        photoNote = "Proposed from the photo: "
+                            + Self.planProposalWords(grams: grams, nowPercent: percent, long: long) + ". Change anything."
+                    } else {
+                        photoNote = "Photo: about \(Int(grams.rounded())) g."
+                    }
+                    return
                 }
                 // A new meal: the photo picks the nearest size and the speed. Both stay yours to change.
                 if state.atePresetId == nil {
@@ -1561,7 +1610,7 @@ extension Treatments {
         }
 
         /// A new meal, by the name typed (or none): size and speed are chosen on step 2.
-        private func startNewMeal(named name: String) {
+        private func startNewMeal(named name: String, propose: Bool = true) {
             state.ateStrategyOnce = nil
             state.atePresetId = nil
             state.ateNewName = String(name.prefix(MealPreset.nameLimit))
@@ -1569,7 +1618,26 @@ extension Treatments {
             newMealMode = true
             mealSearch = ""
             mealStep = 2
-            Task { await state.ateSelectionChanged() }
+            let asked = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { @MainActor in
+                await state.ateSelectionChanged()
+                // Unified meal plan: a proposal from the name alone (carbs, share now, long or not).
+                guard state.planOn, propose, !asked.isEmpty, AIInsightsConfig.Config.isAPIKeyConfigured else { return }
+                planNamePending = true
+                photoNote = nil
+                let answer = await aiInsightsState.proposeMeal(named: asked)
+                planNamePending = false
+                // Only if this is still the same new meal and nothing has been typed or photographed since.
+                guard let raw = answer?.lowercased(), state.atePresetId == nil, state.ateNewName == asked, mealStep == 2,
+                      state.planTotal == 0, state.atePhotoGrams == nil else { return }
+                let grams = Self.planNumber(after: "carbs_grams:", in: raw)
+                let percent = Self.planNumber(after: "now_percent:", in: raw)
+                let long = Self.planYes(after: "long_meal:", in: raw)
+                guard grams != nil || percent != nil || long != nil else { return }
+                await state.planApplyProposal(grams: grams, nowPercent: percent, long: long)
+                photoNote = "Proposed from the name: "
+                    + Self.planProposalWords(grams: grams, nowPercent: percent, long: long) + ". Change anything."
+            }
         }
 
         /// Saved meals for step 1: what matches the search, else the ones eaten most recently.
@@ -1663,7 +1731,7 @@ extension Treatments {
                     }
                     Button {
                         ateNameFocused = false
-                        startNewMeal(named: name)
+                        startNewMeal(named: name, propose: false)
                         openPhoto()
                     } label: {
                         HStack {
@@ -1727,13 +1795,13 @@ extension Treatments {
                 Section(header: Text("Without a meal")) {
                     HStack(spacing: 8) {
                         planBigButton("Rescue carbs", back: Color.orange.opacity(0.22), front: Color.orange) {
-                            state.planActive = false; state.planFilledFor = nil; tab = .rescue
+                            state.planActive = false; state.planFilledFor = nil; state.planWaitTouched = false; tab = .rescue
                         }
                         planBigButton("Just bolus", back: Color.blue.opacity(0.25), front: Color.blue) {
-                            state.planActive = false; state.planFilledFor = nil; tab = .bolus
+                            state.planActive = false; state.planFilledFor = nil; state.planWaitTouched = false; tab = .bolus
                         }
                         planBigButton("Just carbs", back: Color(.tertiarySystemFill), front: Color.primary) {
-                            state.planActive = false; state.planFilledFor = nil; tab = .carbs
+                            state.planActive = false; state.planFilledFor = nil; state.planWaitTouched = false; tab = .carbs
                         }
                     }
                 }
@@ -1804,6 +1872,8 @@ extension Treatments {
                 }
                 if photoPending {
                     Text("Estimating from the photo\u{2026}").font(.caption).foregroundStyle(.secondary)
+                } else if planNamePending {
+                    Text("Proposing from the name\u{2026}").font(.caption).foregroundStyle(.secondary)
                 } else if let note = photoNote {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -2044,7 +2114,9 @@ extension Treatments {
                         }
                     }
                     recommendationAndBolus
-                    if planDoseStep, state.planActive, state.amount > 0, state.carbs > 0, !state.externalInsulin {
+                    if (planDoseStep && state.planActive) || (state.planOn && tab == .carbs),
+                       state.amount > 0, state.carbs > 0, !state.externalInsulin
+                    {
                         planWaitBlock
                     }
                     if tab == .bolus {

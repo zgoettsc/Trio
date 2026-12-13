@@ -954,6 +954,24 @@ Respond with a JSON object following the Claude-o-Tune output format.
         // MARK: - Photo Carb Estimation
 
         @MainActor
+        /// Unified meal plan: a proposal for a new meal from its name alone (no photo). Returns the
+        /// raw answer (three lines: carbs, the share to count at once, long meal or not), or nil when
+        /// there is no API key or no answer. Nothing is logged or dosed from it: it only fills in step 2.
+        func proposeMeal(named name: String) async -> String? {
+            guard Config.isAPIKeyConfigured else { return nil }
+            let keychain = BaseKeychain()
+            guard case let .success(storedKey) = keychain.getValue(String.self, forKey: Config.apiKeyKey),
+                  let key = storedKey, !key.isEmpty else { return nil }
+            let prompt = """
+            A person with type 1 diabetes is about to eat: "\(name)".
+            Answer with exactly these three lines and nothing else:
+            CARBS_GRAMS: a whole number, your best estimate of digestible carbohydrate for one ordinary adult portion
+            NOW_PERCENT: a whole number from 0 to 100, the share of those carbs that should be counted at once (100 for food that digests quickly; lower when fat, protein or fibre slow it)
+            LONG_MEAL: yes or no (yes only for meals known to arrive late and keep absorbing for many hours, such as curry with rice, pizza or a large pasta dish)
+            """
+            return try? await claudeService.analyze(prompt: prompt, apiKey: key)
+        }
+
         func estimateCarbsFromPhoto() async {
             // Use static check and get API key directly from keychain
             guard Config.isAPIKeyConfigured else {

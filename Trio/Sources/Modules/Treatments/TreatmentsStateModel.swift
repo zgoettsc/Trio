@@ -222,7 +222,7 @@ extension Treatments {
         /// The id of the plan made for this entry, so it can be ended if the carbs are not saved.
         var planMadeId: String?
         /// The pod is busy with another bolus: this one goes on the list and is given when it is free.
-        var planPodBusy: Bool { planOn && planActive && isBolusInProgress && amount > 0 && carbs > 0 && !externalInsulin && !planWait }
+        var planPodBusy: Bool { planOn && isBolusInProgress && amount > 0 && carbs > 0 && !externalInsulin && !planWait }
 
         /// The later carbs as they will be entered: the carbs in all less what is entered now.
         var planLater: [(grams: Double, minutes: Int)] {
@@ -265,6 +265,29 @@ extension Treatments {
             }
             planActive = true
             planWaitTouched = false
+        }
+
+        /// A proposal for a new meal (from its name, or from a photo with the name): carbs in all, the
+        /// share counted now, and whether it is a long meal. It fills step 2; everything stays his to change.
+        @MainActor func planApplyProposal(grams: Double?, nowPercent: Double?, long: Bool?) async {
+            guard planOn, atePresetId == nil else { return }
+            let s = PlanConfig.settings
+            if let grams, grams >= 1 { planTotal = Decimal(Int(min(grams, 300).rounded())) }
+            if long == true {
+                planLong = true
+                planShare = s.longNowShare
+                planCount = s.longPortions
+                planFirst = Int(s.longFirstMinutes)
+                planGap = Int(s.defaultGapMinutes)
+            } else if let percent = nowPercent {
+                planShare = min(max((percent / 5).rounded() * 5 / 100, 0), 1)
+                if planShare < 1, planCount == 0 {
+                    planCount = s.defaultPortions
+                    planFirst = Int(s.defaultGapMinutes)
+                    planGap = Int(s.defaultGapMinutes)
+                }
+            }
+            await planApply()
         }
 
         /// Whether the Now bolus waits, by the rules; left alone once he has flipped the switch.
@@ -919,6 +942,8 @@ extension Treatments {
             await MainActor.run {
                 lowGuardStale = recommended > 0 ? stale : nil
                 lowGuardBefore = recommended
+                // Unified meal plan: give or wait is worked out with every recalculation (any page).
+                if PlanConfig.enabled { planEvaluateWait() }
             }
             if let stale, recommended > 0, !LowGuardConfig.recordOnly {
                 let reduced = max(0, result.factoredInsulin - Decimal(stale.units))
@@ -1289,7 +1314,8 @@ extension Treatments {
                 // Unified meal plan: the plan is made BEFORE the carbs are saved. A bolus that waits is
                 // approved here, once, and automatic boluses are off from this moment (PlanStore.add),
                 // so the loop cannot dose for these carbs before the list is first stepped.
-                if PlanConfig.enabled, planActive, isCarbsPresent || !planLater.isEmpty {
+                // It applies to the meal flow and to "Just carbs" with a bolus (which has no later carbs).
+                if PlanConfig.enabled, isCarbsPresent || !planLater.isEmpty {
                     // The pod is busy with another bolus (usually an automatic one): this bolus is approved
                     // here and goes when the pod is free, re-checked against what is called for by then.
                     let podBusy = isInsulinGiven && !planWait && !externalInsulin && isBolusInProgress
@@ -1312,13 +1338,13 @@ extension Treatments {
                     let mealAt = self.date
                     let later = planLater
                     if waits || !later.isEmpty {
-                        let mealName = atePreset?.name ?? (ateNewName.isEmpty ? "Meal" : ateNewName)
+                        let mealName = planActive ? (atePreset?.name ?? (ateNewName.isEmpty ? "Meal" : ateNewName)) : "Carbs"
                         let units = isInsulinGiven && !externalInsulin ? Double(truncating: min(amount, maxBolus) as NSNumber) : 0
                         let loggedAt = Date()
                         var plan = PlanEngine.makePlan(
                             id: UUID().uuidString, name: mealName, loggedAt: loggedAt, mealAt: mealAt,
-                            typedCarbs: Double(truncating: planTotal as NSNumber), nowCarbs: Double(truncating: carbs as NSNumber),
-                            long: planLong, startBG: currentBG > 0 ? Double(truncating: currentBG as NSNumber) : nil,
+                            typedCarbs: Double(truncating: (planActive ? planTotal : carbs) as NSNumber), nowCarbs: Double(truncating: carbs as NSNumber),
+                            long: planActive && planLong, startBG: currentBG > 0 ? Double(truncating: currentBG as NSNumber) : nil,
                             bolusUnits: units, waits: waits,
                             waitWhy: podBusy ? "the pod was busy" : (planWaitWhy.isEmpty ? "switched on by hand" : planWaitWhy),
                             waitedForFall: !podBusy && planWaitWhy.contains("falling"),
