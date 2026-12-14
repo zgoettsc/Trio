@@ -1974,7 +1974,7 @@ extension Treatments {
                 Section {
                     PlanLastTimeCard(
                         use: use, carbs: carbs,
-                        advice: PlanEngine.lastTimeAdvice(result, hasLater: meal.portions > 0, settings),
+                        advice: PlanEngine.lastTimeAdvice(result, hasLater: meal.portions > 0, current: Double(saved), settings),
                         settings: settings,
                         savedTotal: saved == Int(carbs.rounded()) ? nil : saved,
                         fast: PlanEngine.isFast([use.early ?? []], settings),

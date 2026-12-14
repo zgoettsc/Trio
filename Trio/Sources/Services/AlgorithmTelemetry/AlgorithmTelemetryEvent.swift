@@ -2878,7 +2878,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (186 tests). Keep the two copies identical.
+// OpenDose engine/ (189 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -3014,10 +3014,14 @@ public extension PlanEngine {
 
     /// By rule, from one meal: a low means less; otherwise a rescue means no suggestion; otherwise a
     /// long time above 180 means more. Nothing is changed by itself: it is shown on step 2.
-    static func lastTimeAdvice(_ r: LastTimeResult, hasLater: Bool, _ s: PlanSettings) -> LastTimeAdvice {
-        let carbs = r.carbs.rounded()
-        guard carbs >= 1 else { return .none("No carbs were recorded for it.") }
+    /// `current`: what the meal is set to now. A suggestion always moves from there in the direction
+    /// last time called for: more is never fewer grams than it is set to now (Dec 14: last time 70 g
+    /// and high, set to 89 g since, suggested 81 g).
+    static func lastTimeAdvice(_ r: LastTimeResult, hasLater: Bool, current: Double? = nil, _ s: PlanSettings) -> LastTimeAdvice {
+        let last = r.carbs.rounded()
+        guard last >= 1 else { return .none("No carbs were recorded for it.") }
         if r.lowest < s.lastLowLine {
+            let carbs = min(last, (current ?? last).rounded())
             let cut = max(1, Int((carbs * s.lastLessPercent / 100).rounded()))
             let late = hasLater && (r.lowestMinutes ?? 0) >= Int(s.lastLateMinutes)
             return .less(total: Int(carbs) - cut, cut: cut, later: late)
@@ -3026,6 +3030,7 @@ public extension PlanEngine {
             return .none("A rescue was needed, so the result does not say whether to add or remove carbs. No change suggested.")
         }
         if Double(r.minutesAbove180) > s.lastAboveMinutes {
+            let carbs = max(last, (current ?? last).rounded())
             let extra = max(1, Int((carbs * s.lastMorePercent / 100).rounded()))
             let late = hasLater && (r.peakMinutes ?? 0) >= Int(s.lastLateMinutes)
             return .more(total: Int(carbs) + extra, extra: extra, later: late)
