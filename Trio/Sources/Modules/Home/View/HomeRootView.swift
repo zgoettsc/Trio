@@ -1201,10 +1201,10 @@ extension Home {
                 .overlay(alignment: .top) {
                     // The "why am I high / low" banner is no longer shown here (owner, 2026-12-02).
                     // In its place: later meal carbs still to come, with a cancel button.
+                    // Unified meal plan: its strip sits under this row (below), so the glucose, the trend,
+                    // the pump and the loop are never covered (owner, 2026-12-13).
                     VStack(spacing: 6) {
-                        if PlanConfig.enabled {
-                            PlanCards(resolver: resolver)
-                        } else {
+                        if !PlanConfig.enabled {
                             HeldBolusBanner(resolver: resolver)
                             MealPendingBanner(resolver: resolver)
                         }
@@ -1223,6 +1223,11 @@ extension Home {
                         // Physio Test Banner
                         physioTestBanner
                     }
+                }
+
+                // A running meal: one two-line strip per meal. Tapped, the full card drops over the chart.
+                if PlanConfig.enabled {
+                    PlanCards(resolver: resolver).zIndex(2)
                 }
 
                 mealPanel(geo).padding(.top, UIDevice.adjustPadding(min: nil, max: 30))
@@ -1642,6 +1647,8 @@ struct PlanCards: View {
     @State private var round = 0
     @State private var asking: String?
     @State private var askingKind = ""
+    /// The meal whose full card is open (tapped). A failed dose opens its card by itself.
+    @State private var open: String?
 
     private static let clock: DateFormatter = {
         let f = DateFormatter()
@@ -1767,12 +1774,14 @@ struct PlanCards: View {
         let failed = plan.failedUnits ?? 0
         let edge: Color = failed > 0 ? .red : (state.pause != nil ? .orange : Color.insulin)
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("\(plan.name), \(Self.clock.string(from: plan.mealAt))")
-                    .font(.headline).foregroundStyle(Color.primary)
-                Spacer()
+            HStack(spacing: 8) {
+                Text(plan.name).font(.headline).foregroundStyle(Color.primary).lineLimit(1)
+                Spacer(minLength: 0)
                 Text("\(Int(plan.typedCarbs.rounded())) g").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.up").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { open = nil }
             if failed > 0 {
                 line("Dose", .red, String(format: "The pod did not confirm %.2f U. Not retried.", failed))
             }
@@ -1792,7 +1801,7 @@ struct PlanCards: View {
             if plan.endNotice {
                 line("Next", .orange, "Ended, still high. Not all covered.")
             } else if let next = lines.next {
-                line("Next", .orange, next, closedLoop ? nil : "Loop open: nothing is sent by itself.")
+                line("Next", .orange, next, closedLoop ? then(plan) : "Loop open: nothing is sent by itself.")
             }
             line("Ends", .secondary, lines.end.replacingOccurrences(of: "Ends ", with: ""))
             HStack(spacing: 8) {
@@ -1815,8 +1824,8 @@ struct PlanCards: View {
                         record("left", plan); round += 1
                     }
                 } else {
-                    if let n = plan.nextPortion, !closedLoop || Date() >= plan.portions[n].due {
-                        button("Enter \(Int(plan.portions[n].grams)) g", back: Color(.tertiarySystemFill), front: .primary) { enter(plan) }
+                    if plan.nextPortion != nil {
+                        button("Enter next now", back: Color(.tertiarySystemFill), front: .primary) { askingKind = "enter"; asking = plan.id }
                     }
                     button("Cancel meal", back: Color(.tertiarySystemFill), front: .red) { askingKind = "cancel"; asking = plan.id }
                 }
@@ -1828,7 +1837,60 @@ struct PlanCards: View {
         .background(Color.chart)
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(edge.opacity(0.7), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(color: Color.black.opacity(0.55), radius: 14, y: 8)
         .padding(.horizontal, 12)
+    }
+
+    /// "Then 9 g at 7:33, 9 g at 8:18": the portions after the next one.
+    private func then(_ plan: MealPlan) -> String? {
+        guard let n = plan.nextPortion else { return nil }
+        let rest = plan.portions[(n + 1)...].filter { $0.enteredAt == nil }.prefix(4)
+        guard !rest.isEmpty else { return nil }
+        return "Then " + rest.map { "\(Int($0.grams)) g at \(Self.clock.string(from: $0.due))" }.joined(separator: ", ") + "."
+    }
+
+    /// The one nearest thing, for the strip: its word, its color and its line.
+    private func nearest(_ plan: MealPlan, state: PlanState, settings: PlanSettings) -> (word: String, color: Color, text: String) {
+        let lines = PlanEngine.lines(plan, state: state, bg: nil, settings)
+        let failed = plan.failedUnits ?? 0
+        if failed > 0 { return ("Failed", .red, String(format: "%.2f U not given. Tap.", failed)) }
+        if state.pause != nil, let text = PlanEngine.pauseLine(state, settings) { return ("Paused", .red, text) }
+        if plan.podBusy == true, plan.waitingUnits > 0 {
+            return ("Now", Color.insulin, String(format: "%.2f U goes when the pod is free.", plan.waitingUnits))
+        }
+        if let now = lines.now { return ("Now", Color.insulin, now) }
+        if plan.endNotice { return ("Next", .orange, "Ended, still high. Tap.") }
+        if let next = lines.next { return ("Next", .orange, next) }
+        return ("Ends", .secondary, lines.end.replacingOccurrences(of: "Ends ", with: ""))
+    }
+
+    /// One meal's strip, as in the mock-up: the name and the carbs, then the one nearest thing.
+    private func strip(_ plan: MealPlan, state: PlanState, settings: PlanSettings) -> some View {
+        let near = nearest(plan, state: state, settings: settings)
+        let edge: Color = (plan.failedUnits ?? 0) > 0 ? .red : (state.pause != nil ? .orange : Color.insulin)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(plan.name).font(.subheadline.weight(.bold)).foregroundStyle(Color.primary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("\(Int(plan.typedCarbs.rounded())) g").font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(near.word).font(.subheadline.weight(.semibold)).foregroundStyle(near.color)
+                    Text(near.text).font(.subheadline).foregroundStyle(Color.primary).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+            Image(systemName: "chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.chart)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(edge.opacity(0.7), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 12)
+        .contentShape(Rectangle())
+        .onTapGesture { open = plan.id }
     }
 
     var body: some View {
@@ -1838,20 +1900,34 @@ struct PlanCards: View {
             let settings = PlanConfig.settings
             let closedLoop = resolver.resolve(SettingsManager.self)?.settings.closedLoop ?? true
             let running = state.plans.filter { $0.finishedAt == nil }.sorted { $0.loggedAt < $1.loggedAt }
+            // A dose that failed opens its card by itself and keeps it open.
+            let shown = running.first { ($0.failedUnits ?? 0) > 0 } ?? running.first { $0.id == open }
             VStack(spacing: 6) {
                 ForEach(running) { plan in
+                    strip(plan, state: state, settings: settings)
+                }
+            }
+            .padding(.top, running.isEmpty ? 0 : 12)
+            // The full card lies over the strips and the top of the chart; the row above stays clear.
+            .overlay(alignment: .top) {
+                if let plan = shown {
                     card(plan, state: state, settings: settings, closedLoop: closedLoop)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 12)
                 }
             }
             .tag(version)
             .confirmationDialog(
-                askingKind == "give" ? "Give the waiting bolus now?" : "Cancel this meal's waiting bolus and later carbs?",
+                askingKind == "give" ? "Give the waiting bolus now?"
+                    : (askingKind == "enter" ? "Enter the next later carbs now?" : "Cancel this meal's waiting bolus and later carbs?"),
                 isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                 titleVisibility: .visible
             ) {
                 if let id = asking, let plan = running.first(where: { $0.id == id }) {
                     if askingKind == "give" {
                         Button("Give it now") { give(plan) }
+                    } else if askingKind == "enter" {
+                        Button("Enter \(plan.nextPortion.map { Int(plan.portions[$0].grams) } ?? 0) g now") { enter(plan) }
                     } else {
                         Button("Cancel the meal: give and enter nothing more", role: .destructive) {
                             PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: plan.id, at: Date()) }
