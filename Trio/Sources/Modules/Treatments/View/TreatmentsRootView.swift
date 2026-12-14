@@ -1943,6 +1943,7 @@ extension Treatments {
                         guard state.planOn, let id = state.atePresetId else { return }
                         if await MealGlucose.scoreMeal(id) {
                             state.reloadAtePresets()
+                            await state.planRecheckFast()
                             lastTimeTick += 1
                         }
                     }
@@ -1976,6 +1977,7 @@ extension Treatments {
                         advice: PlanEngine.lastTimeAdvice(result, hasLater: meal.portions > 0, settings),
                         settings: settings,
                         savedTotal: saved == Int(carbs.rounded()) ? nil : saved,
+                        fast: PlanEngine.isFast([use.early ?? []], settings),
                         answered: state.planLastTimeAnswer(use),
                         onUse: { total, later in
                             Task {
@@ -2040,6 +2042,15 @@ extension Treatments {
 
             Section(header: Text("Now and later")) {
                 VStack(spacing: 6) {
+                    if state.planFast != nil {
+                        Text(
+                            state.planShareTouched ? "You split it. It rose fast last time."
+                                : "Fast meal: all counted now. Move the slider to split it anyway."
+                        )
+                        .font(.subheadline).foregroundStyle(Color.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Now").font(.caption).foregroundStyle(.secondary)
@@ -3040,7 +3051,10 @@ enum MealGlucose {
     /// Scores one meal's uses that are 8 hours old (glucose, rescues). True when anything changed.
     static func scoreMeal(_ id: String) async -> Bool {
         guard let meal = MealPresetStore.shared.find(id),
-              let oldest = (meal.useLog ?? []).filter({ !$0.fullyScored && $0.date < Date().addingTimeInterval(-8 * 3600) }).map(\.date).min()
+              let oldest = (meal.useLog ?? []).filter({
+                  ($0.earlyDue(Date()) && $0.date > Date().addingTimeInterval(-30 * 24 * 3600))
+                      || (!$0.fullyScored && $0.date < Date().addingTimeInterval(-8 * 3600))
+              }).map(\.date).min()
         else { return false }
         let since = max(oldest.addingTimeInterval(-600), Date().addingTimeInterval(-90 * 24 * 3600))
         let glucose = await load(since: since)
@@ -3061,6 +3075,8 @@ struct PlanLastTimeCard: View {
     let settings: PlanSettings
     /// The meal is already set to this many grams (nil: same as last time).
     let savedTotal: Int?
+    /// Last time it rose this much this early (a fast meal), or nil.
+    let fast: (rise: Double, at: Int)?
     let answered: String?
     let onUse: (Int, Bool) -> Void
     let onKeep: () -> Void
@@ -3171,6 +3187,14 @@ struct PlanLastTimeCard: View {
                 }
             }
             if use.curve != nil { curveView }
+            if let fast {
+                HStack(spacing: 8) {
+                    Text("Fast").font(.caption.weight(.semibold)).foregroundStyle(Color.orange)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.16)).clipShape(RoundedRectangle(cornerRadius: 8))
+                    Text("Up \(Int(fast.rise)) in the first \(fast.at) minutes.").font(.subheadline)
+                }
+            }
             line.font(.subheadline).fixedSize(horizontal: false, vertical: true)
             if let suggested {
                 if let answered {

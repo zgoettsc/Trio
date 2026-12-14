@@ -221,6 +221,8 @@ extension Treatments {
         var planWaitFrozen = false
         /// He moved the Now and Later slider himself: the Long meal switch leaves the share alone.
         var planShareTouched = false
+        /// The saved meal rose fast last time (rise, minutes): it starts with everything counted now.
+        var planFast: (rise: Double, at: Int)?
         /// What the plan numbers were last filled in for (a saved meal, or a new one).
         var planFilledFor: String?
         /// The id of the plan made for this entry, so it can be ended if the carbs are not saved.
@@ -260,6 +262,13 @@ extension Treatments {
                 planFirst = split.later.first?.minutes ?? Int(s.defaultGapMinutes)
                 planGap = split.later.count > 1 ? split.later[1].minutes - split.later[0].minutes : max(15, preset.portionMinutes)
                 planLong = preset.longMeal ?? false
+                // A meal that rose fast last time: everything counted now, Long meal off (2026-12-14).
+                let uses = (preset.useLog ?? []).sorted { $0.date > $1.date }.compactMap(\.early)
+                planFast = PlanEngine.isFast(uses, s)
+                if planFast != nil {
+                    planShare = 1
+                    planLong = false
+                }
             } else {
                 // A photo's estimate does not refill the plan: it is a proposal, applied only on step 2
                 // and only while the carbs are as they were when the photo was taken.
@@ -268,6 +277,7 @@ extension Treatments {
                 planFilledFor = key
                 planShareTouched = false
                 planTotal = carbs
+                planFast = nil
                 planShare = 1
                 planCount = 0
                 planFirst = Int(s.defaultGapMinutes)
@@ -279,6 +289,21 @@ extension Treatments {
             planActive = true
             planWaitTouched = false
             planWaitFrozen = false
+        }
+
+        /// After a meal's record was filled in (step 2 just opened): a meal now known to be fast starts
+        /// all now, unless he already moved the slider.
+        @MainActor func planRecheckFast() async {
+            guard planOn, let preset = atePreset, !planShareTouched else { return }
+            let uses = (preset.useLog ?? []).sorted { $0.date > $1.date }.compactMap(\.early)
+            let fast = PlanEngine.isFast(uses, PlanConfig.settings)
+            let was = planFast != nil
+            planFast = fast
+            if fast != nil, !was {
+                planShare = 1
+                planLong = false
+                await planApply()
+            }
         }
 
         // MARK: "Last time" (2026-12-13)
@@ -348,6 +373,7 @@ extension Treatments {
             planWaitTouched = false
             planWaitFrozen = false
             planShareTouched = false
+            planFast = nil
             guard planOn, hadMeal else { return }
             atePresetId = nil
             ateStrategyOnce = nil

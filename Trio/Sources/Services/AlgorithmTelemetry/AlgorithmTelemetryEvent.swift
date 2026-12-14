@@ -1245,6 +1245,17 @@ struct MealUse: Codable, Identifiable, Equatable, Hashable {
     var curve: [Double]?
     /// Minutes the result covers: 480, or less when another meal came sooner (it ends there).
     var windowMinutes: Int?
+    /// Fast meals (2026-12-14): glucose every 5 minutes for the first 2 hours (index 0 = at the
+    /// meal, -1 = no reading or after the next meal). Filled in from 35 minutes after the meal.
+    var early: [Double]?
+
+    /// The early record still has room to grow (fewer than 2 hours of it).
+    func earlyDue(_ now: Date) -> Bool {
+        let elapsed = now.timeIntervalSince(date) / 60
+        guard elapsed >= 35 else { return false }
+        guard let early else { return true }
+        return early.count < 25 && Double(early.count - 1) * 5 < min(120, elapsed) - 5
+    }
 
     var scored: Bool { peak != nil }
     /// Scored with everything "Last time" needs.
@@ -1524,6 +1535,22 @@ final class MealPresetStore {
         for i in list.indices {
             if let mealId, list[i].id != mealId { continue }
             guard var log = list[i].useLog else { continue }
+            for j in log.indices where log[j].earlyDue(now) {
+                let start = log[j].date
+                let nextMeal = meals.filter { $0 > start.addingTimeInterval(15 * 60) }.min()
+                let elapsed = min(120, now.timeIntervalSince(start) / 60)
+                let marks = Int(elapsed / 5)
+                let values = (0 ... marks).map { k -> Double in
+                    let at = start.addingTimeInterval(Double(k) * 300)
+                    if let nextMeal, at > nextMeal { return -1 }
+                    guard let near = glucose.min(by: { abs($0.date.timeIntervalSince(at)) < abs($1.date.timeIntervalSince(at)) }),
+                          abs(near.date.timeIntervalSince(at)) <= 180 else { return -1 }
+                    return near.value
+                }
+                guard values != (log[j].early ?? []) else { continue }
+                log[j].early = values
+                changed = true
+            }
             for j in log.indices where !log[j].fullyScored {
                 let start = log[j].date
                 guard start.addingTimeInterval(8 * 3600) <= now else { continue }
@@ -2851,7 +2878,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (175 tests). Keep the two copies identical.
+// OpenDose engine/ (186 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2931,6 +2958,11 @@ public struct PlanSettings: Codable, Equatable {
     public var lastLessPercent = 10.0
     public var lastLateMinutes = 120.0
     public var lastLowLine = 70.0
+    // Fast meals (2026-12-14): a saved meal that rose fast last time starts with everything counted now
+    public var fastOn = true
+    public var fastRise = 70.0
+    public var fastMinutes = 60.0
+    public var fastUses = 1
 
     public init() {}
 }
@@ -2958,6 +2990,28 @@ public enum LastTimeAdvice: Equatable {
 }
 
 public extension PlanEngine {
+    /// How fast a meal rose: glucose every 5 minutes from the meal (index 0 = at the meal, -1 = no
+    /// reading). The largest rise over the start within the first `minutes`, and when it came.
+    /// Nil when the start or most of that hour is missing.
+    static func earlyRise(_ early: [Double], minutes: Double) -> (rise: Double, at: Int)? {
+        guard let start = early.first, start > 0 else { return nil }
+        let n = min(early.count - 1, Int(minutes / 5))
+        guard n >= 1 else { return nil }
+        let seen = (1 ... n).filter { early[$0] > 0 }
+        guard Double(seen.count) >= Double(n) * 0.6, let top = seen.max(by: { early[$0] < early[$1] }) else { return nil }
+        return (early[top] - start, top * 5)
+    }
+
+    /// A meal is fast when each of its last `fastUses` uses (newest first, those with an early
+    /// record) rose at least `fastRise` within `fastMinutes`. Returns the newest such rise.
+    static func isFast(_ uses: [[Double]], _ s: PlanSettings) -> (rise: Double, at: Int)? {
+        guard s.fastOn, s.fastUses >= 1 else { return nil }
+        let rises = uses.compactMap { earlyRise($0, minutes: s.fastMinutes) }
+        guard rises.count >= s.fastUses else { return nil }
+        let recent = rises.prefix(s.fastUses)
+        return recent.allSatisfy { $0.rise >= s.fastRise } ? recent.first : nil
+    }
+
     /// By rule, from one meal: a low means less; otherwise a rescue means no suggestion; otherwise a
     /// long time above 180 means more. Nothing is changed by itself: it is shown on step 2.
     static func lastTimeAdvice(_ r: LastTimeResult, hasLater: Bool, _ s: PlanSettings) -> LastTimeAdvice {
@@ -3603,7 +3657,7 @@ public enum PlanConfig {
     /// The unified system is on. Off until its screens are in place, so the old and new engines never run together.
     public static var enabled: Bool { store.object(forKey: enabledKey) as? Bool ?? false }
 
-    public static let groups = ["Waits for the rise", "Later carbs", "Sooner", "After the scheduled portions", "At the end time", "Pause after a low or rescue", "Last time", "Trend"]
+    public static let groups = ["Waits for the rise", "Later carbs", "Sooner", "After the scheduled portions", "At the end time", "Pause after a low or rescue", "Last time", "Fast meals", "Trend"]
 
     public static let numbers: [PlanNumber] = [
         PlanNumber(key: "waitUnder", group: "Waits for the rise", label: "Bolus waits when glucose is under", unit: "mg/dL", path: \.waitUnder, range: 70 ... 160, step: 5),
@@ -3651,11 +3705,14 @@ public enum PlanConfig {
         PlanNumber(key: "lastMorePercent", group: "Last time", label: "More by", unit: "%", path: \.lastMorePercent, range: 5 ... 50, step: 5),
         PlanNumber(key: "lastLessPercent", group: "Last time", label: "Less by, after a low", unit: "%", path: \.lastLessPercent, range: 5 ... 50, step: 5),
         PlanNumber(key: "lastLowLine", group: "Last time", label: "A low is under", unit: "mg/dL", path: \.lastLowLine, range: 54 ... 90, step: 1),
+        PlanNumber(key: "fastRise", group: "Fast meals", label: "Fast: rose at least", unit: "mg/dL", path: \.fastRise, range: 30 ... 200, step: 5),
+        PlanNumber(key: "fastMinutes", group: "Fast meals", label: "Within the first", unit: "min", path: \.fastMinutes, range: 30 ... 120, step: 5),
         PlanNumber(key: "lastLateMinutes", group: "Last time", label: "Late: the change goes to the later part after", unit: "min", path: \.lastLateMinutes, range: 30 ... 300, step: 15)
     ]
 
     public static let counts: [PlanCount] = [
         PlanCount(key: "defaultPortions", group: "Later carbs", label: "Portions when split", path: \.defaultPortions, range: 1 ... 8),
+        PlanCount(key: "fastUses", group: "Fast meals", label: "Judged from the last uses", path: \.fastUses, range: 1 ... 5),
         PlanCount(key: "longPortions", group: "Later carbs", label: "Long meal: portions", path: \.longPortions, range: 1 ... 10),
         PlanCount(key: "maxEarlyInRow", group: "Sooner", label: "Most early portions in a row", path: \.maxEarlyInRow, range: 1 ... 5),
         PlanCount(key: "roundPortions", group: "At the end time", label: "One round: portions", path: \.roundPortions, range: 1 ... 6)
@@ -3664,6 +3721,7 @@ public enum PlanConfig {
     public static let flags: [PlanFlag] = [
         PlanFlag(key: "nightAuto", group: "At the end time", label: "At night: add one round automatically", path: \.nightAuto),
         PlanFlag(key: "keepRescueHold", group: "Pause after a low or rescue", label: "Safer after rescue carbs: no automatic boluses until Rescue Hold also ends", path: \.keepRescueHold),
+        PlanFlag(key: "fastOn", group: "Fast meals", label: "Count fast meals all now", path: \.fastOn),
         PlanFlag(key: "lastTimeOn", group: "Last time", label: "Show how the meal went last time, with a suggestion", path: \.lastTimeOn),
         PlanFlag(key: "roundOutsideLimit", group: "At the end time", label: "The one round may go over the later-carbs limit", path: \.roundOutsideLimit)
     ]
