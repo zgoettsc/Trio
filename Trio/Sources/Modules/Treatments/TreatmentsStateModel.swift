@@ -219,6 +219,8 @@ extension Treatments {
         var planWaitTouched = false
         /// The dose step is showing: give or wait stays as it was shown, so it cannot change under his thumb.
         var planWaitFrozen = false
+        /// He moved the Now and Later slider himself: the Long meal switch leaves the share alone.
+        var planShareTouched = false
         /// What the plan numbers were last filled in for (a saved meal, or a new one).
         var planFilledFor: String?
         /// The id of the plan made for this entry, so it can be ended if the carbs are not saved.
@@ -248,6 +250,7 @@ extension Treatments {
                 let key = "meal:\(preset.id):\(atePortion ?? "usual"):\(ateStrategyOnce ?? "")"
                 guard planFilledFor != key else { return }
                 planFilledFor = key
+                planShareTouched = false
                 planTotal = Decimal(split.counted.rounded())
                 // The typed total, when the saved portions are only a rounding away from it.
                 if (atePortion ?? "usual") == "usual", ateStrategyOnce == nil, let typed = preset.typedTotal,
@@ -263,6 +266,7 @@ extension Treatments {
                 let key = "new"
                 guard planFilledFor != key else { return }
                 planFilledFor = key
+                planShareTouched = false
                 planTotal = carbs
                 planShare = 1
                 planCount = 0
@@ -343,6 +347,7 @@ extension Treatments {
             planFilledFor = nil
             planWaitTouched = false
             planWaitFrozen = false
+            planShareTouched = false
             guard planOn, hadMeal else { return }
             atePresetId = nil
             ateStrategyOnce = nil
@@ -425,6 +430,7 @@ extension Treatments {
 
         @MainActor func planSetShare(_ share: Double) async {
             planShare = min(max(share, 0), 1)
+            planShareTouched = true
             if planShare < 1, planCount == 0 {
                 let s = PlanConfig.settings
                 planCount = s.defaultPortions
@@ -438,7 +444,7 @@ extension Treatments {
             planLong = on
             if on {
                 let s = PlanConfig.settings
-                planShare = s.longNowShare
+                if !planShareTouched { planShare = s.longNowShare }
                 planCount = s.longPortions
                 planFirst = Int(s.longFirstMinutes)
                 planGap = Int(s.defaultGapMinutes)
