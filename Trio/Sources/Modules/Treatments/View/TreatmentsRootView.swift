@@ -64,6 +64,8 @@ extension Treatments {
         @State private var rescueEditing: RescuePreset?
         @State private var showRescueAdd = false
         @State private var rescueList: [RescuePreset] = []
+        @State private var showRescueFoods = false
+        @State private var rescueLogging = false
         /// A photo taken straight from the Meal tab (no estimator screen).
         @State private var showMealCamera = false
         @State private var mealPhoto: UIImage?
@@ -724,6 +726,7 @@ extension Treatments {
                     }
                 }
                 // After configureView: the page's own services are only there once it has run.
+                if let manager = resolver.resolve(SettingsManager.self) { RescueLog.mergeOnce(manager) }
                 rescueList = resolver.resolve(SettingsManager.self)?.settings.rescuePresets ?? []
                 // Opened with a meal already chosen: start at "how much".
                 if mealStep == 1, state.atePresetId != nil || state.ateSize != nil { mealStep = 2 }
@@ -751,16 +754,41 @@ extension Treatments {
                 }
             }
             .sheet(isPresented: $showRescueSheet) {
-                RescueCarbsSheet()
+                RescueCarbsSheet(onLogged: { state.hideModal() })
             }
             .sheet(item: $rescuePick) { pick in
-                RescueCarbsSheet(initialPreset: pick.preset, initialCarbs: pick.grams)
+                RescueCarbsSheet(initialPreset: pick.preset, initialCarbs: pick.grams, onLogged: { state.hideModal() })
             }
-            .sheet(item: $rescueEditing) { preset in
-                RescuePresetEditSheet(preset: preset) { saveRescue($0) }
-            }
-            .sheet(isPresented: $showRescueAdd) {
-                RescuePresetEditSheet(preset: nil) { saveRescue($0) }
+            .sheet(isPresented: $showRescueFoods) {
+                NavigationStack {
+                    List {
+                        ForEach(rescueList) { preset in
+                            HStack(spacing: 10) {
+                                Text(preset.emoji ?? "🍬")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(preset.name)
+                                    Text("\(RescueLog.text(preset.carbs)) g" + (preset.isFast ? " · fast" : "") + (preset.onWatch ? " · starred" : ""))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Edit") { rescueEditing = preset }.buttonStyle(.borderless)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) { deleteRescue(preset) } label: { Label("Delete", systemImage: "trash") }
+                            }
+                        }
+                        Button { showRescueAdd = true } label: { Label("Add a rescue food", systemImage: "plus") }
+                    }
+                    .navigationTitle("Rescue foods")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { showRescueFoods = false } } }
+                    .sheet(item: $rescueEditing) { preset in
+                        RescuePresetEditSheet(preset: preset) { saveRescue($0) }
+                    }
+                    .sheet(isPresented: $showRescueAdd) {
+                        RescuePresetEditSheet(preset: nil) { saveRescue($0) }
+                    }
+                }
             }
             .sheet(isPresented: $showWhatIAte, onDismiss: {
                 state.reloadAtePresets()
@@ -2719,60 +2747,75 @@ extension Treatments {
             rescueList = settings.rescuePresets
         }
 
-        /// The Rescue tab: log a rescue food or an amount, and add or edit the foods here.
+        /// The Rescue tab (2026-12-14, as in the mock-up): one card per rescue food with half, one, one
+        /// and a half and two of the item. One tap logs it and goes back to Trio's main screen.
         @ViewBuilder private var rescueSection: some View {
+            Section {
+                HStack {
+                    Text(state.currentBG > 0 ? "\(Int(truncating: state.currentBG as NSNumber))" : "–")
+                        .font(.headline).foregroundStyle(state.currentBG > 0 && state.currentBG < 80 ? Color.red : Color.primary)
+                    Text(state.planTrendWord.isEmpty ? "" : "and \(state.planTrendWord)").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(String(format: "IOB %.1f U", Double(truncating: state.iob as NSNumber))).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .listRowBackground(state.currentBG > 0 && state.currentBG < 80 ? Color.red.opacity(0.12) : Color.chart)
             Section(
-                header: Text("Rescue foods"),
-                footer: Text(
-                    "Tap a food or an amount to log it. Rescue carbs are not counted or dosed. Under 80 mg/dL the fast foods come first. Starred foods are on the watch. Swipe a food to delete it."
-                )
+                footer: Text("Tap an amount: it is logged and you are back on the main screen. Fast foods first while under 80. Rescue carbs are not counted or dosed.")
             ) {
                 ForEach(RescuePreset.ordered(rescueList, glucose: state.currentBG)) { preset in
-                    HStack {
-                        Button {
-                            rescuePick = RescuePick(preset: preset, grams: nil)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text(preset.emoji ?? "🍬")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.name).foregroundStyle(Color.primary)
-                                    Text("\(NSDecimalNumber(decimal: preset.carbs).intValue) g" + (preset.isFast ? " · fast" : "") + (preset.onWatch ? " · starred" : ""))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Text(preset.emoji ?? "🍬").font(.title2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(preset.name).font(.body.weight(.semibold)).foregroundStyle(Color.primary)
+                                Text("\(RescueLog.text(preset.carbs)) g each" + (preset.isFast ? " · fast" : ""))
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        .buttonStyle(.borderless)
-                        Button("Edit") { rescueEditing = preset }
-                            .buttonStyle(.borderless)
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            deleteRescue(preset)
-                        } label: { Label("Delete", systemImage: "trash") }
-                    }
-                }
-                HStack(spacing: 8) {
-                    ForEach([10, 15, 20, 30], id: \.self) { grams in
-                        Button {
-                            rescuePick = RescuePick(preset: nil, grams: Decimal(grams))
-                        } label: {
-                            Text("\(grams) g")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemFill)))
-                                .foregroundStyle(Color.primary)
+                        HStack(spacing: 8) {
+                            ForEach(RescueLog.times, id: \.label) { times in
+                                Button {
+                                    guard !rescueLogging else { return }
+                                    rescueLogging = true
+                                    Task {
+                                        await RescueLog.now(preset, times: times.value)
+                                        rescueLogging = false
+                                        state.hideModal()
+                                    }
+                                } label: {
+                                    VStack(spacing: 1) {
+                                        Text(times.label).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
+                                        Text("\(RescueLog.text(RescueLog.grams(preset, times.value))) g").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(.tertiarySystemFill)))
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(rescueLogging)
+                            }
                         }
-                        .buttonStyle(.borderless)
                     }
+                    .padding(.vertical, 4)
                 }
                 Button {
-                    showRescueAdd = true
-                } label: { Label("Add a rescue food", systemImage: "plus") }
+                    rescuePick = RescuePick(preset: nil, grams: 15)
+                } label: {
+                    HStack {
+                        Text("Other amount").foregroundStyle(Color.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.borderless)
             }
             .listRowBackground(Color.chart)
+            Section {
+                Button { showRescueFoods = true } label: {
+                    Text("Edit rescue foods").frame(maxWidth: .infinity)
+                }
+            }
+            .listRowBackground(Color.clear)
         }
 
         private var ateSummary: String {

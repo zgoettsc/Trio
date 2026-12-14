@@ -1489,9 +1489,16 @@ extension BaseGarminManager {
                     return
                 }
                 presetName = preset.name
-                grams = Int(truncating: NSDecimalNumber(decimal: preset.carbs).rounding(accordingToBehavior: nil))
+                // Half, one, one and a half or two of the item (2026-12-14); the watch sends halves.
+                let halves = (dict["halves"] as? NSNumber)?.intValue ?? 2
+                guard (1 ... 4).contains(halves) else {
+                    sendMessage(["ack": id, "ok": false, "text": "Amount not accepted"] as [String: Any], to: app, appName: name)
+                    return
+                }
+                let exact = NSDecimalNumber(decimal: preset.carbs * Decimal(halves) / 2).doubleValue
+                grams = Int(exact.rounded())
             }
-            guard presetName != nil ? (1 ... 60).contains(grams) : BaseGarminManager.allowedRescueGrams.contains(grams) else {
+            guard presetName != nil ? (1 ... 120).contains(grams) : BaseGarminManager.allowedRescueGrams.contains(grams) else {
                 sendMessage(["ack": id, "ok": false, "text": "Amount not accepted"] as [String: Any], to: app, appName: name)
                 return
             }

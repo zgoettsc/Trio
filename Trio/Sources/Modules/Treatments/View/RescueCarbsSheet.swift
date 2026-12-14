@@ -28,11 +28,14 @@ struct RescueCarbsSheet: View {
     /// From the Rescue tab of the treatment page: opens on this food or this amount.
     let initialPreset: RescuePreset?
     let initialCarbs: Decimal?
+    /// After a rescue is logged here (Rescue tab, "Other amount"): close Treatments too.
+    let onLogged: (() -> Void)?
     @State private var appliedInitial = false
 
-    init(initialPreset: RescuePreset? = nil, initialCarbs: Decimal? = nil) {
+    init(initialPreset: RescuePreset? = nil, initialCarbs: Decimal? = nil, onLogged: (() -> Void)? = nil) {
         self.initialPreset = initialPreset
         self.initialCarbs = initialCarbs
+        self.onLogged = onLogged
     }
 
     @State private var step: Step = .picker
@@ -412,8 +415,102 @@ struct RescueCarbsSheet: View {
         // Re-run determine-basal so the loop's state refreshes without
         // the rescue carbs in COB (filtered upstream).
         try? await apsManager?.determineBasalSync()
+        RescueLog.notice("Rescue logged: " + (pickedPreset?.name ?? "custom") + ", " + format(carbsValue) + " g")
 
         isSaving = false
         dismiss()
+        onLogged?()
+    }
+}
+
+/// One tap on the Rescue tab (2026-12-14): a rescue food taken as half, one, one and a half or two of
+/// the item is logged at once, not counted or dosed, with the same record as the sheet.
+enum RescueLog {
+    static let times: [(label: String, value: Decimal)] = [("½", 0.5), ("1", 1), ("1½", 1.5), ("2", 2)]
+
+    static func grams(_ preset: RescuePreset, _ times: Decimal) -> Decimal { preset.carbs * times }
+
+    static func text(_ d: Decimal) -> String {
+        let v = NSDecimalNumber(decimal: d).doubleValue
+        return v.rounded() == v ? "\(Int(v))" : String(format: "%.1f", v)
+    }
+
+    /// A short note on Trio's main screen.
+    static func notice(_ line: String) {
+        TrioApp.resolver.resolve(Router.self)?.alertMessage.send(
+            MessageContent(content: line, type: .info, subtype: .misc, title: "", useAPN: false)
+        )
+    }
+
+    @MainActor static func now(_ preset: RescuePreset, times: Decimal) async {
+        let resolver = TrioApp.resolver
+        let now = Date()
+        let carbs = grams(preset, times)
+        let label = times == 1 ? preset.name : "\(preset.name) ×\(times == 0.5 ? "½" : times == 1.5 ? "1½" : text(times))"
+        let entry = CarbsEntry(
+            id: UUID().uuidString, createdAt: now, actualDate: now, carbs: carbs,
+            fat: preset.fat.map { $0 * times }, protein: preset.protein.map { $0 * times },
+            note: "Rescue: \(label)", enteredBy: CarbsEntry.rescueCarbs, isFPU: false, fpuID: nil,
+            isRescueCarbs: true, rescuePresetName: preset.name, tagIDs: nil
+        )
+        let settingsManager = resolver.resolve(SettingsManager.self)
+        try? await resolver.resolve(CarbsStorage.self)?.storeCarbs([entry], areFetchedFromRemote: false)
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "carbs": .double(NSDecimalNumber(decimal: carbs).doubleValue),
+            "presetName": .string(preset.name),
+            "custom": .bool(false),
+            "times": .double(NSDecimalNumber(decimal: times).doubleValue),
+            "entryDate": .string(ISO8601DateFormatter().string(from: now)),
+            "backDatedMinutes": .double(0),
+            "duringMealWindow": .bool(settingsManager?.settings.mealWindowActivationDate != nil)
+        ]
+        if let f = preset.fat { payload["fat"] = .double(NSDecimalNumber(decimal: f * times).doubleValue) }
+        if let p = preset.protein { payload["protein"] = .double(NSDecimalNumber(decimal: p * times).doubleValue) }
+        let ctx = CoreDataStack.shared.persistentContainer.viewContext
+        ctx.performAndWait {
+            let req = GlucoseStored.fetchRequest()
+            req.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
+            req.fetchLimit = 1
+            if let latest = (try? ctx.fetch(req))?.first { payload["bgAtLog"] = .double(Double(latest.glucose)) }
+        }
+        resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .rescueCarbsLogged, timestamp: now, windowId: settingsManager?.settings.mealWindowId, payload: payload
+        ))
+        Foundation.NotificationCenter.default.post(name: .trioRescueCarbsLogged, object: nil)
+        try? await resolver.resolve(APSManager.self)?.determineBasalSync()
+        notice("Rescue logged: \(label), \(text(carbs)) g")
+    }
+
+    /// Once (owner, 2026-12-14): one item per food. The three juice boxes become "Juice box" (22 g),
+    /// the two Sport Beans "Sport Beans pack" (25 g), "Raisin" becomes "Raisins (box)". Taken as
+    /// half to double when logged. Past rescues keep their grams and names.
+    static func mergeOnce(_ settingsManager: SettingsManager) {
+        let key = "Rescue.merged1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        var settings = settingsManager.settings
+        var list = settings.rescuePresets
+        func merge(_ names: [String], keep: String, name: String, carbs: Decimal, emoji: String, fast: Bool) {
+            let lower = names.map { $0.lowercased() }
+            guard var kept = list.first(where: { $0.name.lowercased() == keep }) else { return }
+            let starred = list.contains { lower.contains($0.name.lowercased()) && $0.onWatch }
+            kept.name = name
+            kept.carbs = carbs
+            kept.emoji = emoji
+            kept.fast = fast
+            kept.starred = starred
+            let at = list.firstIndex { lower.contains($0.name.lowercased()) } ?? 0
+            list.removeAll { lower.contains($0.name.lowercased()) }
+            list.insert(kept, at: min(at, list.count))
+        }
+        merge(["Juice box (4 oz)", "Juice Box", "Full juice box"], keep: "full juice box", name: "Juice box", carbs: 22, emoji: "🧃", fast: true)
+        merge(["Sport Beans (~10)", "Full Sport Beans Pack"], keep: "full sport beans pack", name: "Sport Beans pack", carbs: 25, emoji: "🫘", fast: true)
+        if let i = list.firstIndex(where: { $0.name.lowercased() == "raisin" }) {
+            list[i].name = "Raisins (box)"
+            list[i].emoji = "🍇"
+        }
+        guard list != settings.rescuePresets else { return }
+        settings.rescuePresets = list
+        settingsManager.settings = settings
     }
 }
