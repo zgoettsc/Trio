@@ -244,11 +244,15 @@ extension Treatments {
             if UserDefaults.standard.object(forKey: Self.planEnabledAtKey) == nil {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.planEnabledAtKey)
             }
+            planRepairUsesOnce()
             if let preset = atePreset, let split = atePresetSplit {
                 let key = "meal:\(preset.id):\(atePortion ?? "usual"):\(ateStrategyOnce ?? "")"
                 guard planFilledFor != key else { return }
                 planFilledFor = key
                 planTotal = Decimal(split.counted.rounded())
+                // The typed total, when the saved portions are only a rounding away from it.
+                if (atePortion ?? "usual") == "usual", ateStrategyOnce == nil, let typed = preset.typedTotal,
+                   abs(Double(typed) - split.counted) < Double(max(1, split.later.count)) { planTotal = Decimal(typed) }
                 planShare = split.counted > 0 ? min(1, split.now / split.counted) : 1
                 planCount = split.later.count
                 planFirst = split.later.first?.minutes ?? Int(s.defaultGapMinutes)
@@ -272,6 +276,33 @@ extension Treatments {
             planActive = true
             planWaitTouched = false
             planWaitFrozen = false
+        }
+
+        /// Builds 290 to 292 recorded only the carbs entered now as "what was entered" for a meal with
+        /// later carbs (pasta, 2026-12-13: 32 g recorded, 80 g typed). Once: those uses get carbs now
+        /// plus later. Only uses from 2026-12-13 on, only where the two numbers are equal.
+        private func planRepairUsesOnce() {
+            let key = "Plan.useRepair1"
+            guard !UserDefaults.standard.bool(forKey: key) else { return }
+            UserDefaults.standard.set(true, forKey: key)
+            var parts = DateComponents(); parts.year = 2026; parts.month = 12; parts.day = 13
+            guard let from = Calendar.current.date(from: parts) else { return }
+            for var meal in MealPresetStore.shared.all {
+                guard var log = meal.useLog else { continue }
+                var changed = false
+                for i in log.indices where log[i].date >= from && log[i].carbsLater > 0 {
+                    if let entered = log[i].enteredGrams, abs(entered - log[i].carbsNow) < 0.5 {
+                        log[i].enteredGrams = log[i].carbsNow + log[i].carbsLater
+                        changed = true
+                    }
+                }
+                if changed { meal.useLog = log; MealPresetStore.shared.save(meal) }
+            }
+        }
+
+        /// The carbs in all for the record: the plan's total inside the meal flow, else what was typed.
+        private var planEnteredGrams: Double {
+            Double(truncating: (PlanConfig.enabled && planActive ? max(planTotal, carbs) : carbs) as NSNumber)
         }
 
         /// Rescue carbs, Just bolus or Just carbs pressed on step 1 after a meal was started and left:
@@ -1187,12 +1218,13 @@ extension Treatments {
                 meal.portionMinutes = later.count > 1 ? later[1].minutes - first.minutes : 45
                 meal.capLater = max(60, meal.portions * meal.portionGrams)
             }
+            if PlanConfig.enabled, planActive, !planned.isEmpty { meal.typedTotal = Int(planEnteredGrams.rounded()) }
             meal.uses = 1
             meal.useLog = [MealUse(
                 date: date, strategy: "A", carbsNow: Double(meal.carbsNow),
                 carbsLater: Double(meal.portions * meal.portionGrams),
                 units: Double(truncating: amount as NSNumber), source: "phone",
-                photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: Double(truncating: carbs as NSNumber)
+                photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: planEnteredGrams
             )]
             MealPresetStore.shared.save(meal)
             // History shows the meal by its name, not by the size it was entered with ("S fast"
@@ -1243,13 +1275,22 @@ extension Treatments {
                     let live = !PlanConfig.enabled && MealPlanConfig.autoEnabled && !split.later.isEmpty
                     if live { MealPlanShadow.shared.markLive(planId) }
                     if carbs > 0 {
+                        // The typed total is kept on the meal when its saved portions are only a rounding away.
+                        if PlanConfig.enabled, planActive, portion == "usual", ateStrategyOnce == nil,
+                           var kept = MealPresetStore.shared.find(preset.id), kept.portions > 0,
+                           abs(planEnteredGrams - Double(kept.carbsNow + kept.portions * kept.portionGrams)) < Double(kept.portions),
+                           kept.typedTotal != Int(planEnteredGrams.rounded())
+                        {
+                            kept.typedTotal = Int(planEnteredGrams.rounded())
+                            MealPresetStore.shared.save(kept)
+                        }
                         MealPresetStore.shared.noteUse(preset.id, use: MealUse(
                             date: date, strategy: preset.currentLetter, portion: portion,
                             carbsNow: Double(truncating: carbs as NSNumber),
                             carbsLater: PlanConfig.enabled ? planLater.reduce(0.0) { $0 + $1.grams } : split.later.reduce(0.0) { $0 + $1.grams },
                             units: Double(truncating: amount as NSNumber), source: "phone",
                             photo: atePhotoFile, photoGrams: atePhotoGrams,
-                            enteredGrams: Double(truncating: carbs as NSNumber)
+                            enteredGrams: planEnteredGrams
                         ))
                     }
                     logAteMealConfirmed(

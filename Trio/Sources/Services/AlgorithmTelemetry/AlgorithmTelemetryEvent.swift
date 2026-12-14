@@ -755,6 +755,10 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
     /// Nil: worked out from the numbers.
     var size: String?
     var speed: String?
+    /// Unified meal plan: the carbs in all as typed. The later portions are whole grams, so
+    /// carbs now plus the portions can be a few grams off (80 g typed, saved as 32 + 5 x 9 = 77);
+    /// this keeps the typed number. Used only when it is within that rounding of the numbers above.
+    var typedTotal: Int?
 
     /// Longest meal name kept (it was 24 until 2026-12-05, which cut real names short).
     static let nameLimit = 80
