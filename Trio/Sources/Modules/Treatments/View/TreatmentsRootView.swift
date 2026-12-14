@@ -2328,7 +2328,7 @@ extension Treatments {
             }
             let why = state.planWaitWhy.isEmpty ? "you switched it on" : state.planWaitWhy
             let locked = state.forecastHeld ? " It cannot be given now." : ""
-            return "Waits for the rise: \(why).\(locked) Never while the forecast is under \(Int(s.forecastStop)). Goes at \(Int(s.goRisingAt)) rising, or after \(Int(s.clockMinutes)) minutes if \(Int(s.clockLevel)) or more. Less if less is called for; the rest keeps waiting. No automatic boluses until it goes or glucose is \(Int(s.smbBackAt)). A low or rescue pauses it; nothing is dropped."
+            return "Waits for the rise: \(why).\(locked) Never while the forecast is under \(Int(s.forecastStop)).\(s.turnOn ? " \(Int(s.turnPercent))% goes when glucose turns up (two readings up, \(Int(s.turnUp)) or more, from \(Int(s.turnFloor))); the rest at \(Int(s.restLevel)) and up \(Int(s.restRise)) in 15 minutes." : "") Or all at \(Int(s.goRisingAt)) rising, or after \(Int(s.clockMinutes)) minutes if \(Int(s.clockLevel)) or more. Less if less is called for; the rest keeps waiting. No automatic boluses until it goes or glucose is \(Int(s.smbBackAt)). A low or rescue pauses it; nothing is dropped."
         }
 
         @ViewBuilder private var stepHeader: some View {

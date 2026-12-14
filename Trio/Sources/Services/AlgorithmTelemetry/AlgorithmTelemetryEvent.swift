@@ -2880,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (202 tests). Keep the two copies identical.
+// OpenDose engine/ (211 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2908,6 +2908,13 @@ public struct PlanSettings: Codable, Equatable {
     public var forecastStop = 54.0
     /// When the calculator gives 0 only because the forecast dips under 54, offer the sums as a bolus that waits for the rise.
     public var forecastHoldOn = true
+    /// Turn (2026-12-14): a share goes when glucose turns up (readings up in a row), the rest at a level and rise.
+    public var turnOn = true
+    public var turnPercent = 50.0
+    public var turnUp = 8.0
+    public var turnFloor = 80.0
+    public var restLevel = 100.0
+    public var restRise = 15.0
     public var bolusEndsMinutes = 180.0
     /// How long a bolus waits on a busy pod before it becomes an ordinary waiting bolus.
     public var podBusyMinutes = 15.0
@@ -3204,6 +3211,14 @@ public struct PlanTrend: Equatable {
     public var ago15: Double?
     public var ago30: Double?
     public var prevAgo15: Double? // 15 minutes before the previous reading
+    public var prev2: Double? // the reading before the previous one (each no more than 11 minutes apart)
+    public var prev2Ago15: Double?
+    public var prev2Falling: Bool { guard let p = prev2, let a = prev2Ago15 else { return false }; return a - p >= fallingBy }
+    /// Turning up: three readings in a row each higher, up `by` or more, at `floor` or more, none falling.
+    public func turning(by: Double, floor: Double) -> Bool {
+        guard let p = prev, let p2 = prev2 else { return false }
+        return bg > p && p > p2 && bg - p2 >= by && bg >= floor && trendKnown && !falling && !prevFalling && !prev2Falling
+    }
     public var risingBy: Double
     public var fallingBy: Double
     public var rising: Bool { guard let a = ago15 else { return false }; return bg - a >= risingBy && bg >= (prev ?? bg) }
@@ -3234,7 +3249,9 @@ public enum PlanEngine {
         guard let last = readings.last else { return nil }
         let prev = readings.count >= 2 ? readings[readings.count - 2] : nil
         let prevOK = prev.map { minutes($0.at, last.at) <= 11 } ?? false
-        return PlanTrend(
+        let prev2 = readings.count >= 3 ? readings[readings.count - 3] : nil
+        let prev2OK = prevOK && (prev2.map { minutes($0.at, prev!.at) <= 11 } ?? false)
+        var t = PlanTrend(
             bg: last.bg,
             prev: prevOK ? prev?.bg : nil,
             ago15: value(readings, minutesBefore: 15, of: last.at),
@@ -3242,6 +3259,11 @@ public enum PlanEngine {
             prevAgo15: prevOK ? value(readings, minutesBefore: 15, of: prev!.at) : nil,
             risingBy: s.risingBy, fallingBy: s.fallingBy
         )
+        if prev2OK {
+            t.prev2 = prev2?.bg
+            t.prev2Ago15 = value(readings, minutesBefore: 15, of: prev2!.at)
+        }
+        return t
     }
 
     public static func fresh(_ i: PlanInputs, _ s: PlanSettings) -> Bool {
@@ -3537,12 +3559,17 @@ public enum PlanEngine {
             if let low = i.minPredBG, low < s.forecastStop { continue }
             let steady = t.steadyOrUp && (!p.waitedForFall || !t.prevFalling)
             var route: String?
-            if t.bg >= s.goRisingAt, t.rising, steady { route = "rising" }
+            var share = 1.0
+            if s.turnOn, p.firstReleaseAt == nil, t.turning(by: s.turnUp, floor: s.turnFloor), steady {
+                route = "turn"; share = s.turnPercent / 100
+            }
+            else if t.bg >= s.goRisingAt, t.rising, steady { route = "rising" }
+            else if s.turnOn, p.firstReleaseAt != nil, t.bg >= s.restLevel, let a = t.ago15, t.bg - a >= s.restRise, steady { route = "rest" }
             else if let b0 = p.startBG, t.bg >= b0 + s.goOverStart, t.bg >= s.goOverStartFloor, steady { route = "over start" }
             else if t.bg >= s.goLevel, steady { route = "level" }
             else if minutes(p.loggedAt, now) >= s.clockMinutes, t.bg >= s.clockLevel, t.bg >= (p.startBG ?? t.bg), steady { route = "clock" }
             guard let r = route else { continue }
-            let give = (min(p.waitingUnits, remaining, i.maxBolus, max(0, i.iobRoom)) * 20).rounded(.down) / 20
+            let give = (min(p.waitingUnits, p.bolusUnits * share, remaining, i.maxBolus, max(0, i.iobRoom)) * 20).rounded(.down) / 20
             guard give >= 0.05 else { continue }
             if i.closedLoop {
                 p.waitingUnits = ((p.waitingUnits - give) * 100).rounded() / 100
@@ -3646,9 +3673,12 @@ public enum PlanEngine {
                 nowLine = "\(u): not called for yet."
             } else {
                 let clockAt = p.loggedAt.addingTimeInterval(s.clockMinutes * 60)
-                nowLine = now < clockAt
+                let turnWords = !s.turnOn ? "" : (p.firstReleaseAt == nil
+                    ? " \(Int(s.turnPercent))% when it turns up from \(Int(s.turnFloor))."
+                    : " The rest at \(Int(s.restLevel)) and up \(Int(s.restRise)) in 15 minutes.")
+                nowLine = (now < clockAt
                     ? "\(u). Goes at \(Int(s.goRisingAt)) rising, or \(clock(clockAt, tz)) if \(Int(s.clockLevel)) or more."
-                    : "\(u). Goes at \(Int(s.clockLevel)) or more, not falling."
+                    : "\(u). Goes at \(Int(s.clockLevel)) or more, not falling.") + turnWords
             }
         }
         var next: String?
@@ -3718,6 +3748,11 @@ public enum PlanConfig {
         PlanNumber(key: "clockLevel", group: "Waits for the rise", label: "Latest: needs glucose at", unit: "mg/dL", path: \.clockLevel, range: 90 ... 180, step: 5),
         PlanNumber(key: "smbBackAt", group: "Waits for the rise", label: "Automatic boluses back at", unit: "mg/dL", path: \.smbBackAt, range: 110 ... 220, step: 5),
         PlanNumber(key: "forecastStop", group: "Waits for the rise", label: "Never goes while the forecast is under", unit: "mg/dL", path: \.forecastStop, range: 40 ... 90, step: 1),
+        PlanNumber(key: "turnPercent", group: "Waits for the rise", label: "At the turn: share given", unit: "%", path: \.turnPercent, range: 10 ... 100, step: 5),
+        PlanNumber(key: "turnUp", group: "Waits for the rise", label: "Turn: up over two readings", unit: "mg/dL", path: \.turnUp, range: 3 ... 30, step: 1),
+        PlanNumber(key: "turnFloor", group: "Waits for the rise", label: "Turn: glucose at least", unit: "mg/dL", path: \.turnFloor, range: 60 ... 140, step: 5),
+        PlanNumber(key: "restLevel", group: "Waits for the rise", label: "Rest goes at", unit: "mg/dL", path: \.restLevel, range: 80 ... 180, step: 5),
+        PlanNumber(key: "restRise", group: "Waits for the rise", label: "Rest: up in 15 minutes", unit: "mg/dL", path: \.restRise, range: 5 ... 40, step: 1),
         PlanNumber(key: "podBusyMinutes", group: "Waits for the rise", label: "A busy pod is waited on for", unit: "min", path: \.podBusyMinutes, range: 1 ... 60, step: 1),
         PlanNumber(key: "bolusEndsMinutes", group: "Waits for the rise", label: "A waiting bolus ends after", unit: "min", path: \.bolusEndsMinutes, range: 60 ... 360, step: 15),
         PlanNumber(key: "laterLine", group: "Later carbs", label: "Each portion waits under", unit: "mg/dL", path: \.laterLine, range: 80 ... 180, step: 5),
@@ -3775,6 +3810,7 @@ public enum PlanConfig {
         PlanFlag(key: "nightAuto", group: "At the end time", label: "At night: add one round automatically", path: \.nightAuto),
         PlanFlag(key: "keepRescueHold", group: "Pause after a low or rescue", label: "Safer after rescue carbs: no automatic boluses until Rescue Hold also ends", path: \.keepRescueHold),
         PlanFlag(key: "forecastHoldOn", group: "Waits for the rise", label: "When only the forecast stops the bolus, offer it to wait for the rise", path: \.forecastHoldOn),
+        PlanFlag(key: "turnOn", group: "Waits for the rise", label: "Give a share when glucose turns up, the rest as it keeps rising", path: \.turnOn),
         PlanFlag(key: "fastOn", group: "Fast meals", label: "Count fast meals all now", path: \.fastOn),
         PlanFlag(key: "lastTimeOn", group: "Last time", label: "Show how the meal went last time, with a suggestion", path: \.lastTimeOn),
         PlanFlag(key: "roundOutsideLimit", group: "At the end time", label: "The one round may go over the later-carbs limit", path: \.roundOutsideLimit)
