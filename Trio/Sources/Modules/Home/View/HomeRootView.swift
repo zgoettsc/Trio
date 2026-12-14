@@ -1736,6 +1736,8 @@ struct PlanCards: View {
             do {
                 try await storage.storeCarbs([entry], areFetchedFromRemote: false)
                 record("carbsEntered", plan, ["grams": .double(grams), "how": .string("by hand")])
+                // Carbs on board and the forecast update now, not at the next loop (owner, 2026-12-14).
+                try? await resolver.resolve(APSManager.self)?.determineBasalSync()
             } catch {
                 PlanStore.shared.noteCarbsNotSaved(plan: plan.id, grams: grams, kind: "scheduled")
             }
