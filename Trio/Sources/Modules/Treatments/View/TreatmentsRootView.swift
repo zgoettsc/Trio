@@ -1968,13 +1968,16 @@ extension Treatments {
                 let carbs = use.enteredGrams ?? (use.carbsNow + use.carbsLater)
                 let result = LastTimeResult(
                     carbs: carbs, peak: use.peak ?? 0, peakMinutes: use.peakMinutes, minutesAbove180: use.minutesAbove180 ?? 0,
-                    lowest: use.lowest ?? 100, lowestMinutes: use.lowestMinutes, rescueGrams: use.rescueGrams ?? 0
+                    lowest: use.lowest ?? 100, lowestMinutes: use.lowestMinutes, rescueGrams: use.rescueGrams ?? 0,
+                    curve: use.curve, ratio: use.ratio
                 )
                 let saved = meal.typedTotal ?? (meal.carbsNow + meal.portions * meal.portionGrams)
                 Section {
                     PlanLastTimeCard(
                         use: use, carbs: carbs,
-                        advice: PlanEngine.lastTimeAdvice(result, hasLater: meal.portions > 0, current: Double(saved), settings),
+                        advice: PlanEngine.lastTimeAdvice(
+                            result, hasLater: meal.portions > 0, current: Double(saved), ratioNow: RatioAt.value(), settings
+                        ),
                         settings: settings,
                         savedTotal: saved == Int(carbs.rounded()) ? nil : saved,
                         fast: PlanEngine.isFast([use.early ?? []], settings),
@@ -1988,7 +1991,14 @@ extension Treatments {
                         onKeep: {
                             state.planKeepLastTime(use)
                             lastTimeTick += 1
-                        }
+                        },
+                        onAllNow: {
+                            Task {
+                                await state.planUseLastTime(use: use, total: saved, later: false, allNow: true)
+                                lastTimeTick += 1
+                            }
+                        },
+                        fastAlready: state.planFast != nil || meal.portions == 0
                     )
                 }
                 .listRowBackground(Color.clear)
@@ -3066,6 +3076,20 @@ enum MealGlucose {
     }
 }
 
+/// The carb ratio in effect at a time, from Trio's own schedule (grams per unit).
+enum RatioAt {
+    static func value(_ date: Date = Date()) -> Double? {
+        guard let storage = TrioApp.resolver.resolve(FileStorage.self),
+              let ratios = storage.retrieve(OpenAPS.Settings.carbRatios, as: CarbRatios.self),
+              !ratios.schedule.isEmpty else { return nil }
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        let sorted = ratios.schedule.sorted { $0.offset < $1.offset }
+        let entry = sorted.last { $0.offset <= minute } ?? sorted[0]
+        return Double(truncating: entry.ratio as NSNumber)
+    }
+}
+
 /// Step 2, "Last time" (2026-12-13): how this meal went the last time (8 hours after), with its
 /// curve, and a suggestion by rule. Nothing changes unless he taps "Use".
 struct PlanLastTimeCard: View {
@@ -3080,6 +3104,12 @@ struct PlanLastTimeCard: View {
     let answered: String?
     let onUse: (Int, Bool) -> Void
     let onKeep: () -> Void
+    /// "High first, then low": count it all now from here on (nil when it already is).
+    var onAllNow: (() -> Void)?
+    /// The meal already starts all now (fast, or no later portions).
+    var fastAlready = false
+
+    static func ratioText(_ r: Double) -> String { r == r.rounded() ? String(Int(r)) : String(format: "%.1f", r) }
 
     private static let when: DateFormatter = {
         let f = DateFormatter()
@@ -3135,6 +3165,12 @@ struct PlanLastTimeCard: View {
 
     private var line: Text {
         switch advice {
+        case .earlier:
+            return Text("High first, then low: the insulin came late, not too much of it. ")
+                + Text("Same total, all counted now").bold() + Text(fastAlready ? " (this meal already starts that way)." : ".")
+        case let .ratioCovers(then, now, percent):
+            return Text("Your ratio is 1:\(Self.ratioText(now)) now (was 1:\(Self.ratioText(then))): already \(percent)% more insulin for the same grams. ")
+                + Text("Keep \(savedTotal ?? Int(carbs.rounded())) g.").bold()
         case let .more(total, extra, later):
             return Text(later ? "The high came after \(duration(Int(settings.lastLateMinutes))). " : "The high came in the first \(duration(Int(settings.lastLateMinutes))). ")
                 + Text("Try \(total) g").bold()
@@ -3155,14 +3191,14 @@ struct PlanLastTimeCard: View {
             switch advice {
             case let .more(total, _, _): return total
             case let .less(total, _, _): return total
-            case .none: return nil
+            case .none, .earlier, .ratioCovers: return nil
             }
         }()
         let later: Bool = {
             switch advice {
             case let .more(_, _, l): return l
             case let .less(_, _, l): return l
-            case .none: return false
+            case .none, .earlier, .ratioCovers: return false
             }
         }()
         VStack(alignment: .leading, spacing: 10) {
@@ -3196,6 +3232,18 @@ struct PlanLastTimeCard: View {
                 }
             }
             line.font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if case .earlier = advice, let onAllNow, !fastAlready {
+                if let answered {
+                    Text(answered).font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    Button { onAllNow() } label: {
+                        Text("Count it all now from here on").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 44).background(Color.blue)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
             if let suggested {
                 if let answered {
                     Text(answered).font(.subheadline).foregroundStyle(.secondary)

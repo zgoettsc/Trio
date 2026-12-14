@@ -1248,6 +1248,8 @@ struct MealUse: Codable, Identifiable, Equatable, Hashable {
     /// Fast meals (2026-12-14): glucose every 5 minutes for the first 2 hours (index 0 = at the
     /// meal, -1 = no reading or after the next meal). Filled in from 35 minutes after the meal.
     var early: [Double]?
+    /// The carb ratio in effect when it was logged (grams per unit), for Last time (2026-12-14).
+    var ratio: Double?
 
     /// The early record still has room to grow (fewer than 2 hours of it).
     func earlyDue(_ now: Date) -> Bool {
@@ -2878,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (189 tests). Keep the two copies identical.
+// OpenDose engine/ (197 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2958,6 +2960,9 @@ public struct PlanSettings: Codable, Equatable {
     public var lastLessPercent = 10.0
     public var lastLateMinutes = 120.0
     public var lastLowLine = 70.0
+    /// A low counts toward "less" only from this many minutes after the meal to that many (2026-12-14).
+    public var lastLowFromMinutes = 30.0
+    public var lastLowToMinutes = 360.0
     // Fast meals (2026-12-14): a saved meal that rose fast last time starts with everything counted now
     public var fastOn = true
     public var fastRise = 70.0
@@ -2976,9 +2981,15 @@ public struct LastTimeResult: Equatable {
     public var lowest: Double
     public var lowestMinutes: Int?
     public var rescueGrams: Double
-    public init(carbs: Double, peak: Double, peakMinutes: Int?, minutesAbove180: Int, lowest: Double, lowestMinutes: Int?, rescueGrams: Double) {
+    /// Glucose every 10 minutes from the meal (-1 = none); used for the low window when present.
+    public var curve: [Double]?
+    /// The carb ratio in effect when it was logged (grams per unit), if recorded.
+    public var ratio: Double?
+    public init(carbs: Double, peak: Double, peakMinutes: Int?, minutesAbove180: Int, lowest: Double, lowestMinutes: Int?,
+                rescueGrams: Double, curve: [Double]? = nil, ratio: Double? = nil) {
         self.carbs = carbs; self.peak = peak; self.peakMinutes = peakMinutes; self.minutesAbove180 = minutesAbove180
         self.lowest = lowest; self.lowestMinutes = lowestMinutes; self.rescueGrams = rescueGrams
+        self.curve = curve; self.ratio = ratio
     }
 }
 
@@ -2986,6 +2997,10 @@ public struct LastTimeResult: Equatable {
 public enum LastTimeAdvice: Equatable {
     case more(total: Int, extra: Int, later: Bool)
     case less(total: Int, cut: Int, later: Bool)
+    /// High first, then low: the same total, all counted now.
+    case earlier
+    /// It went high, but the ratio is now stronger than it was by at least the suggested share.
+    case ratioCovers(then: Double, now: Double, percent: Int)
     case none(String)
 }
 
@@ -3014,22 +3029,45 @@ public extension PlanEngine {
 
     /// By rule, from one meal: a low means less; otherwise a rescue means no suggestion; otherwise a
     /// long time above 180 means more. Nothing is changed by itself: it is shown on step 2.
+    /// The first low under the line inside the low window (minutes after the meal), from the
+    /// curve when there is one, else from the lowest reading.
+    static func lowInWindow(_ r: LastTimeResult, _ s: PlanSettings) -> (value: Double, minutes: Int)? {
+        if let curve = r.curve {
+            for (k, v) in curve.enumerated() where v > 0 && v < s.lastLowLine {
+                let m = Double(k * 10)
+                if m >= s.lastLowFromMinutes, m <= s.lastLowToMinutes { return (v, k * 10) }
+            }
+            // The 10-minute curve can step over a short dip: the lowest reading decides then.
+        }
+        guard r.lowest < s.lastLowLine, let m = r.lowestMinutes,
+              Double(m) >= s.lastLowFromMinutes, Double(m) <= s.lastLowToMinutes else { return nil }
+        return (r.lowest, m)
+    }
+
     /// `current`: what the meal is set to now. A suggestion always moves from there in the direction
     /// last time called for: more is never fewer grams than it is set to now (Dec 14: last time 70 g
-    /// and high, set to 89 g since, suggested 81 g).
-    static func lastTimeAdvice(_ r: LastTimeResult, hasLater: Bool, current: Double? = nil, _ s: PlanSettings) -> LastTimeAdvice {
+    /// and high, set to 89 g since, suggested 81 g). `ratioNow`: the ratio in effect now; when it is
+    /// stronger than last time's by at least the suggested share, no extra grams (Dec 14: 1:10 to 1:8).
+    static func lastTimeAdvice(
+        _ r: LastTimeResult, hasLater: Bool, current: Double? = nil, ratioNow: Double? = nil, _ s: PlanSettings
+    ) -> LastTimeAdvice {
         let last = r.carbs.rounded()
         guard last >= 1 else { return .none("No carbs were recorded for it.") }
-        if r.lowest < s.lastLowLine {
+        if let low = lowInWindow(r, s) {
+            // High first, then low (Dec 14 oatmeal): the insulin came late, not too much of it.
+            if r.peak > 180, let pm = r.peakMinutes, Double(pm) <= s.lastLateMinutes, pm < low.minutes { return .earlier }
             let carbs = min(last, (current ?? last).rounded())
             let cut = max(1, Int((carbs * s.lastLessPercent / 100).rounded()))
-            let late = hasLater && (r.lowestMinutes ?? 0) >= Int(s.lastLateMinutes)
+            let late = hasLater && low.minutes >= Int(s.lastLateMinutes)
             return .less(total: Int(carbs) - cut, cut: cut, later: late)
         }
         if r.rescueGrams > 0 {
             return .none("A rescue was needed, so the result does not say whether to add or remove carbs. No change suggested.")
         }
         if Double(r.minutesAbove180) > s.lastAboveMinutes {
+            if let then = r.ratio, let now = ratioNow, now > 0, then / now - 1 >= s.lastMorePercent / 100 - 0.0001 {
+                return .ratioCovers(then: then, now: now, percent: Int(((then / now - 1) * 100).rounded()))
+            }
             let carbs = max(last, (current ?? last).rounded())
             let extra = max(1, Int((carbs * s.lastMorePercent / 100).rounded()))
             let late = hasLater && (r.peakMinutes ?? 0) >= Int(s.lastLateMinutes)
@@ -3709,6 +3747,8 @@ public enum PlanConfig {
         PlanNumber(key: "lastAboveMinutes", group: "Last time", label: "Suggest more after this long above 180", unit: "min", path: \.lastAboveMinutes, range: 15 ... 240, step: 5),
         PlanNumber(key: "lastMorePercent", group: "Last time", label: "More by", unit: "%", path: \.lastMorePercent, range: 5 ... 50, step: 5),
         PlanNumber(key: "lastLessPercent", group: "Last time", label: "Less by, after a low", unit: "%", path: \.lastLessPercent, range: 5 ... 50, step: 5),
+        PlanNumber(key: "lastLowFromMinutes", group: "Last time", label: "A low counts from", unit: "min after", path: \.lastLowFromMinutes, range: 0 ... 120, step: 5),
+        PlanNumber(key: "lastLowToMinutes", group: "Last time", label: "A low counts until", unit: "min after", path: \.lastLowToMinutes, range: 120 ... 480, step: 15),
         PlanNumber(key: "lastLowLine", group: "Last time", label: "A low is under", unit: "mg/dL", path: \.lastLowLine, range: 54 ... 90, step: 1),
         PlanNumber(key: "fastRise", group: "Fast meals", label: "Fast: rose at least", unit: "mg/dL", path: \.fastRise, range: 30 ... 200, step: 5),
         PlanNumber(key: "fastMinutes", group: "Fast meals", label: "Within the first", unit: "min", path: \.fastMinutes, range: 30 ... 120, step: 5),
@@ -3960,6 +4000,7 @@ public enum PasteChange {
         "units": (.double(0 ... 30), false),
         "enteredGrams": (.double(0 ... 300), true),
         "photoGrams": (.double(0 ... 500), true),
+        "ratio": (.double(2 ... 40), true),
         "portion": (.text(nil, 20), false)
     ]
 

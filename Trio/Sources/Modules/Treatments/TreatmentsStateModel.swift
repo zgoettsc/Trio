@@ -333,13 +333,16 @@ extension Treatments {
 
         /// "Use N g": the meal gets a new default strategy with the new total (the change in the
         /// later part, or in the part counted now), and step 2 fills in from it.
-        @MainActor func planUseLastTime(use: MealUse, total: Int, later: Bool) async {
+        @MainActor func planUseLastTime(use: MealUse, total: Int, later: Bool, allNow: Bool = false) async {
             guard let id = atePresetId, var meal = MealPresetStore.shared.find(id) else { return }
             let nowGrams = meal.carbsNow
             let laterGrams = meal.portions * meal.portionGrams
             let before = meal.typedTotal ?? (nowGrams + laterGrams)
             var edited = meal
-            if later, meal.portions > 0, total - nowGrams >= meal.portions {
+            if allNow {
+                edited.carbsNow = total
+                edited.portions = 0
+            } else if later, meal.portions > 0, total - nowGrams >= meal.portions {
                 edited.portionGrams = max(1, Int((Double(total - nowGrams) / Double(meal.portions)).rounded()))
                 edited.capLater = max(edited.capLater, edited.portions * edited.portionGrams)
             } else {
@@ -352,7 +355,7 @@ extension Treatments {
                 "strategy", meal: meal, strategy: letter,
                 changes: ["carbs in all \(before) g to \(total) g (Last time)"], source: "lastTime"
             )
-            planNoteLastTime(use, "Set to \(total) g.")
+            planNoteLastTime(use, allNow ? "Set to \(total) g, all counted now." : "Set to \(total) g.")
             reloadAtePresets()
             ateStrategyOnce = nil
             planFilledFor = nil
@@ -1286,7 +1289,7 @@ extension Treatments {
                 date: date, strategy: "A", carbsNow: Double(meal.carbsNow),
                 carbsLater: Double(meal.portions * meal.portionGrams),
                 units: Double(truncating: amount as NSNumber), source: "phone",
-                photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: planEnteredGrams
+                photo: atePhotoFile, photoGrams: atePhotoGrams, enteredGrams: planEnteredGrams, ratio: RatioAt.value(date)
             )]
             MealPresetStore.shared.save(meal)
             // History shows the meal by its name, not by the size it was entered with ("S fast"
@@ -1352,7 +1355,7 @@ extension Treatments {
                             carbsLater: PlanConfig.enabled ? planLater.reduce(0.0) { $0 + $1.grams } : split.later.reduce(0.0) { $0 + $1.grams },
                             units: Double(truncating: amount as NSNumber), source: "phone",
                             photo: atePhotoFile, photoGrams: atePhotoGrams,
-                            enteredGrams: planEnteredGrams
+                            enteredGrams: planEnteredGrams, ratio: RatioAt.value(date)
                         ))
                     }
                     logAteMealConfirmed(
@@ -1493,7 +1496,12 @@ extension Treatments {
                             waitWhy: podBusy ? "the pod was busy" : (planWaitWhy.isEmpty ? "switched on by hand" : planWaitWhy),
                             waitedForFall: !podBusy && planWaitWhy.contains("falling"),
                             portions: later.map { PlanPortion(grams: $0.grams, due: mealAt.addingTimeInterval(Double($0.minutes) * 60)) },
-                            gapMinutes: Double(planGap), switches: PlanConfig.switches(at: loggedAt), planSettings
+                            gapMinutes: Double(planGap), switches: { () -> PlanSwitches in
+                                // A fast meal gets no "after" carbs: they are not food (Dec 14 oatmeal).
+                                var sw = PlanConfig.switches(at: loggedAt)
+                                if planActive, planFast != nil { sw.after = false }
+                                return sw
+                            }(), planSettings
                         )
                         if podBusy { plan.podBusy = true }
                         PlanStore.shared.add(plan, planSettings)

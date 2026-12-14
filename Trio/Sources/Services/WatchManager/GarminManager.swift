@@ -2309,7 +2309,7 @@ extension BaseGarminManager {
         if let presetId = offer.presetId, let preset = MealPresetStore.shared.find(presetId) {
             MealPresetStore.shared.noteUse(presetId, use: MealUse(
                 date: offer.mealDate, strategy: preset.currentLetter, carbsNow: offer.carbsNow, carbsLater: offer.carbsLater,
-                units: bolus ? offer.units : 0, source: "watch"
+                units: bolus ? offer.units : 0, source: "watch", ratio: RatioAt.value(offer.mealDate)
             ))
         }
         serviceResolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
