@@ -2806,7 +2806,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (137 rule tests). Keep the two copies identical.
+// OpenDose engine/ (164 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -3733,5 +3733,263 @@ public final class PlanStore {
             if kind == "after" { st.plans[k].extraGrams = max(0, st.plans[k].extraGrams - grams) }
             else if let n = st.plans[k].portions.lastIndex(where: { $0.enteredAt != nil }) { st.plans[k].portions[n].enteredAt = nil; st.plans[k].portions[n].early = nil }
         }
+    }
+}
+
+// MARK: - Paste a change (Foundation only)
+//
+// Settings > Meals and Rescue > Paste a change. A short text, written for the owner, that names
+// saved meals (and uses in their logs) and the new values of a few fields. Nothing else can be
+// reached from it: no settings, no limits, no pump, no running meal plan, no carb or insulin entry.
+// This part only reads the text and works out the changed meals; the page shows what will change
+// and saves after he confirms. Every text can be undone by pasting the reverse it produces.
+//
+// {"trioChange": 1, "note": "...", "changes": [
+//   {"meal": "<meal id>", "name": "<name, checked>", "expect": {"typedTotal": null}, "set": {"typedTotal": 80}},
+//   {"meal": "<meal id>", "use": "<use id>", "expect": {"enteredGrams": 32}, "set": {"enteredGrams": 80}},
+//   {"meal": "<meal id>", "use": "<use id>", "remove": true}
+// ]}
+
+public enum PasteChange {
+    public struct Outcome {
+        /// One line per changed field, in plain words, old value and new value.
+        public var lines: [String]
+        /// The whole list of meals as it will be saved (JSON objects).
+        public var meals: [[String: Any]]
+        /// Ids of the meals that change, in order, with the words that changed for each.
+        public var changed: [(id: String, name: String, words: [String])]
+        /// The text that puts everything back; nil when a use is removed (that cannot be pasted back).
+        public var undo: String?
+        public var note: String
+    }
+
+    public struct Failure: Error, Equatable {
+        public var text: String
+        public init(_ text: String) { self.text = text }
+    }
+
+    enum Kind { case int(ClosedRange<Int>), double(ClosedRange<Double>), bool, text([String]?, Int) }
+
+    /// The fields of a saved meal a text may set. `dosing`: only for a meal without strategies
+    /// (with strategies, the numbers mirror the default strategy and are changed on the meal's page).
+    static let mealFields: [String: (kind: Kind, optional: Bool, dosing: Bool)] = [
+        "name": (.text(nil, 80), false, false),
+        "starred": (.bool, false, false),
+        "carbsNow": (.int(0 ... 300), false, true),
+        "laterStart": (.int(0 ... 600), false, true),
+        "portions": (.int(0 ... 12), false, true),
+        "portionGrams": (.int(0 ... 60), false, true),
+        "portionMinutes": (.int(5 ... 240), false, true),
+        "uses": (.int(0 ... 100_000), false, false),
+        "longMeal": (.bool, true, false),
+        "size": (.text(["small", "medium", "large"], 10), true, false),
+        "speed": (.text(["fast", "normal", "slow"], 10), true, false),
+        "typedTotal": (.int(0 ... 300), true, false)
+    ]
+
+    /// The fields of one use in a meal's log.
+    static let useFields: [String: (kind: Kind, optional: Bool)] = [
+        "carbsNow": (.double(0 ... 300), false),
+        "carbsLater": (.double(0 ... 300), false),
+        "units": (.double(0 ... 30), false),
+        "enteredGrams": (.double(0 ... 300), true),
+        "photoGrams": (.double(0 ... 500), true),
+        "portion": (.text(nil, 20), false)
+    ]
+
+    static func isNull(_ v: Any?) -> Bool { v == nil || v is NSNull }
+
+    static func bool(_ v: Any) -> Bool? {
+        if type(of: v) == Bool.self { return v as? Bool }
+        if let n = v as? NSNumber, String(cString: n.objCType) == "c" { return n.boolValue }
+        return nil
+    }
+
+    static func number(_ v: Any) -> Double? {
+        guard bool(v) == nil else { return nil }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let i = v as? Int { return Double(i) }
+        return v as? Double
+    }
+
+    /// A value as it is shown.
+    static func words(_ v: Any?) -> String {
+        if isNull(v) { return "nothing" }
+        if let b = bool(v!) { return b ? "yes" : "no" }
+        if let n = number(v!) { return n == n.rounded() ? String(Int(n)) : String(format: "%.2f", n) }
+        return "\u{201C}\(v!)\u{201D}"
+    }
+
+    static func same(_ a: Any?, _ b: Any?) -> Bool {
+        if isNull(a) || isNull(b) { return isNull(a) && isNull(b) }
+        if let x = bool(a!), let y = bool(b!) { return x == y }
+        if let x = number(a!), let y = number(b!) { return abs(x - y) < 0.005 }
+        if let x = a as? String, let y = b as? String { return x == y }
+        return false
+    }
+
+    /// Checks one new value against the field's kind. Returns the value to store, or why not.
+    static func checked(_ value: Any, _ kind: Kind, optional: Bool, field: String) -> Result<Any, Failure> {
+        if isNull(value) {
+            return optional ? .success(NSNull()) : .failure(Failure("\u{201C}\(field)\u{201D} cannot be empty."))
+        }
+        switch kind {
+        case let .int(range):
+            guard let n = number(value), n == n.rounded(), range.contains(Int(n)) else {
+                return .failure(Failure("\u{201C}\(field)\u{201D} must be a whole number from \(range.lowerBound) to \(range.upperBound)."))
+            }
+            return .success(Int(n))
+        case let .double(range):
+            guard let n = number(value), range.contains(n) else {
+                return .failure(Failure("\u{201C}\(field)\u{201D} must be a number from \(Int(range.lowerBound)) to \(Int(range.upperBound))."))
+            }
+            return .success(n)
+        case .bool:
+            guard let b = bool(value) else { return .failure(Failure("\u{201C}\(field)\u{201D} must be true or false.")) }
+            return .success(b)
+        case let .text(allowed, limit):
+            guard let s = value as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, s.count <= limit else {
+                return .failure(Failure("\u{201C}\(field)\u{201D} must be text of at most \(limit) characters."))
+            }
+            if let allowed, !allowed.contains(s) {
+                return .failure(Failure("\u{201C}\(field)\u{201D} must be one of: \(allowed.joined(separator: ", "))."))
+            }
+            return .success(s)
+        }
+    }
+
+    static func useLabel(_ use: [String: Any], tz: TimeZone) -> String {
+        guard let seconds = (use["date"]).flatMap({ number($0) }) else { return "use" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = tz
+        f.dateFormat = "MMM d, h:mm a"
+        return "use of " + f.string(from: Date(timeIntervalSinceReferenceDate: seconds))
+    }
+
+    /// Reads a pasted text against the saved meals (as JSON objects, dates as stored). Changes
+    /// nothing. Any problem with any part rejects the whole text.
+    public static func read(_ text: String, meals: [[String: Any]], tz: TimeZone = .current) -> Result<Outcome, Failure> {
+        guard text.utf8.count <= 20000 else { return .failure(Failure("The text is too long.")) }
+        // Text copied through Messages or Notes can arrive with curly quotes.
+        let cleaned = text
+            .replacingOccurrences(of: "\u{201C}", with: "\"").replacingOccurrences(of: "\u{201D}", with: "\"")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = cleaned.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return .failure(Failure("This is not a change text: it could not be read.")) }
+        guard let version = root["trioChange"].flatMap({ number($0) }), version == 1 else {
+            return .failure(Failure("This is not a change text for this build (trioChange must be 1)."))
+        }
+        guard Set(root.keys).isSubset(of: ["trioChange", "note", "changes"]) else {
+            return .failure(Failure("The text has a part this build does not know. Nothing was changed."))
+        }
+        guard let changes = root["changes"] as? [[String: Any]], !changes.isEmpty, changes.count <= 40 else {
+            return .failure(Failure("The text names no changes (or more than 40)."))
+        }
+        var list = meals
+        var lines: [String] = []
+        var changed: [(id: String, name: String, words: [String])] = []
+        var undo: [[String: Any]] = []
+        var canUndo = true
+
+        func note(_ id: String, _ name: String, _ line: String) {
+            lines.append(line)
+            if let k = changed.firstIndex(where: { $0.id == id }) { changed[k].words.append(line) } else { changed.append((id, name, [line])) }
+        }
+
+        for (n, change) in changes.enumerated() {
+            let at = "Change \(n + 1): "
+            guard Set(change.keys).isSubset(of: ["meal", "name", "use", "expect", "set", "remove"]) else {
+                return .failure(Failure(at + "it has a part this build does not know."))
+            }
+            guard let mealId = change["meal"] as? String, let m = list.firstIndex(where: { ($0["id"] as? String) == mealId }) else {
+                return .failure(Failure(at + "no saved meal has that id."))
+            }
+            let mealName = (list[m]["name"] as? String) ?? "Meal"
+            if let name = change["name"] as? String, name.lowercased() != mealName.lowercased() {
+                return .failure(Failure(at + "the meal with that id is \u{201C}\(mealName)\u{201D}, not \u{201C}\(name)\u{201D}."))
+            }
+            let expect = change["expect"] as? [String: Any] ?? [:]
+            let set = change["set"] as? [String: Any] ?? [:]
+            let remove = change["remove"].flatMap { bool($0) } ?? false
+
+            if let useId = change["use"] as? String {
+                var log = list[m]["useLog"] as? [[String: Any]] ?? []
+                guard let u = log.firstIndex(where: { ($0["id"] as? String) == useId }) else {
+                    return .failure(Failure(at + "\(mealName) has no use with that id."))
+                }
+                let label = useLabel(log[u], tz: tz)
+                for (field, want) in expect {
+                    guard useFields[field] != nil else { return .failure(Failure(at + "\u{201C}\(field)\u{201D} cannot be checked.")) }
+                    guard same(log[u][field], want) else {
+                        return .failure(Failure(at + "\(mealName), \(label): \(field) is \(words(log[u][field])), not \(words(want)) as the text expects."))
+                    }
+                }
+                if remove {
+                    guard set.isEmpty else { return .failure(Failure(at + "a use is either removed or changed, not both.")) }
+                    log.remove(at: u)
+                    list[m]["useLog"] = log
+                    canUndo = false
+                    note(mealId, mealName, "\(mealName): the \(label) is removed from its log.")
+                    continue
+                }
+                guard !set.isEmpty else { return .failure(Failure(at + "nothing to set.")) }
+                var back: [String: Any] = [:], forward: [String: Any] = [:]
+                for field in set.keys.sorted() {
+                    guard let rule = useFields[field] else {
+                        return .failure(Failure(at + "\u{201C}\(field)\u{201D} of a use cannot be changed by a pasted text."))
+                    }
+                    switch checked(set[field]!, rule.kind, optional: rule.optional, field: field) {
+                    case let .failure(f): return .failure(Failure(at + f.text))
+                    case let .success(value):
+                        let old = log[u][field]
+                        guard !same(old, value) else { continue }
+                        back[field] = old ?? NSNull(); forward[field] = value
+                        if isNull(value) { log[u].removeValue(forKey: field) } else { log[u][field] = value }
+                        note(mealId, mealName, "\(mealName), \(label): \(field) \(words(old)) \u{2192} \(words(value))")
+                    }
+                }
+                list[m]["useLog"] = log
+                if !back.isEmpty { undo.insert(["meal": mealId, "use": useId, "expect": forward, "set": back], at: 0) }
+                continue
+            }
+
+            guard !remove else { return .failure(Failure(at + "a saved meal cannot be removed by a pasted text.")) }
+            guard !set.isEmpty else { return .failure(Failure(at + "nothing to set.")) }
+            for (field, want) in expect {
+                guard mealFields[field] != nil else { return .failure(Failure(at + "\u{201C}\(field)\u{201D} cannot be checked.")) }
+                guard same(list[m][field], want) else {
+                    return .failure(Failure(at + "\(mealName): \(field) is \(words(list[m][field])), not \(words(want)) as the text expects."))
+                }
+            }
+            var back: [String: Any] = [:], forward: [String: Any] = [:]
+            for field in set.keys.sorted() {
+                guard let rule = mealFields[field] else {
+                    return .failure(Failure(at + "\u{201C}\(field)\u{201D} of a meal cannot be changed by a pasted text."))
+                }
+                if rule.dosing, !isNull(list[m]["strategies"]) {
+                    return .failure(Failure(at + "\(mealName) has strategies: change \u{201C}\(field)\u{201D} on the meal's own page."))
+                }
+                switch checked(set[field]!, rule.kind, optional: rule.optional, field: field) {
+                case let .failure(f): return .failure(Failure(at + f.text))
+                case let .success(value):
+                    let old = list[m][field]
+                    guard !same(old, value) else { continue }
+                    back[field] = old ?? NSNull(); forward[field] = value
+                    if isNull(value) { list[m].removeValue(forKey: field) } else { list[m][field] = value }
+                    note(mealId, mealName, "\(mealName): \(field) \(words(old)) \u{2192} \(words(value))")
+                }
+            }
+            if !back.isEmpty { undo.insert(["meal": mealId, "expect": forward, "set": back], at: 0) }
+        }
+        guard !lines.isEmpty else { return .failure(Failure("Everything in this text is already so. Nothing to change.")) }
+        var undoText: String?
+        if canUndo, !undo.isEmpty,
+           let d = try? JSONSerialization.data(withJSONObject: ["trioChange": 1, "note": "Undo", "changes": undo], options: [.sortedKeys])
+        {
+            undoText = String(data: d, encoding: .utf8)
+        }
+        return .success(Outcome(lines: lines, meals: list, changed: changed, undo: undoText, note: (root["note"] as? String) ?? ""))
     }
 }

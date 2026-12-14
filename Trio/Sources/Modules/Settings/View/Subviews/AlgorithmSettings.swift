@@ -100,6 +100,9 @@ struct MealsRescueView: BaseView {
                     NavigationLink(destination: MealPresetsSettingsView()) {
                         SettingsMenuRow(title: "Meal Presets", detail: "A dosing profile per named meal, starred onto the watch", mark: .mine)
                     }
+                    NavigationLink(destination: PasteChangeView()) {
+                        SettingsMenuRow(title: "Paste a Change", detail: "Correct a saved meal or its log from a pasted text", mark: .mine)
+                    }
                     if !planEnabled {
                         NavigationLink(destination: RescueHoldSettingsView()) {
                             SettingsMenuRow(title: "Rescue Hold", detail: "No automatic boluses for a while after rescue carbs", mark: .mine)
@@ -153,6 +156,138 @@ struct MealsRescueView: BaseView {
         }
         .navigationTitle("Meals and Rescue")
         .navigationBarTitleDisplayMode(.automatic)
+    }
+}
+
+/// Settings > Meals and Rescue > Paste a Change (2026-12-13). A text written for the owner names
+/// saved meals (and uses in their logs) and new values for a few fields. The page shows every
+/// change with its old and new value; nothing is saved until he confirms. It reaches saved meals
+/// and their logs only: no settings, limits, pump, running meal plan, carb or insulin entries.
+struct PasteChangeView: View {
+    @State private var text = ""
+    @State private var lines: [String] = []
+    @State private var note = ""
+    @State private var problem: String?
+    @State private var done: [String] = []
+    @State private var copied = false
+    @AppStorage("PasteChange.lastUndo") private var lastUndo: String = ""
+
+    /// The saved meals as JSON objects, exactly as they are stored.
+    private static func meals() -> [[String: Any]]? {
+        guard let data = try? JSONEncoder().encode(MealPresetStore.shared.presets) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+    }
+
+    private func read() {
+        done = []
+        lines = []
+        problem = nil
+        guard let meals = Self.meals() else { problem = "The saved meals could not be read."; return }
+        switch PasteChange.read(text, meals: meals) {
+        case let .success(outcome):
+            lines = outcome.lines
+            note = outcome.note
+        case let .failure(failure):
+            problem = failure.text
+        }
+    }
+
+    /// Reads the text again against the meals as they are now, then saves the changed meals.
+    private func apply() {
+        guard let meals = Self.meals() else { problem = "The saved meals could not be read."; lines = []; return }
+        switch PasteChange.read(text, meals: meals) {
+        case let .failure(failure):
+            problem = failure.text
+            lines = []
+        case let .success(outcome):
+            guard let data = try? JSONSerialization.data(withJSONObject: outcome.meals),
+                  let list = try? JSONDecoder().decode([MealPreset].self, from: data)
+            else {
+                problem = "The changed meals could not be put together. Nothing was changed."
+                lines = []
+                return
+            }
+            for change in outcome.changed {
+                guard var meal = list.first(where: { $0.id == change.id }) else { continue }
+                meal.updatedAt = Date()
+                MealPresetStore.shared.save(meal)
+                FoodLog.changed("changed", meal: meal, changes: change.words, source: "paste")
+            }
+            lastUndo = outcome.undo ?? ""
+            done = outcome.lines
+            lines = []
+            text = ""
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextEditor(text: $text)
+                    .font(.footnote.monospaced())
+                    .frame(minHeight: 140)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onChange(of: text) { _, _ in lines = []; problem = nil }
+                Button("Paste from the clipboard") {
+                    text = UIPasteboard.general.string ?? ""
+                    read()
+                }
+                Button("Read it") { read() }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } header: {
+                Text("The change text")
+            } footer: {
+                Text("Reaches saved meals and their logs only. It cannot change settings, limits, the pump, a running meal, or any carb or insulin entry. Nothing is saved until you confirm.")
+            }
+            .listRowBackground(Color.chart)
+
+            if let problem {
+                Section(header: Text("Not done")) {
+                    Text(problem).foregroundStyle(Color.red).fixedSize(horizontal: false, vertical: true)
+                }
+                .listRowBackground(Color.chart)
+            }
+
+            if !lines.isEmpty {
+                Section {
+                    if !note.isEmpty { Text(note).font(.subheadline.weight(.semibold)) }
+                    ForEach(lines, id: \.self) { line in
+                        Text(line).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button("Make these changes") { apply() }
+                        .font(.headline)
+                    Button("Leave everything as it is", role: .cancel) { lines = []; text = "" }
+                } header: {
+                    Text("This will change")
+                }
+                .listRowBackground(Color.chart)
+            }
+
+            if !done.isEmpty {
+                Section(header: Text("Changed")) {
+                    ForEach(done, id: \.self) { line in
+                        Text(line).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .listRowBackground(Color.chart)
+            }
+
+            if !lastUndo.isEmpty {
+                Section {
+                    Button(copied ? "Copied" : "Copy the undo text") {
+                        UIPasteboard.general.string = lastUndo
+                        copied = true
+                    }
+                } footer: {
+                    Text("Pasting it here puts the last change back.")
+                }
+                .listRowBackground(Color.chart)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .navigationTitle("Paste a Change")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

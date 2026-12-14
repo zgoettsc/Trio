@@ -244,7 +244,6 @@ extension Treatments {
             if UserDefaults.standard.object(forKey: Self.planEnabledAtKey) == nil {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.planEnabledAtKey)
             }
-            planRepairUsesOnce()
             if let preset = atePreset, let split = atePresetSplit {
                 let key = "meal:\(preset.id):\(atePortion ?? "usual"):\(ateStrategyOnce ?? "")"
                 guard planFilledFor != key else { return }
@@ -276,28 +275,6 @@ extension Treatments {
             planActive = true
             planWaitTouched = false
             planWaitFrozen = false
-        }
-
-        /// Builds 290 to 292 recorded only the carbs entered now as "what was entered" for a meal with
-        /// later carbs (pasta, 2026-12-13: 32 g recorded, 80 g typed). Once: those uses get carbs now
-        /// plus later. Only uses from 2026-12-13 on, only where the two numbers are equal.
-        private func planRepairUsesOnce() {
-            let key = "Plan.useRepair1"
-            guard !UserDefaults.standard.bool(forKey: key) else { return }
-            UserDefaults.standard.set(true, forKey: key)
-            var parts = DateComponents(); parts.year = 2026; parts.month = 12; parts.day = 13
-            guard let from = Calendar.current.date(from: parts) else { return }
-            for var meal in MealPresetStore.shared.all {
-                guard var log = meal.useLog else { continue }
-                var changed = false
-                for i in log.indices where log[i].date >= from && log[i].carbsLater > 0 {
-                    if let entered = log[i].enteredGrams, abs(entered - log[i].carbsNow) < 0.5 {
-                        log[i].enteredGrams = log[i].carbsNow + log[i].carbsLater
-                        changed = true
-                    }
-                }
-                if changed { meal.useLog = log; MealPresetStore.shared.save(meal) }
-            }
         }
 
         /// The carbs in all for the record: the plan's total inside the meal flow, else what was typed.
