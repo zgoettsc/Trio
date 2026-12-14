@@ -219,6 +219,9 @@ extension Treatments {
         var planWaitTouched = false
         /// The dose step is showing: give or wait stays as it was shown, so it cannot change under his thumb.
         var planWaitFrozen = false
+        /// The calculator gives 0 only because the forecast dips under 54: the sums are offered as a
+        /// bolus that waits for the rise, and cannot be given now (2026-12-14).
+        var forecastHeld = false
         /// He moved the Now and Later slider himself: the Long meal switch leaves the share alone.
         var planShareTouched = false
         /// The saved meal rose fast last time (rise, minutes): it starts with everything counted now.
@@ -393,6 +396,7 @@ extension Treatments {
             planCount = 0
             carbs = 0
             amount = 0
+            forecastHeld = false
             planEvaluateWait()
             await updateForecasts()
             insulinCalculated = await calculateInsulin()
@@ -423,7 +427,7 @@ extension Treatments {
 
         /// Whether the Now bolus waits, by the rules; left alone once he has flipped the switch.
         @MainActor func planEvaluateWait() {
-            guard planOn, !planWaitTouched, !planWaitFrozen else { return }
+            guard planOn, !planWaitTouched, !planWaitFrozen, !forecastHeld else { return }
             let s = PlanConfig.settings
             // The readings the loop last saw, with the same freshness rule as the watch: an old
             // reading is not fresh, and with no fresh reading the bolus waits.
@@ -450,6 +454,7 @@ extension Treatments {
                 amount = insulinCalculated
                 ateFilledBolus = amount
             }
+            planForecastHold()
         }
 
         @MainActor func planSetTotal(_ total: Decimal) async {
@@ -1093,6 +1098,10 @@ extension Treatments {
         /// stops (glucose or the lowest forecast under 54, or no loop for 15 minutes). Words only.
         var noDoseReason: String? {
             guard insulinCalculated == 0, carbsCountedNow > 0, wholeCalc > 0 else { return nil }
+            if forecastHeld {
+                let show: (Decimal) -> String = { self.units == .mgdL ? "\(Int(truncating: $0 as NSNumber))" : $0.formattedAsMmolL }
+                return "Nothing now: the forecast dips to \(show(minPredBG)) before this food arrives. The \(amount) U the sums come to waits for the rise below, and never goes while the forecast is under \(Int(PlanConfig.settings.forecastStop))."
+            }
             let would = apsManager.roundBolus(amount: factoredInsulin)
             let sums = would > 0 ? " The sums alone come to \(would) U." : ""
             if Date().timeIntervalSince(apsManager.lastLoopDate) > 15 * 60 {
@@ -1106,6 +1115,42 @@ extension Treatments {
                 return "No bolus recommended: the forecast dips to \(show(minPredBG)) before this food arrives (the stop is under \(show(54))). Log the carbs and look again in 10 to 15 minutes." + sums
             }
             return nil
+        }
+
+        /// The sums, when the calculator gives 0 only because the lowest forecast is under 54 (glucose
+        /// itself 54 or more, the loop run in the last 15 minutes). Nil otherwise.
+        var forecastHoldUnits: Decimal? {
+            guard PlanConfig.enabled, planOn, PlanConfig.settings.forecastHoldOn, !externalInsulin else { return nil }
+            guard insulinCalculated == 0, carbsCountedNow > 0, wholeCalc > 0 else { return nil }
+            guard Date().timeIntervalSince(apsManager.lastLoopDate) <= 15 * 60, currentBG >= 54, minPredBG < 54 else { return nil }
+            let waiting = Decimal(PlanStore.shared.waitingUnits)
+            let units = apsManager.roundBolus(amount: min(max(0, factoredInsulin - waiting), maxBolus))
+            return units > 0 ? units : nil
+        }
+
+        /// Offers the sums as a bolus that waits for the rise when only the forecast stops it; the
+        /// switch is locked on while it does. Undone when the forecast no longer stops it.
+        @MainActor func planForecastHold() {
+            if let units = forecastHoldUnits {
+                if amount == 0 || amount == ateFilledBolus || forecastHeld {
+                    amount = units
+                    ateFilledBolus = units
+                }
+                forecastHeld = true
+                planWait = true
+                planWaitWhy = "the forecast dips under \(Int(PlanConfig.settings.forecastStop))"
+            } else if forecastHeld {
+                forecastHeld = false
+                if amount == ateFilledBolus {
+                    amount = insulinCalculated
+                    ateFilledBolus = amount
+                }
+                let frozen = planWaitFrozen
+                planWaitFrozen = false
+                planWaitTouched = false
+                planEvaluateWait()
+                planWaitFrozen = frozen
+            }
         }
 
         /// Carbs a size stands for (Settings > Meal Sizes and Slow Meals).
@@ -1170,6 +1215,7 @@ extension Treatments {
                 if amount == filled { amount = 0 }
                 ateFilledBolus = nil
             }
+            planForecastHold()
         }
 
         /// Moves the carbs of the size or saved meal picked, for this entry only. What was filled
@@ -2312,6 +2358,7 @@ extension Treatments.StateModel {
             basal = (mostRecentDetermination.tempBasal ?? 0) as Decimal
             carbRatio = (mostRecentDetermination.carbRatio ?? currentCarbRatio as NSDecimalNumber) as Decimal
             insulinCalculated = await calculateInsulin()
+            planForecastHold()
         }
     }
 }

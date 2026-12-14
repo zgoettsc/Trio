@@ -355,6 +355,8 @@ final class BaseAPSManager: APSManager, Injectable {
 
     /// True while planCalledForNow runs its extra calculation (see there).
     private var planExtraPass = false
+    /// The lowest forecast of the newest calculation: a waiting bolus never goes while it is under the stop.
+    private var planLastMinPred: Double?
 
     /// What the calculator calls for now, from numbers that are fresh: the loop's calculation is
     /// run first, so an automatic bolus given since the last loop is already counted as insulin
@@ -413,7 +415,8 @@ final class BaseAPSManager: APSManager, Injectable {
             lastRescueAt: lastRescue,
             closedLoop: settings.closedLoop,
             night: NightConfig.current.isNight(now),
-            pauseDefault: PlanConfig.switches(at: now).pause
+            pauseDefault: PlanConfig.switches(at: now).pause,
+            minPredBG: planLastMinPred
         )
         let actions = PlanStore.shared.step(inputs, planSettings)
         await performPlanActions(actions, calledFor: calledFor, bg: readings.last?.bg, at: now)
@@ -685,6 +688,7 @@ final class BaseAPSManager: APSManager, Injectable {
                 clock: now
             )
             iobFileDidUpdate.send(())
+            planLastMinPred = (determination?.minPredBGFromReason ?? determination?.minPredBG).map { Double(truncating: $0 as NSNumber) }
 
             // Run signal pipeline (Phase 1: compute and log, no dosing changes)
             if let determination = determination, let bg = determination.bg {

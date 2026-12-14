@@ -2311,6 +2311,7 @@ extension Treatments {
                     Text("Wait for the rise").tag(true)
                 }
                 .pickerStyle(.segmented)
+                .disabled(state.forecastHeld)
             }
             .padding(.vertical, 4)
         }
@@ -2326,7 +2327,8 @@ extension Treatments {
                     : "The bolus is given when you log. You switched it: it would wait because \(state.planWaitWhy)."
             }
             let why = state.planWaitWhy.isEmpty ? "you switched it on" : state.planWaitWhy
-            return "Waits for the rise: \(why). Goes at \(Int(s.goRisingAt)) rising, or after \(Int(s.clockMinutes)) minutes if \(Int(s.clockLevel)) or more. Less if less is called for; the rest keeps waiting. No automatic boluses until it goes or glucose is \(Int(s.smbBackAt)). A low or rescue pauses it; nothing is dropped."
+            let locked = state.forecastHeld ? " It cannot be given now." : ""
+            return "Waits for the rise: \(why).\(locked) Never while the forecast is under \(Int(s.forecastStop)). Goes at \(Int(s.goRisingAt)) rising, or after \(Int(s.clockMinutes)) minutes if \(Int(s.clockLevel)) or more. Less if less is called for; the rest keeps waiting. No automatic boluses until it goes or glucose is \(Int(s.smbBackAt)). A low or rescue pauses it; nothing is dropped."
         }
 
         @ViewBuilder private var stepHeader: some View {

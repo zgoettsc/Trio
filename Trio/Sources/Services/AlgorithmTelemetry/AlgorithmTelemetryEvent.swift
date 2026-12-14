@@ -2880,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (197 tests). Keep the two copies identical.
+// OpenDose engine/ (202 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2904,6 +2904,10 @@ public struct PlanSettings: Codable, Equatable {
     public var clockMinutes = 30.0
     public var clockLevel = 110.0
     public var smbBackAt = 140.0
+    /// A waiting bolus does not go while the loop's lowest forecast is under this (2026-12-14).
+    public var forecastStop = 54.0
+    /// When the calculator gives 0 only because the forecast dips under 54, offer the sums as a bolus that waits for the rise.
+    public var forecastHoldOn = true
     public var bolusEndsMinutes = 180.0
     /// How long a bolus waits on a busy pod before it becomes an ordinary waiting bolus.
     public var podBusyMinutes = 15.0
@@ -3179,8 +3183,9 @@ public struct PlanInputs {
     public var closedLoop: Bool
     public var night: Bool
     public var pauseDefault: Bool // the Pause rule's switch right now; decides when no meal plan is running
-    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false, pauseDefault: Bool = true) {
-        self.now = now; self.readings = readings; self.loopAgeMinutes = loopAgeMinutes; self.calledFor = calledFor
+    public var minPredBG: Double? // the loop's lowest forecast, from the calculation just run
+    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false, pauseDefault: Bool = true, minPredBG: Double? = nil) {
+        self.now = now; self.readings = readings; self.loopAgeMinutes = loopAgeMinutes; self.calledFor = calledFor; self.minPredBG = minPredBG
         self.maxBolus = maxBolus; self.iobRoom = iobRoom; self.lowAlertLevel = lowAlertLevel
         self.lastRescueAt = lastRescueAt; self.closedLoop = closedLoop; self.night = night; self.pauseDefault = pauseDefault
     }
@@ -3528,6 +3533,8 @@ public enum PlanEngine {
                 p.waitingUnits = 0; state.plans[k] = p; continue
             }
             if released { continue }
+            // Never while the loop's lowest forecast is under the stop.
+            if let low = i.minPredBG, low < s.forecastStop { continue }
             let steady = t.steadyOrUp && (!p.waitedForFall || !t.prevFalling)
             var route: String?
             if t.bg >= s.goRisingAt, t.rising, steady { route = "rising" }
@@ -3710,6 +3717,7 @@ public enum PlanConfig {
         PlanNumber(key: "clockMinutes", group: "Waits for the rise", label: "Latest: after", unit: "min", path: \.clockMinutes, range: 10 ... 120, step: 5),
         PlanNumber(key: "clockLevel", group: "Waits for the rise", label: "Latest: needs glucose at", unit: "mg/dL", path: \.clockLevel, range: 90 ... 180, step: 5),
         PlanNumber(key: "smbBackAt", group: "Waits for the rise", label: "Automatic boluses back at", unit: "mg/dL", path: \.smbBackAt, range: 110 ... 220, step: 5),
+        PlanNumber(key: "forecastStop", group: "Waits for the rise", label: "Never goes while the forecast is under", unit: "mg/dL", path: \.forecastStop, range: 40 ... 90, step: 1),
         PlanNumber(key: "podBusyMinutes", group: "Waits for the rise", label: "A busy pod is waited on for", unit: "min", path: \.podBusyMinutes, range: 1 ... 60, step: 1),
         PlanNumber(key: "bolusEndsMinutes", group: "Waits for the rise", label: "A waiting bolus ends after", unit: "min", path: \.bolusEndsMinutes, range: 60 ... 360, step: 15),
         PlanNumber(key: "laterLine", group: "Later carbs", label: "Each portion waits under", unit: "mg/dL", path: \.laterLine, range: 80 ... 180, step: 5),
@@ -3766,6 +3774,7 @@ public enum PlanConfig {
     public static let flags: [PlanFlag] = [
         PlanFlag(key: "nightAuto", group: "At the end time", label: "At night: add one round automatically", path: \.nightAuto),
         PlanFlag(key: "keepRescueHold", group: "Pause after a low or rescue", label: "Safer after rescue carbs: no automatic boluses until Rescue Hold also ends", path: \.keepRescueHold),
+        PlanFlag(key: "forecastHoldOn", group: "Waits for the rise", label: "When only the forecast stops the bolus, offer it to wait for the rise", path: \.forecastHoldOn),
         PlanFlag(key: "fastOn", group: "Fast meals", label: "Count fast meals all now", path: \.fastOn),
         PlanFlag(key: "lastTimeOn", group: "Last time", label: "Show how the meal went last time, with a suggestion", path: \.lastTimeOn),
         PlanFlag(key: "roundOutsideLimit", group: "At the end time", label: "The one round may go over the later-carbs limit", path: \.roundOutsideLimit)
