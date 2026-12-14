@@ -52,6 +52,8 @@ extension Treatments {
         @State private var savedForLater: String?
         /// Bumped when a proposal is accepted or dismissed, so its card goes away.
         @State private var judgeTick = 0
+        /// Bumped when "Last time" is scored or answered, so the card reads it again.
+        @State private var lastTimeTick = 0
         @State private var showSavedMeals = false
         @State private var showWhatIAte = false
         /// Meals of the last three days still waiting for a name.
@@ -1935,14 +1937,60 @@ extension Treatments {
         private var planStepTwo: AnyView {
             AnyView(Group {
                 Section { planTitleRow }
+                    .task(id: state.atePresetId ?? "") {
+                        // A saved meal eaten more than 8 hours ago gets its result filled in, for "Last time".
+                        guard state.planOn, let id = state.atePresetId else { return }
+                        if await MealGlucose.scoreMeal(id) {
+                            state.reloadAtePresets()
+                            lastTimeTick += 1
+                        }
+                    }
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
                 judgeCard
+                planLastTimeSection
                 if let question = state.planExtraQuestion { planExtraCard(question) }
                 planEntrySection
                 Section { timeRow }.listRowBackground(Color.chart)
                 stepNext
             })
+        }
+
+        /// "Last time": shown for a saved meal eaten before, unless the meal judge's card is showing.
+        @ViewBuilder private var planLastTimeSection: some View {
+            let settings = PlanConfig.settings
+            if lastTimeTick >= 0, settings.lastTimeOn, state.ateStrategyOnce == nil, let id = state.atePresetId,
+               let meal = MealPresetStore.shared.find(id), JudgeStore.shared.proposal(for: meal) == nil,
+               let use = state.planLastUse(meal)
+            {
+                let carbs = use.enteredGrams ?? (use.carbsNow + use.carbsLater)
+                let result = LastTimeResult(
+                    carbs: carbs, peak: use.peak ?? 0, peakMinutes: use.peakMinutes, minutesAbove180: use.minutesAbove180 ?? 0,
+                    lowest: use.lowest ?? 100, lowestMinutes: use.lowestMinutes, rescueGrams: use.rescueGrams ?? 0
+                )
+                let saved = meal.typedTotal ?? (meal.carbsNow + meal.portions * meal.portionGrams)
+                Section {
+                    PlanLastTimeCard(
+                        use: use, carbs: carbs,
+                        advice: PlanEngine.lastTimeAdvice(result, hasLater: meal.portions > 0, settings),
+                        settings: settings,
+                        savedTotal: saved == Int(carbs.rounded()) ? nil : saved,
+                        answered: state.planLastTimeAnswer(use),
+                        onUse: { total, later in
+                            Task {
+                                await state.planUseLastTime(use: use, total: total, later: later)
+                                lastTimeTick += 1
+                            }
+                        },
+                        onKeep: {
+                            state.planKeepLastTime(use)
+                            lastTimeTick += 1
+                        }
+                    )
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            }
         }
 
         /// Carbs in all, the Now and Later slider, the Long meal switch, the later schedule.
@@ -2946,6 +2994,187 @@ enum MealGlucose {
             }
         }
     }
+
+    /// Rescue carbs since a date (time, grams), oldest first.
+    static func rescues(since: Date) async -> [(date: Date, grams: Double)] {
+        let context = CoreDataStack.shared.newTaskContext()
+        guard let results = try? await CoreDataStack.shared.fetchEntitiesAsync(
+            ofType: CarbEntryStored.self,
+            onContext: context,
+            predicate: NSPredicate(format: "date >= %@ AND isFPU == NO AND isRescueCarbs == YES", since as NSDate),
+            key: "date",
+            ascending: true
+        ) else { return [] }
+        return await context.perform { () -> [(date: Date, grams: Double)] in
+            guard let rows = results as? [CarbEntryStored] else { return [] }
+            return rows.compactMap { row in
+                guard let date = row.date else { return nil }
+                return (date: date, grams: Double(row.carbs))
+            }
+        }
+    }
+
+    /// Scores one meal's uses that are 8 hours old (glucose, rescues). True when anything changed.
+    static func scoreMeal(_ id: String) async -> Bool {
+        guard let meal = MealPresetStore.shared.find(id),
+              let oldest = (meal.useLog ?? []).filter({ !$0.fullyScored && $0.date < Date().addingTimeInterval(-8 * 3600) }).map(\.date).min()
+        else { return false }
+        let since = max(oldest.addingTimeInterval(-600), Date().addingTimeInterval(-90 * 24 * 3600))
+        let glucose = await load(since: since)
+        let rescues = await self.rescues(since: since)
+        return MealPresetStore.shared.score(
+            glucose: glucose.map { (date: $0.date, value: $0.value) }, rescues: rescues, only: meal.id
+        )
+    }
+}
+
+/// Step 2, "Last time" (2026-12-13): how this meal went the last time (8 hours after), with its
+/// curve, and a suggestion by rule. Nothing changes unless he taps "Use".
+struct PlanLastTimeCard: View {
+    let use: MealUse
+    let carbs: Double
+    let advice: LastTimeAdvice
+    let settings: PlanSettings
+    /// The meal is already set to this many grams (nil: same as last time).
+    let savedTotal: Int?
+    let answered: String?
+    let onUse: (Int, Bool) -> Void
+    let onKeep: () -> Void
+
+    private static let when: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE h:mm a"
+        f.amSymbol = "am"
+        f.pmSymbol = "pm"
+        return f
+    }()
+
+    private func duration(_ minutes: Int) -> String {
+        if minutes <= 0 { return "none" }
+        if minutes < 60 { return "\(minutes) min" }
+        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60)"
+    }
+
+    private func stat(_ value: String, _ label: String, _ color: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.headline).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.7)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var curveView: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let y: (Double) -> CGFloat = { v in h - CGFloat((min(max(v, 40), 300) - 40) / 260) * h }
+            let points = (use.curve ?? []).enumerated().compactMap { k, v -> CGPoint? in
+                v < 0 ? nil : CGPoint(x: w * CGFloat(k) / 48, y: y(v))
+            }
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(Color.green.opacity(0.08))
+                    .frame(width: w, height: max(0, y(70) - y(180)))
+                    .offset(y: y(180))
+                Path { p in p.move(to: CGPoint(x: 0, y: y(180))); p.addLine(to: CGPoint(x: w, y: y(180))) }
+                    .stroke(Color.orange.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                Path { p in
+                    guard let first = points.first else { return }
+                    p.move(to: first)
+                    for q in points.dropFirst() { p.addLine(to: q) }
+                }
+                .stroke(Color.primary.opacity(0.8), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                let x = w * CGFloat(settings.lastLateMinutes / 480)
+                Path { p in p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: h)) }
+                    .stroke(Color.blue.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                Text(duration(Int(settings.lastLateMinutes))).font(.caption2).foregroundStyle(Color.blue)
+                    .offset(x: x + 3, y: -1)
+            }
+        }
+        .frame(height: 54)
+        .accessibilityLabel("Last time's glucose over the 8 hours after the meal")
+    }
+
+    private var line: Text {
+        switch advice {
+        case let .more(total, extra, later):
+            return Text(later ? "The high came after \(duration(Int(settings.lastLateMinutes))). " : "The high came in the first \(duration(Int(settings.lastLateMinutes))). ")
+                + Text("Try \(total) g").bold()
+                + Text(later ? ": the extra \(extra) g in the later part." : ": the extra \(extra) g counted now.")
+        case let .less(total, cut, later):
+            return Text("Low at \(Int(use.lowest ?? 0)), \(duration(use.lowestMinutes ?? 0)) after. ")
+                + Text("Try \(total) g").bold()
+                + Text(later ? ": \(cut) g fewer, from the later part." : ": \(cut) g fewer, counted now.")
+        case let .none(words):
+            return Text(words).foregroundColor(.secondary)
+        }
+    }
+
+    var body: some View {
+        let peak = use.peak ?? 0, above = use.minutesAbove180 ?? 0, lowest = use.lowest ?? 100
+        let rescue = use.rescueGrams ?? 0
+        let suggested: Int? = {
+            switch advice {
+            case let .more(total, _, _): return total
+            case let .less(total, _, _): return total
+            case .none: return nil
+            }
+        }()
+        let later: Bool = {
+            switch advice {
+            case let .more(_, _, l): return l
+            case let .less(_, _, l): return l
+            case .none: return false
+            }
+        }()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Last time").font(.subheadline.weight(.semibold)).foregroundStyle(Color.blue)
+                Spacer()
+                Text(Self.when.string(from: use.date)).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                stat("\(Int(carbs.rounded())) g", "carbs", .primary)
+                stat("\(Int(peak))", "peak", peak > 180 ? .orange : .primary)
+                stat(duration(above), "above 180", above > 0 ? .orange : .primary)
+                if lowest < settings.lastLowLine {
+                    stat("\(Int(lowest))", "lowest", .red)
+                } else if rescue > 0 {
+                    stat("\(Int(rescue)) g", "rescue", .red)
+                } else {
+                    stat("none", "lows", .green)
+                }
+            }
+            if use.curve != nil { curveView }
+            line.font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if let suggested {
+                if let answered {
+                    Text(answered).font(.subheadline).foregroundStyle(.secondary)
+                } else if let savedTotal, savedTotal == suggested {
+                    Text("This meal is already set to \(savedTotal) g.").font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 8) {
+                        Button { onUse(suggested, later) } label: {
+                            Text("Use \(suggested) g").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, minHeight: 44).background(Color.blue)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.borderless)
+                        Button { onKeep() } label: {
+                            Text("Keep \(savedTotal ?? Int(carbs.rounded())) g").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44).background(Color(.tertiarySystemFill))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    Text("One meal is thin evidence: fat, a walk or a bad site can look the same. Using it sets this meal to \(suggested) g from now on; you can change it any time.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14)
+        .background(Color.chart)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.blue.opacity(0.6), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
 }
 
 /// Meal tab > All saved meals: starred, eaten in the last 7 days, everything else.
@@ -3374,7 +3603,8 @@ struct MealPageView: View {
             let since = max(oldest.addingTimeInterval(-3600), Date().addingTimeInterval(-90 * 24 * 3600))
             let loaded = await MealGlucose.load(since: since)
             readings = loaded
-            if MealPresetStore.shared.score(glucose: loaded.map { (date: $0.date, value: $0.value) }) { reload() }
+            let rescues = await MealGlucose.rescues(since: since)
+            if MealPresetStore.shared.score(glucose: loaded.map { (date: $0.date, value: $0.value) }, rescues: rescues, only: mealId) { reload() }
         }
         .confirmationDialog("Delete \(meal?.name ?? "this meal")?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {

@@ -277,6 +277,59 @@ extension Treatments {
             planWaitFrozen = false
         }
 
+        // MARK: "Last time" (2026-12-13)
+
+        private static let lastTimeAnswersKey = "Plan.lastTimeAnswers"
+
+        /// The newest use of a meal that is 8 hours old and scored.
+        func planLastUse(_ meal: MealPreset) -> MealUse? {
+            (meal.useLog ?? []).filter { $0.scored && $0.date < Date().addingTimeInterval(-8 * 3600) }.max { $0.date < $1.date }
+        }
+
+        /// What he answered for this use, in words (nil: not answered).
+        func planLastTimeAnswer(_ use: MealUse) -> String? {
+            (UserDefaults.standard.dictionary(forKey: Self.lastTimeAnswersKey) as? [String: String])?[use.id]
+        }
+
+        private func planNoteLastTime(_ use: MealUse, _ words: String) {
+            var all = UserDefaults.standard.dictionary(forKey: Self.lastTimeAnswersKey) as? [String: String] ?? [:]
+            all[use.id] = words
+            if all.count > 300 { all = Dictionary(uniqueKeysWithValues: all.suffix(300).map { ($0.key, $0.value) }) }
+            UserDefaults.standard.set(all, forKey: Self.lastTimeAnswersKey)
+        }
+
+        func planKeepLastTime(_ use: MealUse) {
+            planNoteLastTime(use, "You kept it as it was.")
+        }
+
+        /// "Use N g": the meal gets a new default strategy with the new total (the change in the
+        /// later part, or in the part counted now), and step 2 fills in from it.
+        @MainActor func planUseLastTime(use: MealUse, total: Int, later: Bool) async {
+            guard let id = atePresetId, var meal = MealPresetStore.shared.find(id) else { return }
+            let nowGrams = meal.carbsNow
+            let laterGrams = meal.portions * meal.portionGrams
+            let before = meal.typedTotal ?? (nowGrams + laterGrams)
+            var edited = meal
+            if later, meal.portions > 0, total - nowGrams >= meal.portions {
+                edited.portionGrams = max(1, Int((Double(total - nowGrams) / Double(meal.portions)).rounded()))
+                edited.capLater = max(edited.capLater, edited.portions * edited.portionGrams)
+            } else {
+                edited.carbsNow = max(5, total - laterGrams)
+            }
+            guard let letter = meal.addStrategy(edited: edited, source: "lastTime", makeDefault: true) else { return }
+            meal.typedTotal = total
+            MealPresetStore.shared.save(meal)
+            FoodLog.changed(
+                "strategy", meal: meal, strategy: letter,
+                changes: ["carbs in all \(before) g to \(total) g (Last time)"], source: "lastTime"
+            )
+            planNoteLastTime(use, "Set to \(total) g.")
+            reloadAtePresets()
+            ateStrategyOnce = nil
+            planFilledFor = nil
+            await ateSelectionChanged()
+        }
+
         /// The carbs in all for the record: the plan's total inside the meal flow, else what was typed.
         private var planEnteredGrams: Double {
             Double(truncating: (PlanConfig.enabled && planActive ? max(planTotal, carbs) : carbs) as NSNumber)
