@@ -1938,6 +1938,7 @@ extension Treatments {
             AnyView(Group {
                 Section { planTitleRow }
                     .task(id: state.atePresetId ?? "") {
+                        JudgeConfig.migrateOnce()
                         // A saved meal eaten more than 8 hours ago gets its result filled in, for "Last time".
                         guard state.planOn, let id = state.atePresetId else { return }
                         if await MealGlucose.scoreMeal(id) {
@@ -3014,6 +3015,28 @@ enum MealGlucose {
         }
     }
 
+    /// Meal carb entries since a date (not rescues, not a plan's later portions), oldest first.
+    static func meals(since: Date) async -> [Date] {
+        let context = CoreDataStack.shared.newTaskContext()
+        guard let results = try? await CoreDataStack.shared.fetchEntitiesAsync(
+            ofType: CarbEntryStored.self,
+            onContext: context,
+            predicate: NSPredicate(
+                format: "date >= %@ AND isFPU == NO AND (isRescueCarbs == NO OR isRescueCarbs == nil) AND carbs >= 5", since as NSDate
+            ),
+            key: "date",
+            ascending: true
+        ) else { return [] }
+        return await context.perform { () -> [Date] in
+            guard let rows = results as? [CarbEntryStored] else { return [] }
+            return rows.compactMap { row in
+                let note = (row.note ?? "").lowercased()
+                guard let date = row.date, !note.contains("later carbs"), !note.hasPrefix("slow meal") else { return nil }
+                return date
+            }
+        }
+    }
+
     /// Scores one meal's uses that are 8 hours old (glucose, rescues). True when anything changed.
     static func scoreMeal(_ id: String) async -> Bool {
         guard let meal = MealPresetStore.shared.find(id),
@@ -3022,8 +3045,9 @@ enum MealGlucose {
         let since = max(oldest.addingTimeInterval(-600), Date().addingTimeInterval(-90 * 24 * 3600))
         let glucose = await load(since: since)
         let rescues = await self.rescues(since: since)
+        let meals = await self.meals(since: since)
         return MealPresetStore.shared.score(
-            glucose: glucose.map { (date: $0.date, value: $0.value) }, rescues: rescues, only: meal.id
+            glucose: glucose.map { (date: $0.date, value: $0.value) }, rescues: rescues, meals: meals, only: meal.id
         )
     }
 }
@@ -3129,7 +3153,10 @@ struct PlanLastTimeCard: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Last time").font(.subheadline.weight(.semibold)).foregroundStyle(Color.blue)
                 Spacer()
-                Text(Self.when.string(from: use.date)).font(.caption).foregroundStyle(.secondary)
+                Text(
+                    Self.when.string(from: use.date)
+                        + ((use.windowMinutes ?? 480) < 470 ? ", until the next meal at \(duration(use.windowMinutes ?? 0))" : "")
+                ).font(.caption).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
                 stat("\(Int(carbs.rounded())) g", "carbs", .primary)
@@ -3604,7 +3631,10 @@ struct MealPageView: View {
             let loaded = await MealGlucose.load(since: since)
             readings = loaded
             let rescues = await MealGlucose.rescues(since: since)
-            if MealPresetStore.shared.score(glucose: loaded.map { (date: $0.date, value: $0.value) }, rescues: rescues, only: mealId) { reload() }
+            let meals = await MealGlucose.meals(since: since)
+            if MealPresetStore.shared.score(
+                glucose: loaded.map { (date: $0.date, value: $0.value) }, rescues: rescues, meals: meals, only: mealId
+            ) { reload() }
         }
         .confirmationDialog("Delete \(meal?.name ?? "this meal")?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {

@@ -891,8 +891,8 @@ struct MealPreset: Codable, Identifiable, Equatable, Hashable {
 /// the record; the server enforces them. Every number is the owner's.
 enum JudgeConfig {
     static let keys: [(key: String, name: String, fallback: Double)] = [
-        ("Judge.enabled", "enabled", 1), ("Judge.useAI", "useAI", 1), ("Judge.mealsNeeded", "mealsNeeded", 2),
-        ("Judge.monthlyLimitUSD", "monthlyLimitUSD", 20), ("Judge.capPercent", "capPercent", 50), ("Judge.maxLater", "maxLater", 8),
+        ("Judge.enabled", "enabled", 1), ("Judge.useAI", "useAI", 1), ("Judge.mealsNeeded", "mealsNeeded", 1),
+        ("Judge.monthlyLimitUSD", "monthlyLimitUSD", 35), ("Judge.waitHours", "waitHours", 8), ("Judge.capPercent", "capPercent", 50), ("Judge.maxLater", "maxLater", 8),
         ("Judge.startedLow", "startedLow", 80), ("Judge.startedHigh", "startedHigh", 160), ("Judge.iobBeforeTenths", "iobBeforeTenths", 10),
         ("Judge.rescueBeforeMin", "rescueBeforeMin", 90), ("Judge.workoutBeforeH", "workoutBeforeH", 3),
         ("Judge.dosedLateMin", "dosedLateMin", 30), ("Judge.otherMealH", "otherMealH", 3), ("Judge.sensorGapMin", "sensorGapMin", 30),
@@ -903,6 +903,18 @@ enum JudgeConfig {
     private static let switches: Set<String> = ["enabled", "useAI", "confirm", "batch"]
 
     static var enabled: Bool { (UserDefaults.standard.object(forKey: "Judge.enabled") as? Bool) ?? true }
+
+    /// Once (owner, 2026-12-14): judge from one meal, 8 hours after it, with at least 35 USD a month.
+    /// Sends the settings so the server stops using the two-meal ones it was sent before.
+    static func migrateOnce() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: "Judge.migrated1") else { return }
+        d.set(true, forKey: "Judge.migrated1")
+        d.set(1, forKey: "Judge.mealsNeeded")
+        d.set(max(35, (d.object(forKey: "Judge.monthlyLimitUSD") as? Int) ?? 0), forKey: "Judge.monthlyLimitUSD")
+        d.set(8, forKey: "Judge.waitHours")
+        send()
+    }
 
     /// Sends the settings as they stand (a record the server reads the newest of).
     static func send() {
@@ -1231,10 +1243,12 @@ struct MealUse: Codable, Identifiable, Equatable, Hashable {
     var lowestMinutes: Int?
     var rescueGrams: Double?
     var curve: [Double]?
+    /// Minutes the result covers: 480, or less when another meal came sooner (it ends there).
+    var windowMinutes: Int?
 
     var scored: Bool { peak != nil }
     /// Scored with everything "Last time" needs.
-    var fullyScored: Bool { peak != nil && curve != nil && rescueGrams != nil }
+    var fullyScored: Bool { peak != nil && curve != nil && rescueGrams != nil && windowMinutes != nil }
 
     var outcomeText: String {
         guard let peak, let minutesAbove180 else { return "not 8 hours ago yet" }
@@ -1501,6 +1515,7 @@ final class MealPresetStore {
     @discardableResult func score(
         glucose: [(date: Date, value: Double)],
         rescues: [(date: Date, grams: Double)] = [],
+        meals: [Date] = [],
         now: Date = Date(),
         only mealId: String? = nil
     ) -> Bool {
@@ -1511,10 +1526,14 @@ final class MealPresetStore {
             guard var log = list[i].useLog else { continue }
             for j in log.indices where !log[j].fullyScored {
                 let start = log[j].date
-                let end = start.addingTimeInterval(8 * 3600)
-                guard end <= now else { continue }
+                guard start.addingTimeInterval(8 * 3600) <= now else { continue }
+                // The result ends at the next meal (a later snack or its rescue says nothing about this one).
+                let nextMeal = meals.filter { $0 > start.addingTimeInterval(15 * 60) }.min()
+                let end = min(start.addingTimeInterval(8 * 3600), nextMeal ?? .distantFuture)
+                let span = end.timeIntervalSince(start) / 60
                 let window = glucose.filter { $0.date >= start && $0.date <= end }
-                guard window.count >= 48 else { continue }
+                guard span >= 120, Double(window.count) >= span / 5 * 0.7 else { continue }
+                log[j].windowMinutes = Int(span)
                 let top = window.max { $0.value < $1.value }!
                 let bottom = window.min { $0.value < $1.value }!
                 log[j].peak = top.value
@@ -1525,6 +1544,7 @@ final class MealPresetStore {
                 log[j].rescueGrams = rescues.filter { $0.date > start && $0.date <= end }.reduce(0) { $0 + $1.grams }
                 log[j].curve = (0 ... 48).map { k -> Double in
                     let at = start.addingTimeInterval(Double(k) * 600)
+                    guard at <= end else { return -1 }
                     guard let near = window.min(by: { abs($0.date.timeIntervalSince(at)) < abs($1.date.timeIntervalSince(at)) }),
                           abs(near.date.timeIntervalSince(at)) <= 450 else { return -1 }
                     return near.value

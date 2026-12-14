@@ -1105,8 +1105,9 @@ struct MealPlanSettingsView: View {
 struct StrategySuggestionsSettingsView: View {
     @AppStorage("Judge.enabled") private var enabled = true
     @AppStorage("Judge.useAI") private var useAI = true
-    @AppStorage("Judge.mealsNeeded") private var mealsNeeded = 2
-    @AppStorage("Judge.monthlyLimitUSD") private var monthlyLimit = 20
+    @AppStorage("Judge.mealsNeeded") private var mealsNeeded = 1
+    @AppStorage("Judge.monthlyLimitUSD") private var monthlyLimit = 35
+    @AppStorage("Judge.waitHours") private var waitHours = 8
     @AppStorage("Judge.capPercent") private var capPercent = 50
     @AppStorage("Judge.maxLater") private var maxLater = 8
     @AppStorage("Judge.startedLow") private var startedLow = 80
@@ -1125,14 +1126,15 @@ struct StrategySuggestionsSettingsView: View {
         Form {
             Section(
                 footer: Text(
-                    "A day after a saved meal you have eaten before, its results are judged and a new strategy may be proposed. You see it only when you pick that meal again, and nothing changes unless you accept it."
+                    "Some hours after you eat a saved meal, its results are judged and a new strategy may be proposed. You see it only when you pick that meal again, and nothing changes unless you accept it."
                 )
             ) {
                 Toggle("Suggest strategies", isOn: $enabled)
                 NavigationLink("Proposals and results") { JudgeResultsView() }
                 if enabled {
                     Toggle("Use the AI judge", isOn: $useAI)
-                    Stepper("Meals needed before judging: \(mealsNeeded)", value: $mealsNeeded, in: 2 ... 6)
+                    Stepper("Meals needed before judging: \(mealsNeeded)", value: $mealsNeeded, in: 1 ... 6)
+                    Stepper("Judged \(waitHours) h after eating", value: $waitHours, in: 8 ... 48, step: 2)
                 }
             }
             if enabled {
