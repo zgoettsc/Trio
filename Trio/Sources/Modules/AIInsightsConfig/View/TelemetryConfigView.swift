@@ -20,6 +20,33 @@ struct TelemetryConfigView: View {
 
     var body: some View {
         Form {
+            // MARK: This phone (owner, 2026-12-15)
+            Section(
+                header: Text("This phone"),
+                footer: Text(
+                    "Turn Main phone on only on the phone that is wearing your pod. When it is off, this phone sends nothing automatically to Z-Score, the telemetry repo or Nightscout, but it still reads your meals and medications. Everything this phone sends carries its name."
+                )
+            ) {
+                HStack {
+                    Text("Name")
+                    Spacer()
+                    TextField("Name this phone", text: $vm.phoneName)
+                        .multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .onChange(of: vm.phoneName) { _, _ in vm.savePhone() }
+                }
+                Toggle("Main phone: send data", isOn: $vm.phoneUploads)
+                    .onChange(of: vm.phoneUploads) { _, _ in vm.savePhone() }
+                    .disabled(vm.phoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let warning = vm.otherUploader {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                        .font(.footnote)
+                }
+            }
+            .listRowBackground(Color.chart)
+
             // MARK: PAT input
             Section(
                 header: Text("GitHub Personal Access Token"),
@@ -276,6 +303,11 @@ private final class ViewModel: ObservableObject {
     @Published var lastError: String?
     @Published var includeGarmin: Bool = true
 
+    // This phone
+    @Published var phoneName: String = ""
+    @Published var phoneUploads: Bool = false
+    @Published var otherUploader: String?
+
     // Firestore
     @Published var fsEnabled: Bool = false
     @Published var fsProjectId: String = ""
@@ -311,6 +343,20 @@ private final class ViewModel: ObservableObject {
         }
         isTokenConfigured = hasStoredToken()
         reloadFirestore(includingFields: true)
+        phoneName = PhoneIdentity.name ?? ""
+        phoneUploads = PhoneIdentity.uploads
+        otherUploader = UserDefaults.standard.string(forKey: PhoneIdentity.otherUploaderKey)
+    }
+
+    func savePhone() {
+        let trimmed = phoneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        PhoneIdentity.save(name: trimmed, uploads: phoneUploads)
+        otherUploader = UserDefaults.standard.string(forKey: PhoneIdentity.otherUploaderKey)
+        if phoneUploads {
+            // Send what waited while this phone was not the main phone.
+            Task { await telemetry?.pushNow() }
+        }
     }
 
     private func reloadFirestore(includingFields: Bool) {

@@ -511,6 +511,7 @@
 		F2B0C3D40029000000000001 /* SavedMealOutcomeCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D40028000000000001 /* SavedMealOutcomeCalculator.swift */; };
 		F2B0C3D4002B000000000001 /* SavedMealAnalytics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D4002A000000000001 /* SavedMealAnalytics.swift */; };
 		F2B0C3D4002D000000000001 /* SavedMealTelemetryRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D4002C000000000001 /* SavedMealTelemetryRow.swift */; };
+		F2B0C3D40F02000000000001 /* PhoneIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D40F01000000000001 /* PhoneIdentity.swift */; };
 		F2B0C3D4002F000000000001 /* SavedMealPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D4002E000000000001 /* SavedMealPickerView.swift */; };
 		F2B0C3D40031000000000001 /* SavedMealBackfillService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D40030000000000001 /* SavedMealBackfillService.swift */; };
 		F2B0C3D40033000000000001 /* SavedMealBackfillPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0C3D40032000000000001 /* SavedMealBackfillPickerView.swift */; };
@@ -1470,6 +1471,7 @@
 		F2B0C3D40028000000000001 /* SavedMealOutcomeCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealOutcomeCalculator.swift; sourceTree = "<group>"; };
 		F2B0C3D4002A000000000001 /* SavedMealAnalytics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealAnalytics.swift; sourceTree = "<group>"; };
 		F2B0C3D4002C000000000001 /* SavedMealTelemetryRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealTelemetryRow.swift; sourceTree = "<group>"; };
+		F2B0C3D40F01000000000001 /* PhoneIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneIdentity.swift; sourceTree = "<group>"; };
 		F2B0C3D4002E000000000001 /* SavedMealPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealPickerView.swift; sourceTree = "<group>"; };
 		F2B0C3D40030000000000001 /* SavedMealBackfillService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealBackfillService.swift; sourceTree = "<group>"; };
 		F2B0C3D40032000000000001 /* SavedMealBackfillPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedMealBackfillPickerView.swift; sourceTree = "<group>"; };
@@ -2393,6 +2395,7 @@
 				F2B0C3D4000C000000000001 /* AlgorithmTelemetryOutcomes.swift */,
 				F2B0C3D4000E000000000001 /* AlgorithmTelemetryDocs.swift */,
 				F2B0C3D4002C000000000001 /* SavedMealTelemetryRow.swift */,
+				F2B0C3D40F01000000000001 /* PhoneIdentity.swift */,
 			);
 			path = AlgorithmTelemetry;
 			sourceTree = "<group>";
@@ -4798,6 +4801,7 @@
 				F2B0C3D40029000000000001 /* SavedMealOutcomeCalculator.swift in Sources */,
 				F2B0C3D4002B000000000001 /* SavedMealAnalytics.swift in Sources */,
 				F2B0C3D4002D000000000001 /* SavedMealTelemetryRow.swift in Sources */,
+				F2B0C3D40F02000000000001 /* PhoneIdentity.swift in Sources */,
 				F2B0C3D4002F000000000001 /* SavedMealPickerView.swift in Sources */,
 				F2B0C3D40031000000000001 /* SavedMealBackfillService.swift in Sources */,
 				F2B0C3D40033000000000001 /* SavedMealBackfillPickerView.swift in Sources */,

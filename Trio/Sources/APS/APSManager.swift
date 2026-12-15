@@ -956,6 +956,7 @@ final class BaseAPSManager: APSManager, Injectable {
             sample.smbSuggested = determination?.units.map { Double(truncating: $0 as NSNumber) }
         }
         algorithmTelemetryManager?.logLoopSample(sample)
+        PhoneIdentity.remindIfRunningPumpWithoutUploads(hasPump: pumpManager != nil, closedLoop: s.closedLoop)
 
         // Run the live meal classifier — may upgrade the window to Complex and
         // trigger window-extension + phantom-COB on the next pass.
