@@ -1,4 +1,5 @@
 import CoreData
+import HealthKit
 import SwiftUI
 
 extension History.RootView {
@@ -191,9 +192,23 @@ struct MealLabelRows: View {
                 isPresented: Binding(get: { deleting?.id == label.id }, set: { if !$0 { deleting = nil } }),
                 titleVisibility: .visible
             ) {
-                Button(grams(label).map { "Delete meal and its \($0) g of carbs" } ?? "Delete meal", role: .destructive) {
-                    remove(label)
-                    deleting = nil
+                // A meal with a plan (2026-12-14): the plan goes with it, or stops here.
+                if let plan = MealUndo.plan(at: label.date) {
+                    Button("Delete everything", role: .destructive) {
+                        MealUndo.deleteEverything(plan, source: "history")
+                        deleting = nil
+                    }
+                    if plan.finishedAt == nil {
+                        Button("Stop here, keep what is eaten") {
+                            MealUndo.stop(plan, source: "history")
+                            deleting = nil
+                        }
+                    }
+                } else {
+                    Button(grams(label).map { "Delete meal and its \($0) g of carbs" } ?? "Delete meal", role: .destructive) {
+                        remove(label)
+                        deleting = nil
+                    }
                 }
                 Button("Change the meal instead") {
                     deleting = nil
@@ -201,11 +216,15 @@ struct MealLabelRows: View {
                 }
                 Button("Cancel", role: .cancel) { deleting = nil }
             } message: {
+                if let plan = MealUndo.plan(at: label.date) {
+                    Text(MealUndo.summary(plan))
+                } else {
                 Text(
                     grams(label) != nil
                         ? "Its carbs are removed with it. Insulin already given stays, and Trio then counts that insulin with no carbs. If you are logging it again, change the meal instead so it is not dosed twice."
                         : "No carbs were entered with this label."
                 )
+                }
             }
         }
     }
@@ -409,5 +428,111 @@ struct MealLabelPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Back") { dismiss() } } }
         }
+    }
+}
+
+// MARK: - Deleting or stopping a meal with its plan (2026-12-14)
+
+/// One place for History (delete a meal) and the Home card (cancel a meal). "Delete everything"
+/// removes the meal, its carbs (the first entry and the later portions already in), its later
+/// portions and any insulin still waiting. "Stop here, keep what is eaten" keeps the carbs in and
+/// their waiting insulin, and drops the portions to come. Insulin already given stays given.
+enum MealUndo {
+    /// The meal plan made with the meal at this moment, newest first.
+    static func plan(at date: Date) -> MealPlan? {
+        PlanStore.shared.snapshot.plans.last {
+            min(abs($0.mealAt.timeIntervalSince(date)), abs($0.loggedAt.timeIntervalSince(date))) <= 3
+        }
+    }
+
+    static func label(for plan: MealPlan) -> WatchLabel? {
+        WatchLabelStore.shared.labels.first {
+            abs($0.date.timeIntervalSince(plan.mealAt)) <= 3 || abs($0.date.timeIntervalSince(plan.loggedAt)) <= 3
+        }
+    }
+
+    private static func units(_ v: Double) -> String {
+        let r = (v * 100).rounded() / 100
+        if r == r.rounded() { return String(format: "%.0f", r) }
+        return String(format: (r * 10) == (r * 10).rounded() ? "%.1f" : "%.2f", r)
+    }
+
+    /// What the meal holds right now, in the words of the prompt.
+    static func summary(_ p: MealPlan) -> String {
+        let laterIn = Int(p.laterEntered.rounded())
+        let toCome = Int(p.portions.filter { $0.enteredAt == nil }.reduce(0) { $0 + $1.grams }.rounded())
+        var parts = ["\(Int(p.nowCarbs.rounded())) g in"]
+        if laterIn > 0 { parts.append("\(laterIn) g of later carbs in") }
+        if toCome > 0, p.finishedAt == nil { parts.append("\(toCome) g still to come") }
+        var line = parts.joined(separator: ", ") + "."
+        if p.givenUnits >= 0.05 {
+            line += " \(units(p.givenUnits)) U given; it stays given and the loop lowers basal for it."
+        } else {
+            line += " Nothing given yet."
+        }
+        if p.waitingUnits >= 0.05, p.finishedAt == nil { line += " \(units(p.waitingUnits)) U waiting." }
+        return line
+    }
+
+    /// The carb entries of this meal: the first entry (same moment) and the later portions already in.
+    private static func entries(for p: MealPlan) -> [NSManagedObjectID] {
+        let context = CoreDataStack.shared.persistentContainer.viewContext
+        var ids: [NSManagedObjectID] = []
+        let entered = p.portions.compactMap(\.enteredAt)
+        context.performAndWait {
+            let req = CarbEntryStored.fetchRequest()
+            req.predicate = NSPredicate(
+                format: "date >= %@ AND date <= %@ AND isFPU == NO",
+                p.loggedAt.addingTimeInterval(-120) as NSDate, Date().addingTimeInterval(60) as NSDate
+            )
+            for e in (try? context.fetch(req)) ?? [] {
+                guard let d = e.date else { continue }
+                let first = abs(d.timeIntervalSince(p.mealAt)) <= 3 || abs(d.timeIntervalSince(p.loggedAt)) <= 3
+                let later = (e.note ?? "").hasPrefix("\(p.name): later carbs")
+                    && entered.contains { abs($0.timeIntervalSince(d)) <= 180 }
+                if first || later { ids.append(e.objectID) }
+            }
+        }
+        return ids
+    }
+
+    private static func record(_ action: String, _ p: MealPlan, _ source: String) {
+        TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+            kind: .plan, timestamp: Date(), windowId: nil,
+            payload: ["action": .string(action), "plan": .string(p.id), "meal": .string(p.name), "source": .string(source)]
+        ))
+    }
+
+    static func deleteEverything(_ p: MealPlan, source: String) {
+        let ids = entries(for: p)
+        PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: p.id, at: Date()) }
+        if let label = label(for: p) { WatchLabelStore.shared.delete(label) }
+        record("deleted", p, source)
+        Task {
+            let r = TrioApp.resolver
+            let storage = r.resolve(CarbsStorage.self)
+            let context = CoreDataStack.shared.newTaskContext()
+            for id in ids {
+                let found: (UUID, Date, Decimal)? = await context.perform {
+                    guard let e = try? context.existingObject(with: id) as? CarbEntryStored, let uid = e.id, let d = e.date
+                    else { return nil }
+                    return (uid, d, Decimal(e.carbs))
+                }
+                if let (uid, d, grams) = found {
+                    await r.resolve(NightscoutManager.self)?.deleteCarbs(withID: uid.uuidString)
+                    if let type = AppleHealthConfig.healthCarbObject {
+                        await r.resolve(HealthKitManager.self)?.deleteMealData(byID: uid.uuidString, sampleType: type)
+                    }
+                    r.resolve(TidepoolManager.self)?.deleteCarbs(withSyncId: uid, carbs: grams, at: d, enteredBy: CarbsEntry.local)
+                }
+                await storage?.deleteCarbsEntryStored(id)
+            }
+            try? await r.resolve(APSManager.self)?.determineBasalSync()
+        }
+    }
+
+    static func stop(_ p: MealPlan, source: String) {
+        PlanStore.shared.mutate { PlanEngine.stopLater(&$0, plan: p.id, at: Date()) }
+        record("stopped", p, source)
     }
 }

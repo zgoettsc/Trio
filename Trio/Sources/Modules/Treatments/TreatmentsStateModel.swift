@@ -1094,6 +1094,21 @@ extension Treatments {
             return recommended
         }
 
+        /// When insulin already waits for another meal, the recommendation is less by that much:
+        /// say so, naming the meal (2026-12-14: a 0.35 U offer for 45 g, with 3.65 U waiting for a
+        /// meal deleted in History, looked like a wrong sum).
+        var waitingElsewhereNote: String? {
+            guard PlanConfig.enabled, carbsCountedNow > 0 else { return nil }
+            let running = PlanStore.shared.snapshot.plans.filter { $0.finishedAt == nil && $0.waitingUnits >= 0.05 }
+            guard !running.isEmpty else { return nil }
+            let waiting = running.reduce(0) { $0 + $1.waitingUnits }
+            let f = DateFormatter(); f.timeStyle = .short
+            let names = running.map { "\($0.name) (\(f.string(from: $0.mealAt)))" }.joined(separator: ", ")
+            let w = String(format: "%.2f", waiting)
+            let sums = apsManager.roundBolus(amount: max(0, factoredInsulin))
+            return "The sums come to \(sums) U; \(w) U already waits for \(names), so this meal adds \(insulinCalculated) U. If that meal is a mistake, cancel it on the Home screen first."
+        }
+
         /// Why the recommendation is zero although the sums come to a dose: the calculator's own
         /// stops (glucose or the lowest forecast under 54, or no loop for 15 minutes). Words only.
         var noDoseReason: String? {

@@ -560,6 +560,13 @@ extension Treatments {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if let note = state.waitingElsewhereNote {
+                Text(note)
+                    .font(.footnote)
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack {
                 Text("Bolus")
                 Spacer()

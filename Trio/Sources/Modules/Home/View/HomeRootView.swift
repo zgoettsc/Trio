@@ -1921,7 +1921,7 @@ struct PlanCards: View {
             .tag(version)
             .confirmationDialog(
                 askingKind == "give" ? "Give the waiting bolus now?"
-                    : (askingKind == "enter" ? "Enter the next later carbs now?" : "Cancel this meal's waiting bolus and later carbs?"),
+                    : (askingKind == "enter" ? "Enter the next later carbs now?" : "Cancel \(running.first { $0.id == asking }?.name ?? "this meal")?"),
                 isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                 titleVisibility: .visible
             ) {
@@ -1931,13 +1931,20 @@ struct PlanCards: View {
                     } else if askingKind == "enter" {
                         Button("Enter \(plan.nextPortion.map { Int(plan.portions[$0].grams) } ?? 0) g now") { enter(plan) }
                     } else {
-                        Button("Cancel the meal: give and enter nothing more", role: .destructive) {
-                            PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: plan.id, at: Date()) }
-                            record("cancelled", plan); round += 1
+                        // Same two choices as deleting the meal in History (2026-12-14).
+                        Button("Delete everything", role: .destructive) {
+                            MealUndo.deleteEverything(plan, source: "phone"); round += 1
+                        }
+                        Button("Stop here, keep what is eaten") {
+                            MealUndo.stop(plan, source: "phone"); round += 1
                         }
                     }
                 }
                 Button("Keep it", role: .cancel) {}
+            } message: {
+                if askingKind == "cancel", let id = asking, let plan = running.first(where: { $0.id == id }) {
+                    Text(MealUndo.summary(plan))
+                }
             }
         }
     }

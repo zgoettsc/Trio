@@ -2880,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (211 tests). Keep the two copies identical.
+// OpenDose engine/ (215 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -3332,6 +3332,18 @@ public enum PlanEngine {
         guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
         state.plans[k].waitingUnits = 0
         state.plans[k].finishedAt = now
+    }
+
+    /// Stop here, keep what is eaten (2026-12-14): later portions not yet entered are dropped; the
+    /// waiting bolus for the carbs already in stays and goes by its rules. Ends once nothing waits.
+    public static func stopLater(_ state: inout PlanState, plan id: String, at now: Date) {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
+        var p = state.plans[k]
+        p.portions = p.portions.filter { $0.enteredAt != nil }
+        p.endAt = min(p.endAt, now)
+        p.endHandled = true; p.endNotice = false; p.roundAdded = true
+        if p.waitingUnits < 0.05 { p.waitingUnits = 0; p.finishedAt = now }
+        state.plans[k] = p
     }
 
     public static func addRound(_ state: inout PlanState, plan id: String, at now: Date, auto: Bool = false, _ s: PlanSettings) {
