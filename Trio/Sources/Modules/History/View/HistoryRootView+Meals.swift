@@ -143,6 +143,8 @@ struct MealLabelRows: View {
     let carbs: [CarbEntryStored]
     @ObservedObject private var store = WatchLabelStore.shared
     @State private var deleting: WatchLabel?
+    /// The meal whose "Delete everything" asks a second time.
+    @State private var sure: WatchLabel?
 
     /// The carb entry made with this label: same moment, not fat or protein.
     private func entry(for label: WatchLabel) -> CarbEntryStored? {
@@ -194,15 +196,16 @@ struct MealLabelRows: View {
             ) {
                 // A meal with a plan (2026-12-14): the plan goes with it, or stops here.
                 if let plan = MealUndo.plan(at: label.date) {
-                    Button("Delete everything", role: .destructive) {
-                        MealUndo.deleteEverything(plan, source: "history")
-                        deleting = nil
-                    }
                     if plan.finishedAt == nil {
                         Button("Stop here, keep what is eaten") {
                             MealUndo.stop(plan, source: "history")
                             deleting = nil
                         }
+                    }
+                    // Asks a second time, naming what goes (owner, 2026-12-14).
+                    Button("Delete everything\u{2026}", role: .destructive) {
+                        deleting = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { sure = label }
                     }
                 } else {
                     Button(grams(label).map { "Delete meal and its \($0) g of carbs" } ?? "Delete meal", role: .destructive) {
@@ -225,6 +228,18 @@ struct MealLabelRows: View {
                         : "No carbs were entered with this label."
                 )
                 }
+            }
+            .alert(
+                "Delete everything?",
+                isPresented: Binding(get: { sure?.id == label.id }, set: { if !$0 { sure = nil } })
+            ) {
+                Button("Delete everything", role: .destructive) {
+                    if let plan = MealUndo.plan(at: label.date) { MealUndo.deleteEverything(plan, source: "history") }
+                    sure = nil
+                }
+                Button("Keep it", role: .cancel) { sure = nil }
+            } message: {
+                if let plan = MealUndo.plan(at: label.date) { Text(MealUndo.deleteWarning(plan)) }
             }
         }
     }
@@ -529,6 +544,14 @@ enum MealUndo {
             }
             try? await r.resolve(APSManager.self)?.determineBasalSync()
         }
+    }
+
+    /// The second question before "Delete everything": what goes, and what it means to the loop.
+    static func deleteWarning(_ p: MealPlan) -> String {
+        let grams = Int((p.nowCarbs + p.laterEntered).rounded())
+        let minutes = Int(Date().timeIntervalSince(p.mealAt) / 60)
+        let ago = minutes < 60 ? "\(minutes) min" : String(format: "%.1f h", Double(minutes) / 60)
+        return "This removes \(grams) g entered \(ago) ago, from Trio, Nightscout and Apple Health. The loop will treat it as not eaten. If you ate it, use Stop here instead."
     }
 
     static func stop(_ p: MealPlan, source: String) {

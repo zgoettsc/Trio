@@ -1837,7 +1837,7 @@ struct PlanCards: View {
             }
             .padding(.top, 2)
             if !plan.endNotice {
-                button("Cancel meal", back: Color(.tertiarySystemFill), front: .red) { askingKind = "cancel"; asking = plan.id }
+                button("End meal", back: Color(.tertiarySystemFill), front: .red) { askingKind = "cancel"; asking = plan.id }
             }
         }
         .padding(.horizontal, 14)
@@ -1927,7 +1927,7 @@ struct PlanCards: View {
             .tag(version)
             .confirmationDialog(
                 askingKind == "give" ? "Give the waiting bolus now?"
-                    : (askingKind == "enter" ? "Enter the next later carbs now?" : "Cancel \(running.first { $0.id == asking }?.name ?? "this meal")?"),
+                    : (askingKind == "enter" ? "Enter the next later carbs now?" : "End \(running.first { $0.id == asking }?.name ?? "this meal")?"),
                 isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                 titleVisibility: .visible
             ) {
@@ -1937,19 +1937,25 @@ struct PlanCards: View {
                     } else if askingKind == "enter" {
                         Button("Enter \(plan.nextPortion.map { Int(plan.portions[$0].grams) } ?? 0) g now") { enter(plan) }
                     } else {
-                        // Same two choices as deleting the meal in History (2026-12-14).
-                        Button("Delete everything", role: .destructive) {
-                            MealUndo.deleteEverything(plan, source: "phone"); round += 1
-                        }
-                        Button("Stop here, keep what is eaten") {
-                            MealUndo.stop(plan, source: "phone"); round += 1
+                        // Ending a meal never deletes anything (owner, 2026-12-14): the carbs eaten
+                        // stay in History. Deleting a meal is only in History > Meals.
+                        if plan.waitingUnits >= 0.05 {
+                            Button(String(format: "End meal, keep the %.2f U waiting", plan.waitingUnits)) {
+                                MealUndo.stop(plan, source: "phone"); round += 1
+                            }
+                            Button(String(format: "End meal, drop the %.2f U waiting", plan.waitingUnits)) {
+                                PlanStore.shared.mutate { PlanEngine.cancel(&$0, plan: plan.id, at: Date()) }
+                                record("cancelled", plan); round += 1
+                            }
+                        } else {
+                            Button("End meal") { MealUndo.stop(plan, source: "phone"); round += 1 }
                         }
                     }
                 }
                 Button("Keep it", role: .cancel) {}
             } message: {
                 if askingKind == "cancel", let id = asking, let plan = running.first(where: { $0.id == id }) {
-                    Text(MealUndo.summary(plan))
+                    Text(MealUndo.summary(plan) + " No more later carbs. The carbs eaten stay in History.")
                 }
             }
             .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {

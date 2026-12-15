@@ -2880,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (224 tests). Keep the two copies identical.
+// OpenDose engine/ (228 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -4305,5 +4305,57 @@ public enum PasteChange {
             undoText = String(data: d, encoding: .utf8)
         }
         return .success(Outcome(lines: lines, meals: list, changed: changed, undo: undoText, note: (root["note"] as? String) ?? ""))
+    }
+}
+
+// MARK: - Restore a deleted meal (2026-12-14)
+//
+// The one text that makes carb entries: it puts back the carbs of a meal that was deleted by
+// mistake, each at its own time, and only when every time is older than the loop's carb
+// absorption window plus an hour, so none of it counts as carbs on board (no insulin follows).
+//
+// {"trioChange": 1, "restoreMeal": {"name": "Chili with Tortilla Chips",
+//   "entries": [{"at": "2026-12-14T17:45:13-06:00", "grams": 45}, ...]}}
+
+public enum RestoreMeal {
+    public struct Entry: Equatable { public var at: Date; public var grams: Double }
+    public struct Outcome { public var name: String; public var entries: [Entry]; public var lines: [String] }
+
+    public static func isRestore(_ text: String) -> Bool { text.contains("\"restoreMeal\"") }
+
+    /// `minAgeHours`: the absorption window plus a margin. `tz` only words the lines.
+    public static func read(_ text: String, now: Date, minAgeHours: Double, tz: TimeZone = .current) -> Result<Outcome, PasteChange.Failure> {
+        guard let data = text.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return .failure(.init("The text is not readable. Paste it whole, from { to }.")) }
+        guard PasteChange.number(root["trioChange"] ?? NSNull()) == 1 else { return .failure(.init("This is not a change text for this Trio.")) }
+        guard let r = root["restoreMeal"] as? [String: Any] else { return .failure(.init("No meal to restore.")) }
+        guard let name = r["name"] as? String, !name.trimmingCharacters(in: .whitespaces).isEmpty, name.count <= 80 else {
+            return .failure(.init("The meal has no name."))
+        }
+        guard let list = r["entries"] as? [[String: Any]], !list.isEmpty, list.count <= 8 else {
+            return .failure(.init("Give 1 to 8 entries."))
+        }
+        let iso = ISO8601DateFormatter()
+        var entries: [Entry] = []
+        for e in list {
+            guard let s = e["at"] as? String, let at = iso.date(from: s) else { return .failure(.init("An entry has no readable time.")) }
+            guard let g = PasteChange.number(e["grams"] ?? NSNull()), g >= 1, g <= 150 else {
+                return .failure(.init("An entry's grams must be 1 to 150."))
+            }
+            guard now.timeIntervalSince(at) <= 48 * 3600 else { return .failure(.init("Only meals from the last 48 hours.")) }
+            guard now.timeIntervalSince(at) >= minAgeHours * 3600 else {
+                let ok = at.addingTimeInterval(minAgeHours * 3600)
+                let f = DateFormatter(); f.timeZone = tz; f.dateStyle = .none; f.timeStyle = .short
+                return .failure(.init("Not yet: carbs from \(f.string(from: at)) would still count as on board and the loop would dose for them. Paste this again after \(f.string(from: ok))."))
+            }
+            entries.append(Entry(at: at, grams: g))
+        }
+        let total = entries.reduce(0) { $0 + $1.grams }
+        guard total <= 300 else { return .failure(.init("More than 300 g in all.")) }
+        let f = DateFormatter(); f.timeZone = tz; f.dateStyle = .none; f.timeStyle = .short
+        var lines = entries.sorted { $0.at < $1.at }.map { "\(Int($0.grams)) g at \(f.string(from: $0.at)), as eaten" }
+        lines.insert("Puts back \(name): \(Int(total)) g in \(entries.count) entries at their own times. History, Nightscout and Apple Health get them again. Too old to count as carbs on board: no insulin follows.", at: 0)
+        return .success(Outcome(name: name, entries: entries.sorted { $0.at < $1.at }, lines: lines))
     }
 }

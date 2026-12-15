@@ -178,10 +178,24 @@ struct PasteChangeView: View {
         return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
     }
 
+    /// The loop's carb absorption window plus an hour: restored carbs older than this cannot count
+    /// as carbs on board.
+    private static var restoreAgeHours: Double {
+        let window = TrioApp.resolver.resolve(SettingsManager.self)?.preferences.maxMealAbsorptionTime ?? 6
+        return Double(truncating: window as NSNumber) + 1
+    }
+
     private func read() {
         done = []
         lines = []
         problem = nil
+        if RestoreMeal.isRestore(text) {
+            switch RestoreMeal.read(text, now: Date(), minAgeHours: Self.restoreAgeHours) {
+            case let .success(outcome): lines = outcome.lines; note = "Restore a deleted meal"
+            case let .failure(failure): problem = failure.text
+            }
+            return
+        }
         guard let meals = Self.meals() else { problem = "The saved meals could not be read."; return }
         switch PasteChange.read(text, meals: meals) {
         case let .success(outcome):
@@ -192,8 +206,48 @@ struct PasteChangeView: View {
         }
     }
 
+    /// Puts back a deleted meal's carbs at their own times (2026-12-14). Read again first: the age
+    /// check is against the clock now.
+    private func restore() {
+        switch RestoreMeal.read(text, now: Date(), minAgeHours: Self.restoreAgeHours) {
+        case let .failure(failure):
+            problem = failure.text
+            lines = []
+        case let .success(outcome):
+            let shown = outcome.lines
+            Task {
+                guard let storage = TrioApp.resolver.resolve(CarbsStorage.self) else { return }
+                let entries = outcome.entries.map {
+                    CarbsEntry(
+                        id: UUID().uuidString, createdAt: Date(), actualDate: $0.at, carbs: Decimal($0.grams), fat: nil, protein: nil,
+                        note: "\(outcome.name) (restored)", enteredBy: CarbsEntry.local, isFPU: false, fpuID: nil,
+                        isRescueCarbs: false, rescuePresetName: nil, tagIDs: nil
+                    )
+                }
+                do {
+                    try await storage.storeCarbs(entries, areFetchedFromRemote: false)
+                    if let first = outcome.entries.first {
+                        WatchLabelStore.shared.add(id: UUID().uuidString, date: first.at, text: outcome.name)
+                    }
+                    TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+                        kind: .plan, timestamp: Date(), windowId: nil,
+                        payload: [
+                            "action": .string("restored"), "meal": .string(outcome.name), "source": .string("paste"),
+                            "grams": .double(outcome.entries.reduce(0) { $0 + $1.grams }),
+                            "first": .double(outcome.entries.first?.at.timeIntervalSince1970 ?? 0)
+                        ]
+                    ))
+                    await MainActor.run { done = shown; lines = []; text = "" }
+                } catch {
+                    await MainActor.run { problem = "Not saved: \(error.localizedDescription)"; lines = [] }
+                }
+            }
+        }
+    }
+
     /// Reads the text again against the meals as they are now, then saves the changed meals.
     private func apply() {
+        if RestoreMeal.isRestore(text) { restore(); return }
         guard let meals = Self.meals() else { problem = "The saved meals could not be read."; lines = []; return }
         switch PasteChange.read(text, meals: meals) {
         case let .failure(failure):
@@ -238,7 +292,7 @@ struct PasteChangeView: View {
             } header: {
                 Text("The change text")
             } footer: {
-                Text("Reaches saved meals and their logs only. It cannot change settings, limits, the pump, a running meal, or any carb or insulin entry. Nothing is saved until you confirm.")
+                Text("Reaches saved meals and their logs, and can put back a deleted meal's carbs at their own times once they are too old to count as on board. It cannot change settings, limits, the pump, a running meal, insulin, or any other carb entry. Nothing is saved until you confirm.")
             }
             .listRowBackground(Color.chart)
 
