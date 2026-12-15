@@ -2880,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (215 tests). Keep the two copies identical.
+// OpenDose engine/ (224 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -2908,6 +2908,9 @@ public struct PlanSettings: Codable, Equatable {
     public var forecastStop = 54.0
     /// When the calculator gives 0 only because the forecast dips under 54, offer the sums as a bolus that waits for the rise.
     public var forecastHoldOn = true
+    /// "Add now" (2026-12-14): most carbs for one meal, typed plus added, and its latest end.
+    public var addMaxGrams = 250.0
+    public var addMaxHours = 12.0
     /// Turn (2026-12-14): a share goes when glucose turns up (readings up in a row), the rest at a level and rise.
     public var turnOn = true
     public var turnPercent = 50.0
@@ -3146,6 +3149,8 @@ public struct MealPlan: Codable, Equatable, Identifiable {
     public var podBusy: Bool?
     /// Units of a waiting bolus that ended ungiven (shown on the card).
     public var endedUnits: Double?
+    /// Grams added by hand with "Add now" (2026-12-14): they raise this meal's later-carbs limit.
+    public var addedGrams: Double?
 
     public var laterPlanned: Double { portions.reduce(0) { $0 + $1.grams } }
     public var laterEntered: Double { portions.filter { $0.enteredAt != nil }.reduce(0) { $0 + $1.grams } + extraGrams }
@@ -3234,7 +3239,7 @@ public enum PlanEngine {
     static func minutes(_ a: Date, _ b: Date) -> Double { b.timeIntervalSince(a) / 60 }
 
     /// Most later carbs for this meal: Long meals have their own limit.
-    public static func limit(_ p: MealPlan, _ s: PlanSettings) -> Double { p.long ? s.longLaterLimit : s.laterLimit }
+    public static func limit(_ p: MealPlan, _ s: PlanSettings) -> Double { (p.long ? s.longLaterLimit : s.laterLimit) + (p.addedGrams ?? 0) }
 
     static func value(_ readings: [PlanReading], minutesBefore m: Double, of ref: Date, tolerance: Double = 4) -> Double? {
         var best: (Double, Double)?
@@ -3332,6 +3337,49 @@ public enum PlanEngine {
         guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return }
         state.plans[k].waitingUnits = 0
         state.plans[k].finishedAt = now
+    }
+
+    /// What "Add now" would do, or why it cannot: (new limit, new end, the next portion's new time).
+    public static func addPreview(_ p: MealPlan, grams: Double, at now: Date, _ s: PlanSettings) -> (ok: Bool, why: String, limit: Double, endAt: Date, next: Date?, mealGrams: Double) {
+        let meal = p.typedCarbs + p.extraGrams + grams
+        let latest = p.loggedAt.addingTimeInterval(s.addMaxHours * 3600)
+        let endAt = min(max(p.endAt, now).addingTimeInterval(p.gapMinutes * 60), latest)
+        var prev = now
+        var next: Date?
+        for q in p.portions where q.enteredAt == nil {
+            let due = max(q.due, prev.addingTimeInterval(p.gapMinutes * 60))
+            if next == nil { next = due }
+            prev = due
+        }
+        if grams < 1 { return (false, "Nothing to add.", limit(p, s), p.endAt, next, meal - grams) }
+        if p.finishedAt != nil { return (false, "This meal has ended.", limit(p, s), p.endAt, next, meal) }
+        if meal > s.addMaxGrams { return (false, "Over \(Int(s.addMaxGrams)) g for one meal.", limit(p, s), p.endAt, next, meal) }
+        return (true, "", limit(p, s) + grams, endAt, next, meal)
+    }
+
+    /// "Add now": grams entered at once by hand, on top of the plan. The later-carbs limit rises by them,
+    /// the end moves out one spacing (never past the latest end), and portions still to come move later
+    /// only where needed to keep one spacing between entries. Nothing moves earlier. Returns false if refused.
+    @discardableResult
+    public static func addNow(_ state: inout PlanState, plan id: String, grams: Double, at now: Date, _ s: PlanSettings) -> Bool {
+        guard let k = state.plans.firstIndex(where: { $0.id == id }) else { return false }
+        var p = state.plans[k]
+        let look = addPreview(p, grams: grams, at: now, s)
+        guard look.ok else { return false }
+        var prev = now
+        for j in p.portions.indices where p.portions[j].enteredAt == nil {
+            p.portions[j].due = max(p.portions[j].due, prev.addingTimeInterval(p.gapMinutes * 60))
+            prev = p.portions[j].due
+        }
+        var q = PlanPortion(grams: grams, due: now); q.enteredAt = now; q.early = true
+        p.portions.insert(q, at: p.portions.firstIndex { $0.enteredAt == nil } ?? p.portions.endIndex)
+        p.addedGrams = (p.addedGrams ?? 0) + grams
+        p.typedCarbs += grams
+        p.endAt = look.endAt
+        p.endHandled = false; p.endNotice = false
+        p.lastEntryAt = now; state.lastPortionAt = now
+        state.plans[k] = p
+        return true
     }
 
     /// Stop here, keep what is eaten (2026-12-14): later portions not yet entered are dropped; the
@@ -3765,6 +3813,8 @@ public enum PlanConfig {
         PlanNumber(key: "turnFloor", group: "Waits for the rise", label: "Turn: glucose at least", unit: "mg/dL", path: \.turnFloor, range: 60 ... 140, step: 5),
         PlanNumber(key: "restLevel", group: "Waits for the rise", label: "Rest goes at", unit: "mg/dL", path: \.restLevel, range: 80 ... 180, step: 5),
         PlanNumber(key: "restRise", group: "Waits for the rise", label: "Rest: up in 15 minutes", unit: "mg/dL", path: \.restRise, range: 5 ... 40, step: 1),
+        PlanNumber(key: "addMaxGrams", group: "Later carbs", label: "Add now: most carbs for one meal", unit: "g", path: \.addMaxGrams, range: 50 ... 500, step: 10),
+        PlanNumber(key: "addMaxHours", group: "Later carbs", label: "Add now: meal ends at the latest after", unit: "h", path: \.addMaxHours, range: 4 ... 24, step: 1),
         PlanNumber(key: "podBusyMinutes", group: "Waits for the rise", label: "A busy pod is waited on for", unit: "min", path: \.podBusyMinutes, range: 1 ... 60, step: 1),
         PlanNumber(key: "bolusEndsMinutes", group: "Waits for the rise", label: "A waiting bolus ends after", unit: "min", path: \.bolusEndsMinutes, range: 60 ... 360, step: 15),
         PlanNumber(key: "laterLine", group: "Later carbs", label: "Each portion waits under", unit: "mg/dL", path: \.laterLine, range: 80 ... 180, step: 5),

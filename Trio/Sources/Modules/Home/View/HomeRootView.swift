@@ -1647,6 +1647,8 @@ struct PlanCards: View {
     @State private var round = 0
     @State private var asking: String?
     @State private var askingKind = ""
+    /// The meal "Add now" is open for.
+    @State private var adding: String?
     /// The meal whose full card is open (tapped). A failed dose opens its card by itself.
     @State private var open: String?
 
@@ -1829,10 +1831,14 @@ struct PlanCards: View {
                     if plan.nextPortion != nil {
                         button("Enter next now", back: Color(.tertiarySystemFill), front: .primary) { askingKind = "enter"; asking = plan.id }
                     }
-                    button("Cancel meal", back: Color(.tertiarySystemFill), front: .red) { askingKind = "cancel"; asking = plan.id }
+                    // More food than logged (2026-12-14): carbs now, with or without a bolus.
+                    button("Add now", back: Color(.tertiarySystemFill), front: .orange) { adding = plan.id }
                 }
             }
             .padding(.top, 2)
+            if !plan.endNotice {
+                button("Cancel meal", back: Color(.tertiarySystemFill), front: .red) { askingKind = "cancel"; asking = plan.id }
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -1944,6 +1950,11 @@ struct PlanCards: View {
             } message: {
                 if askingKind == "cancel", let id = asking, let plan = running.first(where: { $0.id == id }) {
                     Text(MealUndo.summary(plan))
+                }
+            }
+            .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
+                if let id = adding, let plan = running.first(where: { $0.id == id }) {
+                    PlanAddSheet(resolver: resolver, plan: plan) { adding = nil; round += 1 }
                 }
             }
         }
@@ -2099,3 +2110,238 @@ struct AlertStatusPill: View {
     }
 }
 
+
+/// "Add now" (2026-12-14): carbs for more food than was logged, entered at once on top of the meal's
+/// plan. "Add only" leaves the dose to the loop. "Add and give" also gives what Trio's own calculator
+/// works out for these grams with what is on board now (insulin already waiting for a meal is
+/// subtracted), with its stops: nothing under 54 or with the forecast under 54, never over max bolus
+/// or Max IOB. Face ID first. Each add raises the meal's later-carbs limit by its grams and moves the
+/// end out one spacing; portions still to come move later only where needed.
+struct PlanAddSheet: View {
+    let resolver: Resolver
+    let plan: MealPlan
+    let done: () -> Void
+    @State private var grams: Double = 0
+    @State private var calculated: Double?
+    @State private var units: Double = 0
+    @State private var why = ""
+    @State private var busy = false
+    @State private var asked = 0
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f
+    }()
+
+    private var portion: Double {
+        plan.nextPortion.map { plan.portions[$0].grams } ?? PlanConfig.settings.afterGrams
+    }
+
+    private func record(_ action: String, _ more: [String: AlgorithmTelemetryJSONValue]) {
+        var payload: [String: AlgorithmTelemetryJSONValue] = [
+            "action": .string(action), "plan": .string(plan.id), "meal": .string(plan.name), "source": .string("phone")
+        ]
+        for (k, v) in more { payload[k] = v }
+        resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(
+            AlgorithmTelemetryEvent(kind: .plan, timestamp: Date(), windowId: nil, payload: payload)
+        )
+    }
+
+    private func calculate() {
+        asked += 1
+        let ask = asked
+        let g = grams
+        Task {
+            guard let calculator = resolver.resolve(BolusCalculationManager.self),
+                  let aps = resolver.resolve(APSManager.self) else { return }
+            let result = await calculator.handleBolusCalculation(
+                carbs: Decimal(g), useFattyMealCorrection: false, useSuperBolus: false, lastLoopDate: aps.lastLoopDate,
+                minPredBG: nil, simulatedCOB: nil, isBackdated: false
+            )
+            let waiting = PlanStore.shared.waitingUnits
+            let raw = max(0, Double(truncating: result.insulinCalculated as NSNumber) - waiting)
+            let rounded = Double(truncating: aps.roundBolus(amount: Decimal(raw)) as NSNumber)
+            var reason = ""
+            if result.insulinCalculated == 0, result.wholeCalc > 0 {
+                if Date().timeIntervalSince(aps.lastLoopDate) > 15 * 60 { reason = "No bolus: the loop has not run for 15 minutes." }
+                else { reason = "No bolus: glucose or the loop's forecast is under 54." }
+            } else if rounded < 0.05 {
+                reason = "No bolus: what is on board already covers these grams."
+            } else if waiting >= 0.05 {
+                reason = String(format: "%.2f U already waiting for a meal is taken off.", waiting)
+            }
+            await MainActor.run {
+                guard ask == asked else { return }
+                calculated = rounded
+                units = rounded
+                why = reason
+            }
+        }
+    }
+
+    private func add(give: Bool) {
+        guard !busy, grams >= 1 else { return }
+        busy = true
+        let g = grams
+        let u = give ? units : 0
+        Task {
+            if u >= 0.05 {
+                guard let unlock = resolver.resolve(UnlockManager.self), (try? await unlock.unlock()) == true else {
+                    await MainActor.run { busy = false }
+                    return
+                }
+            }
+            let now = Date()
+            let ok = PlanStore.shared.mutate { PlanEngine.addNow(&$0, plan: plan.id, grams: g, at: now, PlanConfig.settings) }
+            guard ok, let storage = resolver.resolve(CarbsStorage.self) else {
+                await MainActor.run { busy = false; why = "Not added: this meal has ended or is at its most carbs." }
+                return
+            }
+            let entry = CarbsEntry(
+                id: UUID().uuidString, createdAt: now, actualDate: now, carbs: Decimal(g), fat: nil, protein: nil,
+                note: "\(plan.name): later carbs (added)", enteredBy: CarbsEntry.local, isFPU: false, fpuID: nil,
+                isRescueCarbs: false, rescuePresetName: nil, tagIDs: nil
+            )
+            do {
+                try await storage.storeCarbs([entry], areFetchedFromRemote: false)
+                record("carbsAdded", ["grams": .double(g), "units": .double(u)])
+            } catch {
+                PlanStore.shared.noteCarbsNotSaved(plan: plan.id, grams: g, kind: "added")
+                record("carbsNotSaved", ["grams": .double(g), "note": .string(error.localizedDescription)])
+            }
+            if u >= 0.05, let aps = resolver.resolve(APSManager.self) {
+                if aps.pumpManager?.status.pumpStatus.bolusing == true {
+                    AlertStatusStore.shared.noteActivity("\(plan.name): the pod is busy. Carbs added, no bolus given.")
+                } else {
+                    var outcome: (Bool, String)?
+                    await aps.enactBolus(amount: u, isSMB: false) { success, message in
+                        if outcome == nil { outcome = (success, message) }
+                    }
+                    if outcome?.0 == true {
+                        PlanStore.shared.mutate { st in
+                            if let k = st.plans.firstIndex(where: { $0.id == plan.id }) { st.plans[k].givenUnits += u }
+                        }
+                        record("addBolus", ["units": .double(u)])
+                    } else {
+                        let text = String(format: "%@: %.2f U NOT given. %@", plan.name, u, outcome?.1 ?? "No answer from the pump.")
+                        record("bolusFailed", ["units": .double(u), "note": .string(outcome?.1 ?? "no answer")])
+                        PlanStore.shared.noticeHandler?(plan.id, text, true)
+                    }
+                }
+            }
+            try? await resolver.resolve(APSManager.self)?.determineBasalSync()
+            await MainActor.run { busy = false; done() }
+        }
+    }
+
+    private func chip(_ g: Double, _ label: String) -> some View {
+        Button { grams = g } label: {
+            VStack(spacing: 2) {
+                Text("\(Int(g)) g").font(.headline).foregroundStyle(.primary)
+                Text(label).font(.caption).foregroundStyle(.blue)
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Color(.tertiarySystemFill))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(grams == g ? Color.orange : .clear, lineWidth: 2))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func row(_ label: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+    }
+
+    var body: some View {
+        let s = PlanConfig.settings
+        let look = PlanEngine.addPreview(plan, grams: grams, at: Date(), s)
+        let f = Self.clock
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        Button { grams = max(0, grams - 5) } label: {
+                            Text("\u{2212}5").font(.title3.weight(.semibold)).frame(width: 64, height: 52)
+                                .background(Color(.tertiarySystemFill)).clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        Text("\(Int(grams)) g")
+                            .font(.system(size: 40, weight: .bold)).foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, minHeight: 60)
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 2))
+                        Button { grams = min(s.addMaxGrams, grams + 5) } label: {
+                            Text("+5").font(.title3.weight(.semibold)).frame(width: 64, height: 52)
+                                .background(Color(.tertiarySystemFill)).clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        chip(portion, "1 portion")
+                        chip(portion * 2, "2 portions")
+                        chip(portion * 3, "3 portions")
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        row("Now", "\(Int(grams)) g go in at once.")
+                        row("Limit", "Later carbs limit \(Int(PlanEngine.limit(plan, s))) g \u{2192} \(Int(look.limit)) g, so the \"still \(Int(s.afterLevel))\" extras keep their room.")
+                        row("Ends", "\(f.string(from: plan.endAt)) \u{2192} \(f.string(from: look.endAt)).")
+                        if let next = look.next, let n = plan.nextPortion {
+                            let moved = abs(next.timeIntervalSince(plan.portions[n].due)) > 30
+                            row("Next", moved
+                                ? "\(Int(plan.portions[n].grams)) g moves from \(f.string(from: plan.portions[n].due)) to \(f.string(from: next)), \(Int(plan.gapMinutes)) min after this. Each still only at \(Int(plan.long ? s.longLine : s.laterLine)) or more and not falling."
+                                : "\(Int(plan.portions[n].grams)) g stays at \(f.string(from: next)). Each still only at \(Int(plan.long ? s.longLine : s.laterLine)) or more and not falling.")
+                        }
+                        row("Meal", "\(Int(look.mealGrams)) g of \(Int(s.addMaxGrams)) g most for one meal.")
+                    }
+                    Divider()
+                    if let c = calculated {
+                        HStack {
+                            Text("Bolus").font(.headline)
+                            Spacer()
+                            Stepper(String(format: "%.2f U", units), value: $units, in: 0 ... max(0, c), step: 0.05)
+                                .fixedSize()
+                                .disabled(c < 0.05)
+                        }
+                        Text(why.isEmpty ? "Trio's calculator for these grams with what is on board now. Lower it if you like; it never goes above this." : why)
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        HStack { ProgressView(); Text("Working out the bolus").foregroundStyle(.secondary) }
+                    }
+                    if !look.ok, grams >= 1 {
+                        Text(look.why).font(.footnote).foregroundStyle(.red)
+                    }
+                    Button { add(give: true) } label: {
+                        Text(String(format: "Add %d g and give %.2f U", Int(grams), units))
+                            .font(.headline).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background(Color.blue).clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .disabled(!look.ok || busy || units < 0.05)
+                    .opacity(!look.ok || units < 0.05 ? 0.4 : 1)
+                    Button { add(give: false) } label: {
+                        Text("Add \(Int(grams)) g only (the loop doses)")
+                            .font(.headline).foregroundStyle(.blue)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background(Color(.tertiarySystemFill)).clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .disabled(!look.ok || busy)
+                    .opacity(!look.ok ? 0.4 : 1)
+                    Text("The bolus asks for Face ID. Can be used again; each time adds its grams and \(Int(plan.gapMinutes)) minutes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding()
+            }
+            .navigationTitle("Add to \(plan.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { done() } } }
+        }
+        .onAppear {
+            if grams == 0 { grams = portion }
+            calculate()
+        }
+        .onChange(of: grams) { _, _ in calculated = nil; calculate() }
+    }
+}
