@@ -520,14 +520,18 @@ final class AlgorithmTelemetryFirestoreUploader {
         // failure never stops the upload.
         await syncHealth(keychain: keychain, force: false)
         await fetchFoodEdits(keychain: keychain)
-        do {
-            more = try await run(files: files, keychain: keychain)
-            UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
-            UserDefaults.standard.removeObject(forKey: Keys.lastError)
-        } catch {
-            failed = true
-            UserDefaults.standard.set(error.localizedDescription, forKey: Keys.lastError)
-            debug(.service, "[Telemetry] Firestore upload failed: \(error.localizedDescription)")
+        // Only the main phone sends the telemetry itself (owner, 2026-12-15); a backup sending
+        // too would overwrite the main phone's hour, day, settings and meal-list records.
+        if PhoneIdentity.uploads {
+            do {
+                more = try await run(files: files, keychain: keychain)
+                UserDefaults.standard.set(Date(), forKey: Keys.lastUpload)
+                UserDefaults.standard.removeObject(forKey: Keys.lastError)
+            } catch {
+                failed = true
+                UserDefaults.standard.set(error.localizedDescription, forKey: Keys.lastError)
+                debug(.service, "[Telemetry] Firestore upload failed: \(error.localizedDescription)")
+            }
         }
         let again: Bool = stateQueue.sync {
             self.running = false
@@ -796,11 +800,15 @@ final class AlgorithmTelemetryFirestoreUploader {
                 AteNames.shared.noteSent(ate)
             }
 
-            // The saved meals, if they differ from what was last sent.
-            FoodLog.sendListIfChanged()
+            // Main phone only: the saved-meal list and the photo list are whole-list records,
+            // so a backup sending its own copies would replace the main phone's.
+            if PhoneIdentity.uploads {
+                // The saved meals, if they differ from what was last sent.
+                FoodLog.sendListIfChanged()
 
-            // Photos kept with meals, for Z-Score. A failure here changes nothing else.
-            await sendMealPhotos(projectId: projectId, uid: user.uid, idToken: user.idToken)
+                // Photos kept with meals, for Z-Score. A failure here changes nothing else.
+                await sendMealPhotos(projectId: projectId, uid: user.uid, idToken: user.idToken)
+            }
 
             // 2. Read the latest copy.
             guard let url = URL(string: "https://firestore.googleapis.com/v1/" + name) else { return }
@@ -1095,8 +1103,54 @@ final class AlgorithmTelemetryFirestoreUploader {
         defaults.set(cursors, forKey: Keys.cursors)
         if sent > 0 {
             defaults.set(defaults.integer(forKey: Keys.totalRecords) + sent, forKey: Keys.totalRecords)
+            if let account = user {
+                await checkOtherUploader(projectId: projectId, account: account)
+            }
         }
         return more
+    }
+
+    /// Reads and then rewrites `meta/uploader` (which phone last sent, and when), at most every four
+    /// minutes. When a different phone sent within the last 20 minutes, two phones are uploading:
+    /// a warning is kept for the Telemetry page. A failure here changes nothing else.
+    private func checkOtherUploader(projectId: String, account: SignedIn) async {
+        guard let myId = PhoneIdentity.id else { return }
+        let defaults = UserDefaults.standard
+        let now = Date()
+        guard now.timeIntervalSince1970 - defaults.double(forKey: PhoneIdentity.lastUploaderCheckKey) > 240 else { return }
+        defaults.set(now.timeIntervalSince1970, forKey: PhoneIdentity.lastUploaderCheckKey)
+
+        let path = "projects/\(projectId)/databases/(default)/documents/users/\(account.uid)/meta/uploader"
+        if let url = URL(string: "https://firestore.googleapis.com/v1/" + path) {
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            request.setValue("Bearer \(account.idToken)", forHTTPHeaderField: "Authorization")
+            if let (data, response) = try? await session.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let fields = document["fields"] as? [String: Any]
+            {
+                func text(_ key: String) -> String? { (fields[key] as? [String: Any])?["stringValue"] as? String }
+                let theirId = text("phoneId") ?? ""
+                let theirName = text("phoneName") ?? "another phone"
+                let at = Double((fields["at"] as? [String: Any])?["integerValue"] as? String ?? "") ?? 0
+                let minutesAgo = (now.timeIntervalSince1970 * 1000 - at) / 60000
+                if !theirId.isEmpty, theirId != myId, minutesAgo >= 0, minutesAgo < 20 {
+                    defaults.set(
+                        "\(theirName) also sent data \(Int(minutesAgo)) min ago. Turn Main phone off on the phone that is not wearing your pod.",
+                        forKey: PhoneIdentity.otherUploaderKey
+                    )
+                } else if theirId == myId || minutesAgo >= 60 {
+                    defaults.removeObject(forKey: PhoneIdentity.otherUploaderKey)
+                }
+            }
+        }
+        let write = Self.write(
+            projectId: projectId, uid: account.uid, collection: "meta", id: "uploader",
+            fields: ["at": ["integerValue": String(Int(now.timeIntervalSince1970 * 1000))]]
+        )
+        try? await commit(projectId: projectId, idToken: account.idToken, writes: [write])
     }
 
     // MARK: Sign-in
@@ -1271,7 +1325,12 @@ final class AlgorithmTelemetryFirestoreUploader {
         fields: [String: Any]
     ) -> [String: Any] {
         let name = "projects/\(projectId)/databases/(default)/documents/users/\(uid)/\(collection)/\(id)"
-        let document: [String: Any] = ["name": name, "fields": fields]
+        // Every record says which phone wrote it (phoneName, phoneId).
+        var tagged = fields
+        for (key, value) in PhoneIdentity.firestoreFields where tagged[key] == nil {
+            tagged[key] = value
+        }
+        let document: [String: Any] = ["name": name, "fields": tagged]
         return ["update": document]
     }
 

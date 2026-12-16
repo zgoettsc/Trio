@@ -44,6 +44,7 @@ extension Notification.Name {
     // at most once per process even if scene activates repeatedly.
     @State private var showTelemetryMigrationSheet = false
     @State private var hasCheckedTelemetryMigration = false
+    @State private var showPhoneNameSheet = false
 
     // Dependencies Assembler
     // contain all dependencies Assemblies
@@ -360,6 +361,18 @@ extension Notification.Name {
                 TelemetryMigrationSheetView()
                     .interactiveDismissDisabled(true)
             }
+            .fullScreenCover(isPresented: $showPhoneNameSheet) {
+                PhoneNameSheetView { showPhoneNameSheet = false }
+            }
+            .onChange(of: showLoadingView) { _, loading in
+                if !loading { presentPhoneNameSheetIfNeeded() }
+            }
+            .onChange(of: showTelemetryMigrationSheet) { _, shown in
+                if !shown { presentPhoneNameSheetIfNeeded() }
+            }
+            .onChange(of: showOnboardingCompletedSplash) { _, shown in
+                if !shown { presentPhoneNameSheetIfNeeded() }
+            }
         }
         .onChange(of: scenePhase) { _, newScenePhase in
             debug(.default, "APPLICATION PHASE: \(newScenePhase)")
@@ -379,7 +392,24 @@ extension Notification.Name {
                     performCleanupIfNecessary()
                 }
                 presentTelemetryMigrationSheetIfNeeded()
+                presentPhoneNameSheetIfNeeded()
             }
+        }
+    }
+
+    /// Asks for this phone's name (owner, 2026-12-15) once the app is past loading, onboarding and
+    /// the telemetry sheet, and keeps asking on every launch until it has one. See PhoneIdentity.
+    private func presentPhoneNameSheetIfNeeded() {
+        // Wait a moment so the telemetry sheet, booked for the next runloop, goes first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard PhoneIdentity.needsName,
+                  !showPhoneNameSheet,
+                  !showLoadingView,
+                  !showOnboardingCompletedSplash,
+                  !showTelemetryMigrationSheet,
+                  !onboardingManager.shouldShowOnboarding
+            else { return }
+            showPhoneNameSheet = true
         }
     }
 

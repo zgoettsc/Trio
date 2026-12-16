@@ -360,6 +360,9 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
         guard shouldRun else { return }
 
         guard settingsManager.settings.telemetryEnabled else { return }
+        // Only the main phone pushes (owner, 2026-12-15): a push replaces each day's files on the
+        // branch, so a backup pushing too would replace the main phone's files with its own.
+        guard PhoneIdentity.uploads else { return }
         guard let token = currentToken(), !token.isEmpty else {
             recordError("No GitHub PAT configured")
             return
@@ -398,7 +401,7 @@ final class BaseAlgorithmTelemetryManager: AlgorithmTelemetryManager, Injectable
             }
             guard !payload.isEmpty else { return }
 
-            let message = "telemetry: \(formatPushDate()) (\(payload.count) files)"
+            let message = "telemetry: \(formatPushDate()) (\(payload.count) files) from \(PhoneIdentity.name ?? "unnamed phone")"
             try await client.pushFiles(
                 repo: repo,
                 branch: branch,

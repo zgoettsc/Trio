@@ -105,7 +105,9 @@ final class BaseNightscoutManager: NightscoutManager, Injectable {
     }
 
     private var isUploadEnabled: Bool {
-        settingsManager.settings.isUploadEnabled
+        // Only the main phone uploads to Nightscout (owner, 2026-12-15), so a backup's loop status
+        // never shows on Nightscout or on the watch face that reads it.
+        settingsManager.settings.isUploadEnabled && PhoneIdentity.uploads
     }
 
     private var isDownloadEnabled: Bool {
