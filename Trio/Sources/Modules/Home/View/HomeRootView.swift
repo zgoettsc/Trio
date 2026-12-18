@@ -594,11 +594,23 @@ extension Home {
             }
         }
 
+        /// How much of the screen height the chart gives up, so the bottom card (bolus progress or
+        /// adjustments) is never under the tab bar: the notifications banner, and each running meal's
+        /// strip above the chart (owner, 2026-12-18: the Bolusing card was cut off during a meal).
+        func chartShrink() -> CGFloat {
+            var shrink: CGFloat = notificationsDisabled ? safeAreaSize : 0
+            if PlanConfig.enabled {
+                let strips = PlanStore.shared.snapshot.plans.filter { $0.finishedAt == nil }.count
+                shrink += 0.10 * CGFloat(min(strips, 2))
+            }
+            return min(shrink, 0.16)
+        }
+
         @ViewBuilder func mainChart(geo: GeometryProxy) -> some View {
             ZStack {
                 MainChartView(
                     geo: geo,
-                    safeAreaSize: notificationsDisabled == true ? safeAreaSize : 0,
+                    safeAreaSize: chartShrink(),
                     units: state.units,
                     hours: state.filteredHours,
                     highGlucose: state.highGlucose,
