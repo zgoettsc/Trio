@@ -2880,7 +2880,7 @@ final class AteNames {
 
 // =====================================================================
 // Unified meal plan (2026-12-13). The same source is tested outside the app:
-// OpenDose engine/ (228 tests). Keep the two copies identical.
+// OpenDose engine/ (232 tests). Keep the two copies identical.
 // =====================================================================
 
 // MARK: - Unified meal plan engine (Foundation only; no screen, pump or storage code)
@@ -3533,14 +3533,23 @@ public enum PlanEngine {
         }
         if pauseOn {
             var trigger: String?
-            if isFresh, let t = t, t.bg < s.lowBG { trigger = "low" }
-            if let r = newRescue, minutes(r, now) <= s.pauseMaxMinutes { trigger = "rescue" }
+            // The pause is stamped with when the thing happened, not when the app heard about it:
+            // a rescue logged late (or back-dated after the fact) must not restart the clock
+            // (owner, 2026-12-19: a 7:17 am rescue re-logged at 9:24 am paused as if eaten at 9:24).
+            var triggerAt = now
+            if isFresh, let t = t, t.bg < s.lowBG { trigger = "low" } // a low is read live, so now is its time
+            if let r = newRescue, minutes(r, now) <= s.pauseMaxMinutes {
+                // A low and a rescue together: keep the later of the two.
+                if trigger == nil || r > triggerAt { triggerAt = r }
+                trigger = "rescue"
+            }
             let alert = i.lowAlertLevel >= s.pauseAlertLevel
             if let why = trigger {
                 if var p = state.pause {
-                    p.lastTrigger = now; p.alertOnly = false; p.why = why; state.pause = p
+                    // Never move the clock backwards.
+                    p.lastTrigger = max(p.lastTrigger, triggerAt); p.alertOnly = false; p.why = why; state.pause = p
                 } else {
-                    state.pause = PlanPause(start: now, lastTrigger: now, why: why, alertOnly: false, alertClearSince: nil)
+                    state.pause = PlanPause(start: triggerAt, lastTrigger: triggerAt, why: why, alertOnly: false, alertClearSince: nil)
                     out.append(.log(plan: "", what: "pauseStart", detail: why))
                 }
             } else if alert, state.pause == nil {
