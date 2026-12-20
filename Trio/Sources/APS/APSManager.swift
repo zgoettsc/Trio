@@ -357,6 +357,7 @@ final class BaseAPSManager: APSManager, Injectable {
     private var planExtraPass = false
     /// The lowest forecast of the newest calculation: a waiting bolus never goes while it is under the stop.
     private var planLastMinPred: Double?
+    private static var rescueRepairDone = false
 
     /// What the calculator calls for now, from numbers that are fresh: the loop's calculation is
     /// run first, so an automatic bolus given since the last loop is already counted as insulin
@@ -389,6 +390,35 @@ final class BaseAPSManager: APSManager, Injectable {
             }
         }
         PlanStore.shared.note(readings: readings)
+
+        // Once per launch: a rescue edited in History before the fix came back as an ordinary meal
+        // (flag lost, note kept). Any entry of the last 30 days whose note still says "Rescue" is a
+        // rescue again, so it is not counted or dosed (owner, 2026-12-20).
+        if !Self.rescueRepairDone {
+            Self.rescueRepairDone = true
+            let repaired: Int = await privateContext.perform {
+                let request = CarbEntryStored.fetchRequest()
+                request.predicate = NSPredicate(
+                    format: "date >= %@ AND isFPU == NO AND (isRescueCarbs == NO OR isRescueCarbs == nil) AND note BEGINSWITH %@",
+                    now.addingTimeInterval(-30 * 86400) as NSDate, "Rescue"
+                )
+                guard let rows = try? self.privateContext.fetch(request), !rows.isEmpty else { return 0 }
+                for row in rows {
+                    row.isRescueCarbs = true
+                    if row.rescuePresetName == nil, let note = row.note, note.hasPrefix("Rescue: ") {
+                        row.rescuePresetName = String(note.dropFirst("Rescue: ".count))
+                    }
+                }
+                try? self.privateContext.save()
+                return rows.count
+            }
+            if repaired > 0 {
+                TrioApp.resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
+                    kind: .plan, timestamp: now, windowId: nil,
+                    payload: ["action": .string("rescuesRepaired"), "count": .int(repaired)]
+                ))
+            }
+        }
 
         // The newest rescue carbs of the last four hours, entered by any route.
         let lastRescue: Date? = await privateContext.perform {
