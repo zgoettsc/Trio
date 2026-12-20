@@ -24,7 +24,8 @@ extension History.StateModel {
         Task {
             do {
                 // Get original date from entry to re-create the entry later with the updated values and the same date
-                guard let originalEntry = await getOriginalEntryValues(treatmentObjectID) else { return }
+                guard let original = await getOriginalEntryValuesAndKind(treatmentObjectID) else { return }
+                let originalEntry = (entryValues: original.entryValues, entryId: original.entryId)
 
                 // Deletion logic for carb and FPU entries
                 try await deleteOldEntries(
@@ -42,7 +43,9 @@ extension History.StateModel {
                     newFat: newFat,
                     newProtein: newProtein,
                     newNote: newNote,
-                    newTagIDs: newTagIDs
+                    newTagIDs: newTagIDs,
+                    isRescue: original.isRescue,
+                    rescuePresetName: original.rescuePresetName
                 )
 
                 await syncWithServices()
@@ -62,7 +65,9 @@ extension History.StateModel {
         newFat: Decimal,
         newProtein: Decimal,
         newNote: String,
-        newTagIDs: [UUID] = []
+        newTagIDs: [UUID] = [],
+        isRescue: Bool = false,
+        rescuePresetName: String? = nil
     ) async throws {
         let newEntry = CarbsEntry(
             id: UUID().uuidString,
@@ -72,9 +77,11 @@ extension History.StateModel {
             fat: newFat,
             protein: newProtein,
             note: newNote,
-            enteredBy: CarbsEntry.local,
+            enteredBy: isRescue ? CarbsEntry.rescueCarbs : CarbsEntry.local,
             isFPU: false,
             fpuID: newFat > 0 || newProtein > 0 ? UUID().uuidString : nil,
+            isRescueCarbs: isRescue,
+            rescuePresetName: rescuePresetName,
             tagIDs: newTagIDs.isEmpty ? nil : newTagIDs
         )
 
@@ -124,8 +131,16 @@ extension History.StateModel {
     /// Retrieves the original entry values
     /// - Parameter objectID: The ID of the entry
     /// - Returns: A tuple of the old entry values and its original date and the objectID or nil
-    private func getOriginalEntryValues(_ objectID: NSManagedObjectID) async
-        -> (entryValues: (date: Date, carbs: Double, fat: Double, protein: Double)?, entryId: NSManagedObjectID)?
+    /// What the entry IS, as well as its numbers. Editing the time of a rescue must leave it a rescue
+    /// (owner, 2026-12-20: a rescue re-timed in History came back as an ordinary meal, so the loop
+    /// then dosed against it).
+    private func getOriginalEntryValuesAndKind(_ objectID: NSManagedObjectID) async
+        -> (
+            entryValues: (date: Date, carbs: Double, fat: Double, protein: Double)?,
+            entryId: NSManagedObjectID,
+            isRescue: Bool,
+            rescuePresetName: String?
+        )?
     {
         let context = CoreDataStack.shared.newTaskContext()
         context.name = "updateContext"
@@ -138,7 +153,9 @@ extension History.StateModel {
 
                 return (
                     entryValues: (date: entryDate, carbs: entry.carbs, fat: entry.fat, protein: entry.protein),
-                    entryId: entry.objectID
+                    entryId: entry.objectID,
+                    isRescue: entry.isRescueCarbs,
+                    rescuePresetName: entry.rescuePresetName
                 )
             } catch let error as NSError {
                 debugPrint("\(DebuggingIdentifiers.failed) Failed to get original date with error: \(error.userInfo)")
