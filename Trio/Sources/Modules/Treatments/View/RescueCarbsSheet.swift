@@ -442,9 +442,13 @@ enum RescueLog {
         )
     }
 
-    @MainActor static func now(_ preset: RescuePreset, times: Decimal) async {
+    /// `at` is when it was eaten (nil: now), never in the future. The entry, the pause and the loop
+    /// all count from then (owner, 2026-12-20: a time picker like the meal flow's, default Now).
+    @MainActor static func now(_ preset: RescuePreset, times: Decimal, at eaten: Date? = nil) async {
         let resolver = TrioApp.resolver
-        let now = Date()
+        let logged = Date()
+        let now = min(eaten ?? logged, logged)
+        let backMinutes = max(0, logged.timeIntervalSince(now) / 60)
         let carbs = grams(preset, times)
         let label = times == 1 ? preset.name : "\(preset.name) ×\(times == 0.5 ? "½" : times == 1.5 ? "1½" : text(times))"
         let entry = CarbsEntry(
@@ -461,7 +465,7 @@ enum RescueLog {
             "custom": .bool(false),
             "times": .double(NSDecimalNumber(decimal: times).doubleValue),
             "entryDate": .string(ISO8601DateFormatter().string(from: now)),
-            "backDatedMinutes": .double(0),
+            "backDatedMinutes": .double(backMinutes.rounded()),
             "duringMealWindow": .bool(settingsManager?.settings.mealWindowActivationDate != nil)
         ]
         if let f = preset.fat { payload["fat"] = .double(NSDecimalNumber(decimal: f * times).doubleValue) }
@@ -474,11 +478,11 @@ enum RescueLog {
             if let latest = (try? ctx.fetch(req))?.first { payload["bgAtLog"] = .double(Double(latest.glucose)) }
         }
         resolver.resolve(AlgorithmTelemetryManager.self)?.logEvent(AlgorithmTelemetryEvent(
-            kind: .rescueCarbsLogged, timestamp: now, windowId: settingsManager?.settings.mealWindowId, payload: payload
+            kind: .rescueCarbsLogged, timestamp: logged, windowId: settingsManager?.settings.mealWindowId, payload: payload
         ))
         Foundation.NotificationCenter.default.post(name: .trioRescueCarbsLogged, object: nil)
         try? await resolver.resolve(APSManager.self)?.determineBasalSync()
-        notice("Rescue logged: \(label), \(text(carbs)) g")
+        notice("Rescue logged: \(label), \(text(carbs)) g" + (backMinutes >= 1 ? ", eaten at " + now.formatted(date: .omitted, time: .shortened) : ""))
     }
 
     /// Once (owner, 2026-12-14): one item per food. The three juice boxes become "Juice box" (22 g),
