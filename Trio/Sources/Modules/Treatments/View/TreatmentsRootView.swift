@@ -66,6 +66,8 @@ extension Treatments {
         @State private var rescueList: [RescuePreset] = []
         @State private var showRescueFoods = false
         @State private var rescueLogging = false
+        @State private var rescueTimeSet = false
+        @State private var rescueDate = Date()
         /// A photo taken straight from the Meal tab (no estimator screen).
         @State private var showMealCamera = false
         @State private var mealPhoto: UIImage?
@@ -2769,8 +2771,37 @@ extension Treatments {
                 }
             }
             .listRowBackground(state.currentBG > 0 && state.currentBG < 80 ? Color.red.opacity(0.12) : Color.chart)
+            // When it was eaten: the meal flow's time row. "Now" until tapped, then 15-minute steps,
+            // never later than now (owner, 2026-12-20, as in the mock-up "Rescue with a time").
+            Section {
+                HStack {
+                    HStack {
+                        Text("Time").foregroundStyle(.secondary)
+                        Image(systemName: "clock").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !rescueTimeSet {
+                        Button {
+                            rescueDate = Date()
+                            rescueTimeSet = true
+                        } label: { Text("Now") }.buttonStyle(.borderless).foregroundColor(.secondary)
+                    } else {
+                        Button { rescueDate = rescueDate.addingTimeInterval(-15 * 60) } label: { Image(systemName: "minus.circle") }
+                            .tint(.blue).buttonStyle(.borderless)
+                        DatePicker("Time", selection: $rescueDate, in: ...Date(), displayedComponents: [.hourAndMinute])
+                            .controlSize(.mini).labelsHidden()
+                        Button { rescueDate = min(rescueDate.addingTimeInterval(15 * 60), Date()) } label: { Image(systemName: "plus.circle") }
+                            .tint(.blue).buttonStyle(.borderless)
+                    }
+                }
+            }
+            .listRowBackground(Color.chart)
             Section(
-                footer: Text("Tap an amount: it is logged and you are back on the main screen. Fast foods first while under 80. Rescue carbs are not counted or dosed.")
+                footer: Text(
+                    rescueTimeSet && Date().timeIntervalSince(rescueDate) >= 60
+                        ? "Tap an amount: it is logged as eaten at \(rescueDate.formatted(date: .omitted, time: .shortened)). The pause and the loop count from then. Rescue carbs are not counted or dosed."
+                        : "Tap an amount: it is logged and you are back on the main screen. Fast foods first while under 80. Rescue carbs are not counted or dosed."
+                )
             ) {
                 ForEach(RescuePreset.ordered(rescueList, glucose: state.currentBG)) { preset in
                     VStack(alignment: .leading, spacing: 10) {
@@ -2788,8 +2819,9 @@ extension Treatments {
                                     guard !rescueLogging else { return }
                                     rescueLogging = true
                                     Task {
-                                        await RescueLog.now(preset, times: times.value)
+                                        await RescueLog.now(preset, times: times.value, at: rescueTimeSet ? rescueDate : nil)
                                         rescueLogging = false
+                                        rescueTimeSet = false
                                         state.hideModal()
                                     }
                                 } label: {
