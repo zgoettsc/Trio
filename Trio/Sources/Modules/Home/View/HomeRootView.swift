@@ -600,7 +600,7 @@ extension Home {
         func chartShrink() -> CGFloat {
             var shrink: CGFloat = notificationsDisabled ? safeAreaSize : 0
             if PlanConfig.enabled {
-                let strips = PlanStore.shared.snapshot.plans.filter { $0.finishedAt == nil }.count
+                let strips = PlanStore.shared.snapshot.plans.filter(\.showsStrip).count
                 shrink += 0.10 * CGFloat(min(strips, 2))
             }
             return min(shrink, 0.16)
@@ -1651,6 +1651,13 @@ struct HeldBolusBanner: View {
     }
 }
 
+private extension MealPlan {
+    /// Something is still to come for this meal, so Home shows its strip (and the chart makes room).
+    var showsStrip: Bool {
+        finishedAt == nil && (waitingUnits >= 0.05 || nextPortion != nil || (failedUnits ?? 0) > 0 || endNotice)
+    }
+}
+
 /// Unified meal plan (2026-12-13): one card per running meal. Each line names the one condition
 /// it is waiting for. The buttons are his: give the waiting bolus now, enter the next portion,
 /// add a round or extend after the end notice, or cancel the meal.
@@ -1923,7 +1930,7 @@ struct PlanCards: View {
             // carbs not yet entered, a dose that failed, or an end notice he has not answered. Display
             // only: the plan itself runs on in the engine, unchanged, until its end time.
             let running = state.plans
-                .filter { $0.finishedAt == nil && ($0.waitingUnits >= 0.05 || $0.nextPortion != nil || ($0.failedUnits ?? 0) > 0 || $0.endNotice) }
+                .filter(\.showsStrip)
                 .sorted { $0.loggedAt < $1.loggedAt }
             // A dose that failed opens its card by itself and keeps it open.
             let shown = running.first { ($0.failedUnits ?? 0) > 0 } ?? running.first { $0.id == open }
