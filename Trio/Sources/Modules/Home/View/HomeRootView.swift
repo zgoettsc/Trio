@@ -1919,7 +1919,12 @@ struct PlanCards: View {
             let state = PlanStore.shared.snapshot
             let settings = PlanConfig.settings
             let closedLoop = resolver.resolve(SettingsManager.self)?.settings.closedLoop ?? true
-            let running = state.plans.filter { $0.finishedAt == nil }.sorted { $0.loggedAt < $1.loggedAt }
+            // A strip shows only while something is still to come for that meal: a waiting bolus, later
+            // carbs not yet entered, a dose that failed, or an end notice he has not answered. Display
+            // only: the plan itself runs on in the engine, unchanged, until its end time.
+            let running = state.plans
+                .filter { $0.finishedAt == nil && ($0.waitingUnits >= 0.05 || $0.nextPortion != nil || ($0.failedUnits ?? 0) > 0 || $0.endNotice) }
+                .sorted { $0.loggedAt < $1.loggedAt }
             // A dose that failed opens its card by itself and keeps it open.
             let shown = running.first { ($0.failedUnits ?? 0) > 0 } ?? running.first { $0.id == open }
             VStack(spacing: 6) {
