@@ -337,6 +337,58 @@ import Testing
         )
     }
 
+    /// oref returns early (calibration, noisy or stale sensor, old temp basal) without writing a
+    /// forecast into its reason text. That used to be read as 0, which is under 54, so a meal bolus
+    /// was silently refused with "the forecast dips to 0". Unknown now arrives as 999 and must not
+    /// block the dose; current glucose and the stale-loop check still do their own work.
+    @Test("An unreported forecast does not block the dose") func testUnknownMinPredBGDoesNotBlock() async throws {
+        let known = CalculationInput(
+            carbs: 35, currentBG: 150, deltaBG: 8, target: 100, isf: 77, carbRatio: 9, iob: 1.0, cob: 1,
+            useFattyMealCorrectionFactor: false, fattyMealFactor: 0.8, useSuperBolus: false, sweetMealFactor: 2,
+            basal: 1.0, fraction: 0.8, maxBolus: 8, maxIOB: 10, maxCOB: 120,
+            minPredBG: 205, lastLoopDate: Date()
+        )
+        let unknown = CalculationInput(
+            carbs: 35, currentBG: 150, deltaBG: 8, target: 100, isf: 77, carbRatio: 9, iob: 1.0, cob: 1,
+            useFattyMealCorrectionFactor: false, fattyMealFactor: 0.8, useSuperBolus: false, sweetMealFactor: 2,
+            basal: 1.0, fraction: 0.8, maxBolus: 8, maxIOB: 10, maxCOB: 120,
+            minPredBG: 999, lastLoopDate: Date()
+        )
+        let knownResult = await calculator.calculateInsulin(input: known)
+        let unknownResult = await calculator.calculateInsulin(input: unknown)
+        #expect(unknownResult.insulinCalculated > 0, "An unreported forecast must not zero the dose")
+        #expect(
+            unknownResult.insulinCalculated == knownResult.insulinCalculated,
+            "An unreported forecast should dose the same as a forecast that is comfortably high"
+        )
+    }
+
+    /// The real case from 30 December 2026: 35 g at 150 mg/dL and rising, 1 U on board, oref's own
+    /// forecast 205. The app offered 0 U because the forecast it checked had the proposed dose
+    /// inside it. With the carbs-only forecast the dose must go through.
+    @Test("A meal bolus at 150 rising is not refused") func testMealBolusAtRisingGlucose() async throws {
+        let input = CalculationInput(
+            carbs: 35, currentBG: 150, deltaBG: 8, target: 100, isf: 77, carbRatio: 9, iob: 1.0, cob: 1,
+            useFattyMealCorrectionFactor: false, fattyMealFactor: 0.8, useSuperBolus: false, sweetMealFactor: 2,
+            basal: 1.0, fraction: 0.8, maxBolus: 8, maxIOB: 10, maxCOB: 120,
+            minPredBG: 205, lastLoopDate: Date()
+        )
+        let result = await calculator.calculateInsulin(input: input)
+        #expect(result.insulinCalculated > 0, "35 g at 150 and rising must get a dose")
+    }
+
+    /// The stop itself stays: a forecast genuinely under 54 still refuses the dose.
+    @Test("A forecast genuinely under 54 still blocks") func testLowForecastStillBlocks() async throws {
+        let input = CalculationInput(
+            carbs: 35, currentBG: 150, deltaBG: 8, target: 100, isf: 77, carbRatio: 9, iob: 1.0, cob: 1,
+            useFattyMealCorrectionFactor: false, fattyMealFactor: 0.8, useSuperBolus: false, sweetMealFactor: 2,
+            basal: 1.0, fraction: 0.8, maxBolus: 8, maxIOB: 10, maxCOB: 120,
+            minPredBG: 45, lastLoopDate: Date()
+        )
+        let result = await calculator.calculateInsulin(input: input)
+        #expect(result.insulinCalculated == 0, "A forecast under 54 must still refuse the dose")
+    }
+
     @Test("Calculate insulin with low glucose forecast (minPredBG < 54)") func testMinPredBGGuardBolusCalculation() async throws {
         // STEP 1: Setup test scenario
         // We need to provide a CalculationInput struct

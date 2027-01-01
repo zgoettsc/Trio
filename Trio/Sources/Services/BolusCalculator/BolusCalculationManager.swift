@@ -272,7 +272,8 @@ final class BaseBolusCalculationManager: BolusCalculationManager, Injectable {
         return BolusCalculatorVariables(
             insulinRequired: (mostRecentDetermination.insulinReq ?? 0) as Decimal,
             evBG: (mostRecentDetermination.eventualBG ?? 0) as Decimal,
-            minPredBG: (mostRecentDetermination.minPredBGFromReason ?? 0) as Decimal,
+            // 999, not 0, when oref reported no forecast: 0 reads as "under 54" and silently blocks the dose.
+            minPredBG: (mostRecentDetermination.minPredBGFromReason ?? 999) as Decimal,
             lastLoopDate: apsManager.lastLoopDate as Date?,
             insulin: (mostRecentDetermination.insulinForManualBolus ?? 0) as Decimal,
             target: (mostRecentDetermination.currentTarget ?? currentBGTarget as NSDecimalNumber) as Decimal,

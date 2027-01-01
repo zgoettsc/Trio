@@ -47,7 +47,12 @@ extension Treatments {
         var minGuardBG: Decimal = 0
         var minDelta: Decimal = 0
         var expectedDelta: Decimal = 0
-        var minPredBG: Decimal = 0
+        /// oref's lowest forecast. 999 means "oref did not report one": it returns early on a
+        /// calibration, a noisy or stale sensor or an old temp basal, and writes no number. Zero was
+        /// read as a real forecast and silently blocked the dose, so the sentinel follows oref's own
+        /// convention of 999 for unset.
+        static let minPredBGNotKnown: Decimal = 999
+        var minPredBG: Decimal = Treatments.StateModel.minPredBGNotKnown
         var lastLoopDate: Date?
         var isAwaitingDeterminationResult: Bool = false
         var carbRatio: Decimal = 0
@@ -1115,7 +1120,10 @@ extension Treatments {
             guard insulinCalculated == 0, carbsCountedNow > 0, wholeCalc > 0 else { return nil }
             if forecastHeld {
                 let show: (Decimal) -> String = { self.units == .mgdL ? "\(Int(truncating: $0 as NSNumber))" : $0.formattedAsMmolL }
-                return "Nothing now: the forecast dips to \(show(minPredBG)) before this food arrives. The \(amount) U the sums come to waits for the rise below, and never goes while the forecast is under \(Int(PlanConfig.settings.forecastStop))."
+                let seen = minPredBG >= Treatments.StateModel.minPredBGNotKnown
+                    ? "oref reported no forecast (a calibration, a noisy or stale sensor, or an old temp basal)"
+                    : "the forecast without this bolus dips to \(show(minPredBG))"
+                return "Nothing now: \(seen) before this food arrives. The \(amount) U the sums come to waits for the rise below, and never goes while that forecast is under \(Int(PlanConfig.settings.forecastStop))."
             }
             let would = apsManager.roundBolus(amount: factoredInsulin)
             let sums = would > 0 ? " The sums alone come to \(would) U." : ""
@@ -1127,7 +1135,7 @@ extension Treatments {
                 return "No bolus recommended: glucose is under \(show(54))." + sums
             }
             if minPredBG < 54 {
-                return "No bolus recommended: the forecast dips to \(show(minPredBG)) before this food arrives (the stop is under \(show(54))). Log the carbs and look again in 10 to 15 minutes." + sums
+                return "No bolus recommended: the forecast without this bolus dips to \(show(minPredBG)) before this food arrives (the stop is under \(show(54))). Log the carbs and look again in 10 to 15 minutes." + sums
             }
             return nil
         }
@@ -2363,7 +2371,7 @@ extension Treatments.StateModel {
             // setup vars for bolus calculation
             insulinRequired = (mostRecentDetermination.insulinReq ?? 0) as Decimal
             evBG = (mostRecentDetermination.eventualBG ?? 0) as Decimal
-            minPredBG = (mostRecentDetermination.minPredBGFromReason ?? 0) as Decimal
+            minPredBG = (mostRecentDetermination.minPredBGFromReason ?? Treatments.StateModel.minPredBGNotKnown) as Decimal
             lastLoopDate = apsManager.lastLoopDate as Date?
             insulin = (mostRecentDetermination.insulinForManualBolus ?? 0) as Decimal
             target = (mostRecentDetermination.currentTarget ?? currentBGTarget as NSDecimalNumber) as Decimal
@@ -2399,11 +2407,27 @@ extension Treatments.StateModel {
                 )
             }.value
 
-            // Update evBG and minPredBG from simulated determination
-            if let simDetermination = simulatedDetermination {
-                evBG = Decimal(simDetermination.eventualBG ?? 0)
-                minPredBG = simDetermination.minPredBGFromReason ?? 0
-                debugPrint("\(DebuggingIdentifiers.inProgress) minPredBG: \(minPredBG)")
+            // The safety numbers come from a run WITHOUT the bolus being proposed, which is what
+            // stock Trio effectively does (there the box is still 0 when the recommendation is
+            // computed). Feeding the proposed dose into its own "under 54" check makes the check
+            // self-fulfilling: the dose is refused for being a dose. Run this AFTER the chart's run
+            // and never beside it, because determineBasal writes shared state.
+            let safetyDetermination: Determination?
+            if amount > 0 {
+                safetyDetermination = await Task { [self] in
+                    await apsManager.simulateDetermineBasal(
+                        simulatedCarbsAmount: carbsCountedNow,
+                        simulatedBolusAmount: 0,
+                        simulatedCarbsDate: date
+                    )
+                }.value
+            } else {
+                safetyDetermination = simulatedDetermination
+            }
+            if let safe = safetyDetermination {
+                evBG = Decimal(safe.eventualBG ?? 0)
+                minPredBG = safe.minPredBGFromReason ?? Treatments.StateModel.minPredBGNotKnown
+                debugPrint("\(DebuggingIdentifiers.inProgress) minPredBG (no bolus): \(minPredBG)")
             }
         }
 
