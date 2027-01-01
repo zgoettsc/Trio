@@ -26,6 +26,9 @@ protocol UserNotificationsManager {
     var lowAlertActive: Bool { get }
     /// The level (1 to 3) of the low in progress, 0 when there is none.
     var lowAlertLevel: Int { get }
+    /// True only while a low alert rests on a real reading, not a projection.
+    /// This, not the level, is what holds a meal bolus.
+    var lowHoldWorthy: Bool { get }
     /// Marks the current low as acknowledged and starts the hold-off. `holdMinutes` nil uses the
     /// setting; it is capped at 30 minutes. A further fall still alerts.
     @MainActor func acknowledgeLow(holdMinutes: Int?, source: String) async
