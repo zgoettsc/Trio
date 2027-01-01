@@ -440,8 +440,17 @@ final class BaseAPSManager: APSManager, Injectable {
             loopAgeMinutes: now.timeIntervalSince(lastLoopDate) / 60,
             calledFor: calledFor,
             maxBolus: Double(truncating: settingsManager.pumpSettings.maxBolus as NSNumber),
-            iobRoom: 99, // the calculator's amount is already within Max IOB
+            // Max IOB minus insulin on board. The calculator already bounds its own amount, so
+            // this normally changes nothing; it binds when insulin on board has risen since that
+            // amount was worked out. When it does bind the card says so, because a silent
+            // withholding is what produced 31 December 2026.
+            iobRoom: {
+                let maxIOB = Double(truncating: settingsManager.preferences.maxIOB as NSDecimalNumber)
+                guard let iob = PlanStore.shared.lastIOB else { return 99 }
+                return max(0, maxIOB - iob)
+            }(),
             lowAlertLevel: PlanStore.shared.lowAlertLevelProvider?() ?? 0,
+            lowHoldWorthy: PlanStore.shared.lowHoldWorthyProvider?() ?? false,
             lastRescueAt: lastRescue,
             closedLoop: settings.closedLoop,
             night: NightConfig.current.isNight(now),

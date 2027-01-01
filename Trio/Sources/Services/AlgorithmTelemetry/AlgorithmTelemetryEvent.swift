@@ -2915,7 +2915,13 @@ public struct PlanSettings: Codable, Equatable {
     public var turnOn = true
     public var turnPercent = 50.0
     public var turnUp = 8.0
-    public var turnFloor = 80.0
+    public var turnFloor = 100.0
+    /// A leftover this small or less is dropped once the meal is plainly over, rather than being
+    /// carried until the bolus expires: 0.30 U sat waiting for hours after a 72 g meal on
+    /// 30 December 2026, which also kept the meal card on screen.
+    public var sliverUnits = 0.3
+    public var sliverAfterMinutes = 150.0
+    public var sliverLevel = 120.0
     public var restLevel = 100.0
     public var restRise = 15.0
     public var bolusEndsMinutes = 180.0
@@ -3191,14 +3197,16 @@ public struct PlanInputs {
     public var maxBolus: Double
     public var iobRoom: Double // Max IOB minus insulin on board
     public var lowAlertLevel: Int
+    /// A low actually seen, not predicted. Only this may start a pause; see LowAlertPolicy.holdReasons.
+    public var lowHoldWorthy: Bool
     public var lastRescueAt: Date?
     public var closedLoop: Bool
     public var night: Bool
     public var pauseDefault: Bool // the Pause rule's switch right now; decides when no meal plan is running
     public var minPredBG: Double? // the loop's lowest forecast, from the calculation just run
-    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false, pauseDefault: Bool = true, minPredBG: Double? = nil) {
+    public init(now: Date, readings: [PlanReading], loopAgeMinutes: Double? = 0, calledFor: Double? = nil, maxBolus: Double = 8, iobRoom: Double = 10, lowAlertLevel: Int = 0, lowHoldWorthy: Bool = false, lastRescueAt: Date? = nil, closedLoop: Bool = true, night: Bool = false, pauseDefault: Bool = true, minPredBG: Double? = nil) {
         self.now = now; self.readings = readings; self.loopAgeMinutes = loopAgeMinutes; self.calledFor = calledFor; self.minPredBG = minPredBG
-        self.maxBolus = maxBolus; self.iobRoom = iobRoom; self.lowAlertLevel = lowAlertLevel
+        self.maxBolus = maxBolus; self.iobRoom = iobRoom; self.lowAlertLevel = lowAlertLevel; self.lowHoldWorthy = lowHoldWorthy
         self.lastRescueAt = lastRescueAt; self.closedLoop = closedLoop; self.night = night; self.pauseDefault = pauseDefault
     }
 }
@@ -3543,7 +3551,13 @@ public enum PlanEngine {
                 if trigger == nil || r > triggerAt { triggerAt = r }
                 trigger = "rescue"
             }
-            let alert = i.lowAlertLevel >= s.pauseAlertLevel
+            // A CONFIRMED low, not a predicted one. Until 31 December 2026 this read the alert
+            // level, so the projection rule (own hit rate about 43%) could hold a meal bolus: that
+            // day three predictions held 3.85 U for 45 minutes while the loop forecast 500, and the
+            // whole dose then landed at 177 and rising. A prediction alerts; it does not hold food
+            // insulin. Every release route already requires `steadyOrUp`, so nothing can go out
+            // while he is actually falling, pause or no pause.
+            let alert = i.lowHoldWorthy
             if let why = trigger {
                 if var p = state.pause {
                     // Never move the clock backwards.
@@ -3553,21 +3567,26 @@ public enum PlanEngine {
                     out.append(.log(plan: "", what: "pauseStart", detail: why))
                 }
             } else if alert, state.pause == nil {
+                // Still recorded as alertOnly so the card can say where it came from, but it no
+                // longer has rules of its own: every pause now ends on the same glucose exits.
                 state.pause = PlanPause(start: now, lastTrigger: now, why: "alert", alertOnly: true, alertClearSince: nil)
                 out.append(.log(plan: "", what: "pauseStart", detail: "alert"))
             }
             if var p = state.pause, trigger == nil {
                 var end = false
-                if p.alertOnly {
-                    if alert { p.alertClearSince = nil } else {
-                        if p.alertClearSince == nil { p.alertClearSince = now }
-                        end = minutes(p.alertClearSince!, now) >= s.alertClearMinutes
-                    }
-                } else if !alert, isFresh, let t = t, minutes(p.start, now) >= s.pauseMinMinutes {
+                // The alert having cleared is tracked for every pause, not just an alert one.
+                // Cleared for alertClearMinutes ends a pause that began from the alert system,
+                // with no minimum length: that low is over by the alert system's own judgement,
+                // and `alert` stays true for as long as a confirmed low persists. A pause from a
+                // real low reading or rescue carbs keeps its full length and its glucose guards.
+                if alert { p.alertClearSince = nil } else if p.alertClearSince == nil { p.alertClearSince = now }
+                if p.alertOnly, !alert,
+                   p.alertClearSince.map({ minutes($0, now) >= s.alertClearMinutes }) ?? false { end = true }
+                if !end, !alert, isFresh, let t = t, minutes(p.start, now) >= s.pauseMinMinutes {
                     let since = minutes(p.lastTrigger, now)
                     end = (t.bg >= s.resumeHigh && t.steadyOrUp)
                         || (since >= s.resumeAfterMinutes && t.bg >= s.resumeLevel && t.steadyOrUp)
-                        || (since >= s.pauseMaxMinutes && t.bg >= s.lowBG)
+                        || (since >= s.pauseMaxMinutes && t.bg >= s.lowBG && t.steadyOrUp)
                 }
                 if end {
                     let add = now.timeIntervalSince(p.start)
@@ -3612,6 +3631,7 @@ public enum PlanEngine {
         }
 
         // ---- waiting boluses: oldest first, one release per reading ----
+        let atMaxIOB = "there is no room under Max IOB"
         var remaining = max(0, i.calledFor ?? 0)
         var released = podReleased
         if podReleased { remaining = 0 }
@@ -3620,6 +3640,17 @@ public enum PlanEngine {
             var p = state.plans[k]
             if now >= p.bolusEnds {
                 out.append(.log(plan: p.id, what: "bolusEnded", detail: String(format: "%.2f U not given", p.waitingUnits)))
+                p.endedUnits = p.waitingUnits
+                p.waitingUnits = 0; state.plans[k] = p; continue
+            }
+            // A leftover too small to matter, on a meal that is plainly over: drop it rather than
+            // carry it. `calledFor` is the calculator with no new carbs, so it already prices what
+            // is left of the meal against insulin on board; it must be known, not missing.
+            if p.waitingUnits <= s.sliverUnits, p.nextPortion == nil, isFresh,
+               let called = i.calledFor, called <= s.sliverUnits,
+               minutes(p.loggedAt, now) >= s.sliverAfterMinutes, t.bg <= s.sliverLevel, !t.rising
+            {
+                out.append(.log(plan: p.id, what: "bolusEnded", detail: String(format: "%.2f U dropped, meal over", p.waitingUnits)))
                 p.endedUnits = p.waitingUnits
                 p.waitingUnits = 0; state.plans[k] = p; continue
             }
@@ -3639,7 +3670,16 @@ public enum PlanEngine {
             else if minutes(p.loggedAt, now) >= s.clockMinutes, t.bg >= s.clockLevel, t.bg >= (p.startBG ?? t.bg), steady { route = "clock" }
             guard let r = route else { continue }
             let give = (min(p.waitingUnits, p.bolusUnits * share, remaining, i.maxBolus, max(0, i.iobRoom)) * 20).rounded(.down) / 20
-            guard give >= 0.05 else { continue }
+            guard give >= 0.05 else {
+                // A release the rules called for, stopped by the insulin-on-board ceiling. Never
+                // silently: an unexplained withholding is what produced 31 December 2026.
+                if i.iobRoom < 0.05, p.waitWhy != atMaxIOB {
+                    p.waitWhy = atMaxIOB; state.plans[k] = p
+                    out.append(.log(plan: p.id, what: "waitingAtMaxIOB", detail: String(format: "%.2f U waiting, no room under Max IOB", p.waitingUnits)))
+                }
+                continue
+            }
+            if p.waitWhy == atMaxIOB { p.waitWhy = "" }
             if i.closedLoop {
                 p.waitingUnits = ((p.waitingUnits - give) * 100).rounded() / 100
                 if p.waitingUnits < 0.05 { p.waitingUnits = 0 }
@@ -3718,7 +3758,10 @@ public enum PlanEngine {
         }
 
         // ---- the single "automatic boluses off" reason from the list ----
-        let holding = podWaiting || (state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 && $0.firstReleaseAt == nil } && t.bg < s.smbBackAt)
+        // Until 31 December 2026 this also required `firstReleaseAt == nil`, so one tranche going
+        // out switched automatic boluses back on at any glucose. They now stay off until glucose
+        // itself is up.
+        let holding = podWaiting || (state.plans.contains { $0.finishedAt == nil && $0.waitingUnits > 0 } && t.bg < s.smbBackAt)
         state.smbOff = holding || released
         state.smbOffWhy = released ? "bolus released this reading" : holding ? "bolus waiting" : ""
         return out
@@ -3962,6 +4005,7 @@ public final class PlanStore {
     /// Set by the dosing manager: watches for the pod to come free when a bolus is waiting on it.
     public var podBusyWatcher: (() -> Void)?
     public var lowAlertLevelProvider: (() -> Int)?
+    public var lowHoldWorthyProvider: (() -> Bool)?
     /// A dose that failed, or an end-of-plan notice: (plan id, text, isFailure).
     public var noticeHandler: ((String, String, Bool) -> Void)?
 

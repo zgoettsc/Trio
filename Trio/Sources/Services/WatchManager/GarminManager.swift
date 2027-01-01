@@ -289,6 +289,9 @@ final class BaseGarminManager: NSObject, GarminManager, Injectable {
         PlanStore.shared.lowAlertLevelProvider = { [weak self] in
             self?.serviceResolver.resolve(UserNotificationsManager.self)?.lowAlertLevel ?? 0
         }
+        PlanStore.shared.lowHoldWorthyProvider = { [weak self] in
+            self?.serviceResolver.resolve(UserNotificationsManager.self)?.lowHoldWorthy ?? false
+        }
         PlanStore.shared.calledForProvider = { [weak self] in
             guard let self, let calculator = self.serviceResolver.resolve(BolusCalculationManager.self) else { return nil }
             // The bolus screen's own calculator with no new carbs: carbs on board, glucose, trend and

@@ -113,6 +113,9 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
     var highAlertQuietUntil: Date { highAlertState.quietUntil }
     var lowAlertActive: Bool { LowAlertConfig.current.levelsEnabled && lowAlertState.active }
     var lowAlertLevel: Int { lowAlertActive ? lowAlertState.level : 0 }
+    /// True only while a low has actually been seen, not merely predicted. This, not the alert
+    /// level, decides whether meal insulin is held.
+    var lowHoldWorthy: Bool { lowAlertActive && (lowAlertState.holdWorthy ?? false) }
 
     private let notificationCenter = UNUserNotificationCenter.current()
     private var lifetime = Lifetime()
@@ -423,6 +426,7 @@ final class BaseUserNotificationsManager: NSObject, UserNotificationsManager, In
                     lowState.acknowledged = true
                     lowState.ackValue = lowState.lastValue
                     lowState.quietUntil = carbsAt.addingTimeInterval(TimeInterval(lowConfig.holdMinutes * 60))
+                    lowState.holdWorthy = true
                     decision = LowAlertDecision(level: first.level, reason: .carbsOnBoard, carbsAt: carbsAt)
                 }
                 if lowState != lowAlertState {
@@ -2045,6 +2049,11 @@ struct LowAlertState: Codable, Equatable {
     /// The level the latest reading calls for by itself (0 = none). The watch closes its
     /// low alert screen when this returns to 0.
     var currentLevel: Int?
+    /// This reading shows a CONFIRMED low, not a predicted one, so it may hold meal insulin.
+    /// A prediction alerts and nothing more: the projection rule's own hit rate is about 43%,
+    /// and on 31 December 2026 three predictions held a meal bolus for 45 minutes while the
+    /// loop forecast 500. See `LowAlertPolicy.holdReasons`.
+    var holdWorthy: Bool?
     /// The hold-off was started by logging rescue carbs, so they are given time to work.
     var carbsHold: Bool?
     /// Glucose and time of the last low alert sent, and whether the watch showed it. They decide
@@ -2145,7 +2154,13 @@ enum LowAlertPolicy {
     static let level2Risk = 0.5
 
     /// Level 2 by projection: only looked at below this glucose.
+    /// Reasons that describe a low actually seen, as opposed to one predicted. Only these may
+    /// hold meal insulin; `.likelyLow` and `.headsUp` alert and do nothing else.
+    static let holdReasons: Set<LowAlertReason> = [.belowLine, .fastFall, .stillFalling, .notRecovering, .carbsOnBoard]
+
     static let projectionCeiling = 85
+    /// A 15-minute drop this big counts as a real fall even when 30 minutes ago was no higher.
+    static let projectionFall = 10
 
     /// Level 3: falling two readings in a row under this glucose...
     static let fastFallCeiling = 110
@@ -2169,7 +2184,9 @@ enum LowAlertPolicy {
         {
             return LowAlertDecision(level: 3, reason: .fastFall)
         }
-        if r.g0 <= lowLine {
+        // Below the limit, not at it: with a low limit of 70, 70 is not a low. `notRecovering`
+        // below and `repeats` use the same boundary, and PlanEngine already triggers on `< lowBG`.
+        if r.g0 < lowLine {
             return LowAlertDecision(level: 2, reason: .belowLine)
         }
         // On course to reach the low limit within 15 minutes, from close to it. Added
@@ -2177,7 +2194,13 @@ enum LowAlertPolicy {
         // stays under 0.5 near 70. On the owner's record this takes predictive level 2 alerts
         // from 0.2 to 0.8 a day (43% followed by a reading under 70) without adding to the
         // daily total, because they replace later alerts.
-        if let g3 = r.g3, r.g0 < projectionCeiling, r.g0 + (r.g0 - g3) <= lowLine {
+        // ...and the fall has to be real, not a wobble inside a plateau. Either lower than half
+        // an hour ago, or a clear drop over the last 15 minutes. Without this, 74 after an hour
+        // of 74 to 82 projected to 66 and alerted (31 December 2026, 14:11); with only the first
+        // clause, a rise and fall back to the line (70, 76, 82, 80, 78, 74, 70) would be missed.
+        if let g3 = r.g3, r.g0 < projectionCeiling, r.g0 + (r.g0 - g3) <= lowLine,
+           (r.g6.map { r.g0 < $0 } ?? true) || r.g0 <= g3 - projectionFall
+        {
             return LowAlertDecision(level: 2, reason: .likelyLow)
         }
         if let p = risk(r) {
@@ -2251,6 +2274,7 @@ enum LowAlertPolicy {
 
         guard let current = currentLevel(r, lowLine: lowLine) else {
             state.currentLevel = 0
+            state.holdWorthy = false
             if state.active {
                 if let clearSince = state.clearSince {
                     if now.timeIntervalSince(clearSince) >= endAfter {
@@ -2267,6 +2291,7 @@ enum LowAlertPolicy {
         }
         state.clearSince = nil
         state.currentLevel = current.level
+        state.holdWorthy = holdReasons.contains(current.reason)
 
         // Night gate.
         var allowed = true
@@ -2332,6 +2357,7 @@ enum LowAlertPolicy {
             state.acknowledged = false
             state.level = max(state.level, current.level, 2)
             state.lastAlertToken = token
+            state.holdWorthy = true
             var decision = LowAlertDecision(level: state.level, reason: .stillFalling)
             decision.afterCarbs = state.carbsHold ?? false
             return decision
@@ -2339,13 +2365,14 @@ enum LowAlertPolicy {
 
         var notRising = true
         if let g2 = r.g2 { notRising = r.g0 <= g2 }
-        if now >= state.quietUntil, r.g0 <= lowLine, notRising {
+        if now >= state.quietUntil, r.g0 < lowLine, notRising {
             // Checked again after another hold-off if it stays this way.
             state.quietUntil = now.addingTimeInterval(TimeInterval(config.holdMinutes * 60))
             // The carbs have had their time; from here a further fall alerts as usual.
             state.carbsHold = false
             state.level = max(state.level, 2)
             state.lastAlertToken = token
+            state.holdWorthy = true
             return LowAlertDecision(level: state.level, reason: .notRecovering)
         }
 
